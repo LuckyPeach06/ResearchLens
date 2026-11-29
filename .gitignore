@@ -1,0 +1,28 @@
+# 虚拟环境
+.venv/
+.venv-agent/
+venv/
+
+# 密钥
+.env
+.env.local
+
+# 数据与生成产物（只忽略项目根目录，避免误伤 app/data 等包目录）
+/data/
+/evaluation_results/
+/evaluation_reports/
+/result/
+*.duckdb
+*.parquet
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE
+.vscode/
+.idea/
+.DS_Store

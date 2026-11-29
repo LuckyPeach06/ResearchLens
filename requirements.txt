@@ -1,0 +1,26 @@
+# 编排与模型
+langgraph==1.2.24
+langchain-core==1.8.4
+langchain-openai==1.8.5
+
+# API 服务
+fastapi>=0.115
+uvicorn[standard]>=0.32
+pydantic>=2.7
+pydantic-settings>=2.0
+python-dotenv>=1.0
+httpx>=0.27
+
+# 数据
+pandas>=2.2
+duckdb>=1.0
+akshare>=1.14
+pdfplumber>=0.11
+rank-bm25>=0.2.2
+jieba>=0.42
+
+# 向量数据库
+qdrant-client>=1.12
+
+# 测试
+pytest>=8.0

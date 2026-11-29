@@ -1,0 +1,28 @@
+[project]
+name = "research-lens"
+version = "0.1.0"
+description = "研镜 ResearchLens：A 股投研分析 Agent"
+requires-python = ">=3.12"
+dependencies = [
+    "langgraph==1.2.24",
+    "langchain-core==1.8.4",
+    "langchain-openai==1.8.5",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.0",
+    "python-dotenv>=1.0",
+    "httpx>=0.27",
+    "pandas>=2.2",
+    "duckdb>=1.0",
+    "akshare>=1.14",
+    "pdfplumber>=0.11",
+    "rank-bm25>=0.2.2",
+    "jieba>=0.42",
+    "qdrant-client>=1.12",
+    "pytest>=8.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
