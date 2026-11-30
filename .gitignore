@@ -15,6 +15,21 @@ venv/
 *.duckdb
 *.parquet
 
+# 生成的交付文档与打包文件（不提交）
+*.docx
+*.pdf
+*.zip
+/ResearchLens-企业文档/
+
+# 研镜记忆/交接加载文件（不提交）
+/HANDOFF.md
+/MEMORY.md
+/research-lens-project.md
+/user-profile.md
+/job-targets.md
+/persona-xiaoke.md
+/project-conventions.md
+
 # Python 缓存
 __pycache__/
 *.py[cod]
