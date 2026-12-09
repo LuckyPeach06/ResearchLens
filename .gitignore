@@ -21,14 +21,8 @@ venv/
 *.zip
 /ResearchLens-企业文档/
 
-# 研镜记忆/交接加载文件（不提交）
-/HANDOFF.md
-/MEMORY.md
-/research-lens-project.md
-/user-profile.md
-/job-targets.md
-/persona-xiaoke.md
-/project-conventions.md
+# W1 参考实现（本地学习用，不提交）
+/reference/
 
 # Python 缓存
 __pycache__/
