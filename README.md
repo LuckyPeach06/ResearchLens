@@ -40,7 +40,7 @@ ResearchLens/
 ├── scripts/            # 冒烟测试与数据脚本
 ├── tests/              # pytest
 ├── data/               # 本地数据（gitignore）
-└── docs/               # 架构与路线图
+└── docs/               # 架构、数据与项目文档（project-docs/）
 ```
 
 ## 快速开始

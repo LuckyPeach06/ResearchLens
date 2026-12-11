@@ -70,16 +70,20 @@ CREATE TABLE IF NOT EXISTS financial_report (
     operating_cash_flow DOUBLE,
     gross_profit DOUBLE,
     total_shares BIGINT,
+    -- 缺失标记：TRUE 表示当期来源报表缺失，供下游判断指标是否可用。
+    -- 新库建表时直接带上这两列，不再对旧表做 ALTER 迁移。
+    income_missing BOOLEAN DEFAULT FALSE,
+    balance_missing BOOLEAN DEFAULT FALSE,
     PRIMARY KEY (code, period)
 );
 COMMENT ON TABLE financial_report IS '三大财务报表汇总表';
 COMMENT ON COLUMN financial_report.code IS '股票代码';
 COMMENT ON COLUMN financial_report.period IS '报告期(如 2023-12-31)';
 COMMENT ON COLUMN financial_report.revenue IS '营业收入';
-COMMENT ON COLUMN financial_report.net_profit IS '净利润';
+COMMENT ON COLUMN financial_report.net_profit IS '归属于母公司所有者的净利润';
 COMMENT ON COLUMN financial_report.total_assets IS '总资产';
 COMMENT ON COLUMN financial_report.total_liabilities IS '总负债';
-COMMENT ON COLUMN financial_report.equity IS '所有者权益(净资产)';
+COMMENT ON COLUMN financial_report.equity IS '归属于母公司股东权益';
 COMMENT ON COLUMN financial_report.minority_interest IS '少数股东权益';
 COMMENT ON COLUMN financial_report.operating_cash_flow IS '经营活动产生的现金流量净额';
 COMMENT ON COLUMN financial_report.gross_profit IS '毛利润';
@@ -110,24 +114,27 @@ COMMENT ON COLUMN metric.profit_yoy IS '净利润同比增长率';
 
 TABLES = ("metric", "financial_report", "price_daily", "stock")
 
-def connect(db_path: str | Path | None = None) -> duckdb.DuckDBPyConnection: 
-    """ 连接 DuckDB；默认使用 data/research_lens.duckdb """
+def connect(db_path: str | Path | None = None) -> duckdb.DuckDBPyConnection:
+    """连接 DuckDB；默认使用 data/research_lens.duckdb"""
     path = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     return duckdb.connect(str(path))
 
-def init_schema(conn: duckdb.DuckDBPyConnection) -> None: 
-    """
-        初始化表
+def init_schema(conn: duckdb.DuckDBPyConnection) -> None:
+    """初始化四张表（幂等建表）。
+
+    逐条执行 DDL：
+    DuckDB 一次 execute 多条语句时，可能留下未消费的结果集，
+    下一次 register/execute 会报 ResourceInUseException。
+    因此这里按分号拆分，逐条 execute。
     """
     for statement in SCHEMA_SQL.split(";"):
         if statement.strip():
             conn.execute(statement)
 
-def reset_schema(conn: duckdb.DuckDBPyConnection) -> None: 
-    """
-        清空并重建四张表
-    """
+
+def reset_schema(conn: duckdb.DuckDBPyConnection) -> None:
+    """清空并重建四张表（危险操作，仅用于初始化/重下全量数据）"""
     for table in TABLES:
         conn.execute(f"DROP TABLE IF EXISTS {table}")
     init_schema(conn)

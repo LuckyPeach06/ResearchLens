@@ -29,11 +29,66 @@ df = ak.stock_zh_a_hist_em(
 
 ### 财务数据
 
-W1 待验证。候选接口：
+AkShare `1.20.70` 的正确签名：
 
-- `ak.stock_financial_abstract(symbol="600519")`
-- `ak.stock_financial_report_sina(stock="sh600519", symbol="资产负债表")`
-- `ak.stock_financial_analysis_indicator(symbol="600519")`
+```python
+abstract = ak.stock_financial_abstract(symbol="601088")
+income = ak.stock_financial_report_sina(
+    symbol="sh601088", indicator="利润表"
+)
+balance = ak.stock_financial_report_sina(
+    symbol="sh601088", indicator="资产负债表"
+)
+```
+
+注意是 `symbol=` / `indicator=`，不是 `stock=`。
+
+字段来源与缺失处理：
+
+| 目标列 | 来源 | 缺失时 |
+|---|---|---|
+| `revenue` | 利润表 `营业收入` | 回退 abstract `营业总收入` |
+| `net_profit` | 利润表 `归属于母公司所有者的净利润` | 回退 abstract `归母净利润` |
+| `gross_profit` | 利润表 `营业收入 − 营业成本` | 成本缺失则 NULL |
+| `operating_cash_flow` | abstract `经营现金流量净额` | NULL |
+| `total_assets` / `total_liabilities` | 资产负债表 `资产总计` / `负债合计` | 整表缺失时回退 abstract `总资产` / `总负债` |
+| `equity` | `归属于母公司股东权益合计` | 缺失时用 `所有者权益合计 − 少数股东权益`；两者不齐则 NULL |
+| `minority_interest` | 资产负债表 `少数股东权益` | NULL |
+| `total_shares` | 资产负债表 `实收资本(或股本)` | NULL |
+
+**成本陷阱：** abstract 的“营业成本”实际是**营业总成本**（含税金及附加、销售/管理/研发/财务费用），不能用于毛利率。毛利率必须用利润表口径。
+
+例：中国神华 2025 年报
+
+```text
+abstract 营业总成本   = 223,649,000,000
+利润表 营业成本       = 191,465,000,000
+利润表 营业收入       = 294,916,000,000
+gross_profit          = 103,451,000,000
+毛利率                = 35.0781%
+```
+
+**口径：**
+
+- 利润表、现金流量表为年初至今累计值（YTD），不还原单季；
+- 数据从 2022 年开始下载，2022 年作为 2023 年同比的基期；
+- 会计恒等式：`资产总计 = 负债合计 + 归母权益 + 少数股东权益`，
+  容差 10,000 元（部分数据源按千元/百元取整）。
+
+**缺失值约定：**
+
+- 金额、比率、股数、日期取不到时一律写 `NULL`，不写 0、-1、空串或默认日期；
+- `financial_report.income_missing = TRUE`：当期利润表缺失，收入/利润可能来自 abstract；
+- `financial_report.balance_missing = TRUE`：当期资产负债表缺失，权益/少数股东权益不可用；
+- 利润表缺失时毛利保持 NULL，绝不用 abstract 的营业成本补算；
+- 摘要、利润表、资产负债表三源都无有效数据时，该期不写行；
+- 接口异常先重试 3 次，仍失败则记录 warning 并降级，不静默当成“公司无数据”。
+
+**加载命令：**
+
+```bash
+python scripts/load_financials.py --code 601088 --end 20261231
+```
 
 ## Qdrant
 

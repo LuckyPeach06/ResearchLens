@@ -12,12 +12,10 @@
 
 | 编号 | 问题 | 关键词 | 状态 |
 |---|---|---|---|
-| 001 | DuckDB 未消费结果导致 ResourceInUseException | DuckDB, fetchone, register | 已解决 |
-| 002 | abstract 营业成本是营业总成本 | 毛利率, 利润表, 营业成本 | 已确认 |
-| 003 | 不同行情源的成交量单位不同 | 手, 股, amount | 已解决 |
-| 004 | DBeaver 独占锁导致 DuckDB 打不开 | DBeaver, lock, wal | 已解决 |
-| 005 | 财报利润表/现金流量表是年初至今累计 | YTD, 单季, 同比 | 已确认 |
-| 006 | 东方财富限流与行情源切换 | 限流, 腾讯, 数据源 | 已解决 |
+| [001](001-duckdb-resource-in-use.md) | DuckDB 未消费结果导致 ResourceInUseException | DuckDB, fetchone, register | 已解决 |
+| [002](002-akshare-rate-limit.md) | 东方财富限流与行情源切换 | 限流, 腾讯, 数据源 | 已解决 |
+
+> `000-template.md` 为模板，不列入索引。
 
 ## 命名
 

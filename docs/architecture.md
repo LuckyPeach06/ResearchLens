@@ -36,9 +36,9 @@ LangGraph
 
 ## 数据模型（DuckDB）
 
-- `stock(code, name, industry, list_date)`
+- `stock(code, name, industry, list_date, total_shares)`
 - `price_daily(code, trade_date, open, high, low, close, volume, amount)`
-- `financial_report(code, period, revenue, net_profit, total_assets, total_liabilities, equity, operating_cash_flow, gross_profit)`
+- `financial_report(code, period, revenue, net_profit, total_assets, total_liabilities, equity, minority_interest, operating_cash_flow, gross_profit, total_shares, income_missing, balance_missing)`
 - `metric(code, period, pe, pb, roe, gross_margin, revenue_yoy, profit_yoy)`
 
 ## 工具接口
