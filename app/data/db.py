@@ -1,12 +1,16 @@
 """DuckDB 连接与表结构定义。
 
-四张表的分工：
+四张数据表的分工：
 - stock：公司静态信息（代码、名称、行业、上市日、总股本）
 - price_daily：日线行情（不复权价格）
 - financial_report：财报原始科目（报告期口径）
 - metric：由 financial_report + price_daily 计算出的衍生指标
 
-事实表与衍生表分离，任何指标都能回溯到原始科目重算。
+另有一张运行日志表：
+- logs.data_load_log：记录每次数据加载的批次、状态、行数、告警和耗时。
+
+事实表与衍生表分离，任何指标都能回溯到原始科目重算；
+日志表独立放在 logs schema，不参与数据表重置。
 """
 
 from __future__ import annotations
@@ -110,8 +114,51 @@ COMMENT ON COLUMN metric.roe IS '净资产收益率(ROE)';
 COMMENT ON COLUMN metric.gross_margin IS '毛利率';
 COMMENT ON COLUMN metric.revenue_yoy IS '营收同比增长率';
 COMMENT ON COLUMN metric.profit_yoy IS '净利润同比增长率';
+
+-- 5. 数据加载运行日志表（logs schema）
+-- 追加写，不设主键：同一次加载允许重跑，日志保留每次运行记录。
+CREATE SCHEMA IF NOT EXISTS logs;
+CREATE TABLE IF NOT EXISTS logs.data_load_log (
+    batch_id VARCHAR NOT NULL,           -- 一次批量运行的唯一 ID
+    task_type VARCHAR NOT NULL DEFAULT 'download', -- 任务类型：download / backfill_stock
+    code VARCHAR NOT NULL,               -- 股票代码
+    status VARCHAR NOT NULL,             -- ok / partial / no_financials / error
+    stock_rows BIGINT,                   -- 本次写入或更新的 stock 行数
+    price_rows BIGINT,                   -- 本次抓取或写入的行情行数
+    financial_rows BIGINT,               -- 本次写入或更新的财务行数
+    warnings VARCHAR,                    -- 逗号分隔的告警，如 price_empty
+    error_message VARCHAR,               -- 异常类型和原因
+    stock_info_source VARCHAR,           -- 股票信息来源：eastmoney / pool_fallback
+    price_start VARCHAR,                 -- 行情起始日期 YYYYMMDD
+    financial_start VARCHAR,             -- 财务起始报告期 YYYYMMDD
+    end_date VARCHAR,                    -- 截止日期 YYYYMMDD
+    started_at TIMESTAMP,                -- 本次加载开始时间
+    finished_at TIMESTAMP,               -- 本次加载结束时间
+    duration_ms BIGINT,                  -- 本次加载耗时（毫秒）
+    created_at TIMESTAMP DEFAULT current_timestamp -- 日志写入时间
+);
+COMMENT ON TABLE logs.data_load_log IS '数据加载运行日志表';
+COMMENT ON COLUMN logs.data_load_log.batch_id IS '一次批量运行的唯一 ID';
+COMMENT ON COLUMN logs.data_load_log.task_type IS '任务类型：download / backfill_stock';
+COMMENT ON COLUMN logs.data_load_log.code IS '股票代码';
+COMMENT ON COLUMN logs.data_load_log.status IS '加载状态：ok / partial / no_financials / error';
+COMMENT ON COLUMN logs.data_load_log.stock_rows IS '本次写入或更新的 stock 行数';
+COMMENT ON COLUMN logs.data_load_log.price_rows IS '本次抓取或写入的行情行数';
+COMMENT ON COLUMN logs.data_load_log.financial_rows IS '本次写入或更新的财务行数';
+COMMENT ON COLUMN logs.data_load_log.warnings IS '逗号分隔的告警列表，如 price_empty,total_shares_backfilled';
+COMMENT ON COLUMN logs.data_load_log.error_message IS '异常类型和原因';
+COMMENT ON COLUMN logs.data_load_log.stock_info_source IS '股票信息来源：eastmoney / pool_fallback';
+COMMENT ON COLUMN logs.data_load_log.price_start IS '行情起始日期 YYYYMMDD';
+COMMENT ON COLUMN logs.data_load_log.financial_start IS '财务起始报告期 YYYYMMDD';
+COMMENT ON COLUMN logs.data_load_log.end_date IS '截止日期 YYYYMMDD';
+COMMENT ON COLUMN logs.data_load_log.started_at IS '本次加载开始时间';
+COMMENT ON COLUMN logs.data_load_log.finished_at IS '本次加载结束时间';
+COMMENT ON COLUMN logs.data_load_log.duration_ms IS '本次加载耗时（毫秒）';
+COMMENT ON COLUMN logs.data_load_log.created_at IS '日志写入时间';
 """
 
+# reset_schema 只清理四张数据表；
+# logs.data_load_log 不在此列，历史运行日志会保留。
 TABLES = ("metric", "financial_report", "price_daily", "stock")
 
 def connect(db_path: str | Path | None = None) -> duckdb.DuckDBPyConnection:
@@ -121,7 +168,11 @@ def connect(db_path: str | Path | None = None) -> duckdb.DuckDBPyConnection:
     return duckdb.connect(str(path))
 
 def init_schema(conn: duckdb.DuckDBPyConnection) -> None:
-    """初始化四张表（幂等建表）。
+    """初始化四张数据表和加载日志表（幂等建表）。
+
+    创建内容：
+    - main schema 下的 stock / price_daily / financial_report / metric；
+    - logs schema 下的 data_load_log。
 
     逐条执行 DDL：
     DuckDB 一次 execute 多条语句时，可能留下未消费的结果集，
@@ -134,7 +185,11 @@ def init_schema(conn: duckdb.DuckDBPyConnection) -> None:
 
 
 def reset_schema(conn: duckdb.DuckDBPyConnection) -> None:
-    """清空并重建四张表（危险操作，仅用于初始化/重下全量数据）"""
+    """清空并重建四张数据表（危险操作，仅用于初始化/重下全量数据）。
+
+    只删除 TABLES 中的四张数据表；
+    logs.data_load_log 不在 TABLES 中，历史加载日志会保留。
+    """
     for table in TABLES:
         conn.execute(f"DROP TABLE IF EXISTS {table}")
     init_schema(conn)
