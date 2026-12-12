@@ -1,3 +1,6 @@
+# 项目依赖唯一来源。
+# pyproject.toml 只保留项目元数据和 pytest 配置。
+
 # 编排与模型
 langgraph==1.2.24
 langchain-core==1.8.4

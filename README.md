@@ -51,6 +51,8 @@ ResearchLens/
 
 ## 快速开始
 
+依赖统一维护在 `requirements.txt`；`pyproject.toml` 不重复声明依赖。
+
 ```bash
 # 1. 创建虚拟环境（Windows）
 python -m venv .venv
