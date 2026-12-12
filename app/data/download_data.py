@@ -1,3 +1,4 @@
+from datetime import datetime
 import sys
 from pathlib import Path
 
@@ -24,6 +25,9 @@ def to_market_symbol(code: str) -> str:
 
 def fetch_prices(code: str, start_date: str, end_date: str) -> pd.DataFrame:
     """获取行情数据，并进行数据清洗"""
+    if end_date is None:
+        end_date = datetime.now().strftime("%Y%m%d")
+    
     market_code = to_market_symbol(code)
 
     raw = ak.stock_zh_a_hist_tx(
@@ -43,7 +47,10 @@ def fetch_prices(code: str, start_date: str, end_date: str) -> pd.DataFrame:
                 "high": pd.to_numeric(raw["high"], errors="coerce"),
                 "low": pd.to_numeric(raw["low"], errors="coerce"),
                 "close": pd.to_numeric(raw["close"], errors="coerce"),
-                "volume": pd.to_numeric(raw["volume"], errors="coerce").fillna(0).astype("Int64"),
+                # 腾讯接口的 volume 是浮点数，部分值带 0.000000004 这类二进制误差；
+                # 直接 astype("Int64") 会报 cannot safely cast，先 round 再转可空整数。
+                # 不用 fillna(0)：缺失成交量应保持 NULL，0 只表示真实成交量为 0。
+                "volume": pd.to_numeric(raw["volume"], errors="coerce").round().astype("Int64"),
                 "amount": pd.to_numeric(raw["amount"], errors="coerce"),
             }
         )
