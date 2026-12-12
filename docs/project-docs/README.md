@@ -1,5 +1,7 @@
 # ResearchLens 项目文档
 
+项目开发文档总入口见 [docs/README.md](../README.md)。
+
 存放 ERD、PRD、设计说明、接口文档等项目资料。
 
 ## 目录

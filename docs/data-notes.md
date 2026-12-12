@@ -94,8 +94,40 @@ python scripts/load_financials.py --code 601088 --end 20261231
 python scripts/download_data.py --skip-eastmoney
 ```
 
-批量加载会写入 `logs.data_load_log`，状态、告警和失败重跑方式见
-[data-load-log.md](data-load-log.md)。
+## 东财限流与替代方案
+
+东财 `stock_individual_info_em` 在当前本地环境持续限流。东财只用于 `stock`
+基础信息，不影响腾讯行情和新浪/abstract 财务主链路。
+
+处理原则：**主源 + 降级 + 独立补数任务**，不靠高频重试或代理绕过。
+
+字段来源：
+
+| 字段 | 来源 |
+|---|---|
+| `name` / `industry` | 已有值 → 股票池 |
+| `total_shares` | 已有值 → 最新 `financial_report.total_shares` → 交易所官方总股本（深/北） |
+| `list_date` | 已有值 → 上交所/深交所/北交所官方接口 |
+
+补数原则：只补 NULL / 空字符串，不覆盖已有值；可重复运行。
+
+```bash
+# 正常批量加载，跳过东财股票信息
+python scripts/download_data.py --skip-eastmoney
+
+# 补齐 stock 缺失字段
+python scripts/backfill_stock_info.py --all
+
+# 只打印补数计划
+python scripts/backfill_stock_info.py --all --dry-run
+
+# 数据质检
+python scripts/check_data.py
+```
+
+补数任务写入 `logs.data_load_log`，`task_type='backfill_stock'`、
+`stock_info_source='backfill'`。状态、失败查询和重跑方式见
+[data-load-log.md](data-load-log.md)；定时重试、告警、死信队列属于后续扩展。
 
 ## Qdrant
 

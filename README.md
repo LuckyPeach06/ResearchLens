@@ -14,6 +14,10 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [ ] 评测体系（金标集 / LLM Judge / 指标看板）
 - [ ] FastAPI 服务 + UI
 
+## 文档导航
+
+项目文档入口：[docs/README.md](docs/README.md)
+
 ## 技术栈
 
 - 编排：LangGraph 1.x

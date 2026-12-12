@@ -71,7 +71,7 @@ CREATE TABLE IF NOT EXISTS logs.data_load_log (
 | 字段 | 含义 |
 |---|---|
 | `batch_id` | 一次批量运行的唯一 ID，格式 `YYYYMMDD_HHMMSS_<8位随机串>` |
-| `task_type` | 任务类型：`download` / 未来可扩展 `backfill_stock` |
+| `task_type` | 任务类型：`download` / `backfill_stock` |
 | `code` | 股票代码 |
 | `status` | `ok` / `partial` / `no_financials` / `error` |
 | `stock_rows` | 本次写入/更新的 stock 行数 |
@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS logs.data_load_log (
 | `financial_rows` | 本次写入/更新的财务行数 |
 | `warnings` | 逗号分隔的告警，如 `price_empty,total_shares_backfilled` |
 | `error_message` | 异常类型和原因 |
-| `stock_info_source` | 股票信息来源：`eastmoney` / `pool_fallback` / `unknown` |
+| `stock_info_source` | 股票信息来源：`eastmoney` / `pool_fallback` / `backfill` / `unknown` |
 | `price_start` / `financial_start` / `end_date` | 本次加载使用的日期参数 |
 | `started_at` / `finished_at` / `duration_ms` | 耗时信息 |
 | `created_at` | 日志写入时间 |
@@ -107,15 +107,32 @@ CREATE TABLE IF NOT EXISTS logs.data_load_log (
 - `error` 是程序/接口异常，不是数据缺失；
 - 负毛利等业务异常不属于 `status`，由 `check_data.py` 单独提示。
 
+`task_type='backfill_stock'` 时 status 含义：
+
+| status | 含义 |
+|---|---|
+| `ok` | `stock` 的 name/industry/list_date/total_shares 都已补齐 |
+| `partial` | 仍有字段缺失，例如 `list_date_unresolved` |
+| `error` | 补数过程抛异常 |
+
 ### stock_info_source
 
 | 值 | 含义 |
 |---|---|
 | `eastmoney` | 东财 `stock_individual_info_em` 调用成功 |
 | `pool_fallback` | 跳过东财（`--skip-eastmoney`）或东财失败，名称/行业来自股票池 |
+| `backfill` | 由 `scripts/backfill_stock_info.py` 补数任务写入 |
 | `unknown` | 没有拿到来源信息，正常流程不应出现 |
 
 `total_shares_backfilled` 不改变来源，只记录在 `warnings`：总股本来自最新一期 `financial_report`。
+
+### 补数任务 backfill_stock
+
+补数脚本的字段来源、命令和原则见
+[data-notes.md 的“东财限流与替代方案”](data-notes.md#东财限流与替代方案)。
+
+日志中的表现为 `task_type='backfill_stock'`、`stock_info_source='backfill'`；
+status 含义见上表。
 
 ## 5. 当前方案：手动查询 + 重跑
 
