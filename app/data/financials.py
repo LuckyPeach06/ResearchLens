@@ -909,9 +909,11 @@ def insert_stock(conn: duckdb.DuckDBPyConnection, df: pd.DataFrame) -> int:
             FROM stock_temp
             ON CONFLICT (code) DO UPDATE SET
                 name = EXCLUDED.name,
-                industry = EXCLUDED.industry,
-                list_date = EXCLUDED.list_date,
-                total_shares = EXCLUDED.total_shares;
+                -- 新数据为 NULL 时保留已有值，避免跳过东财后用 NULL
+                -- 覆盖 backfill 补好的 industry / list_date / total_shares。
+                industry = COALESCE(EXCLUDED.industry, stock.industry),
+                list_date = COALESCE(EXCLUDED.list_date, stock.list_date),
+                total_shares = COALESCE(EXCLUDED.total_shares, stock.total_shares);
             """
         )
     finally:

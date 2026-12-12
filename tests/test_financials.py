@@ -491,6 +491,48 @@ def test_insert_stock_is_idempotent(tmp_path):
         conn.close()
 
 
+def test_insert_stock_preserves_existing_when_new_values_null(tmp_path):
+    """stock upsert 不能用 NULL 覆盖已有的 industry/list_date/total_shares。"""
+    conn = connect(tmp_path / "test.duckdb")
+    init_schema(conn)
+    try:
+        first = pd.DataFrame(
+            [
+                {
+                    "code": "601088",
+                    "name": "中国神华",
+                    "industry": "煤炭",
+                    "list_date": date(2007, 10, 9),
+                    "total_shares": 21689000000,
+                }
+            ],
+            columns=STOCK_COLUMNS,
+        )
+        insert_stock(conn, first)
+
+        second = pd.DataFrame(
+            [
+                {
+                    "code": "601088",
+                    "name": "中国神华",
+                    "industry": None,
+                    "list_date": None,
+                    "total_shares": None,
+                }
+            ],
+            columns=STOCK_COLUMNS,
+        )
+        insert_stock(conn, second)
+
+        row = conn.execute(
+            "SELECT industry, list_date, total_shares "
+            "FROM stock WHERE code = '601088'"
+        ).fetchall()[0]
+        assert row == ("煤炭", date(2007, 10, 9), 21689000000)
+    finally:
+        conn.close()
+
+
 def test_insert_stock_rejects_empty_name(tmp_path):
     """测试 stock.name 非空校验。
 

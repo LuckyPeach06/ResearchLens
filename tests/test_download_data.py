@@ -1,8 +1,15 @@
+from datetime import date
+
 import pandas as pd
 
 from app.data.db import connect, init_schema
 from app.data.download_data import insert_price_daily, to_market_symbol
-from scripts.download_data import select_codes
+from scripts.download_data import (
+    compute_price_window,
+    latest_trade_date,
+    parse_ymd,
+    select_codes,
+)
 
 
 def test_insert_price_daily_is_idempotent(tmp_path):
@@ -52,3 +59,54 @@ def test_select_codes_from_pool_limit():
     assert len(select_codes("", 2)) == 2
     assert len(select_codes("", 5)) == 5
     assert len(select_codes("", 0)) == 20
+
+
+def test_parse_ymd():
+    """YYYYMMDD、date、None 三种输入都能转成 date。"""
+    assert parse_ymd("20230101") == date(2023, 1, 1)
+    assert parse_ymd(date(2023, 1, 2)) == date(2023, 1, 2)
+    assert parse_ymd(None) == date.today()
+
+
+def test_compute_price_window_without_data():
+    """没有历史行情时，从 price_start 开始，不跳过。"""
+    start, skipped = compute_price_window(
+        None, "20230101", "20231231"
+    )
+    assert start == date(2023, 1, 1)
+    assert skipped is False
+
+
+def test_compute_price_window_with_latest():
+    """有历史行情时，从最新交易日的下一天开始。"""
+    start, skipped = compute_price_window(
+        date(2023, 12, 31), "20230101", "20240131"
+    )
+    assert start == date(2024, 1, 1)
+    assert skipped is False
+
+
+def test_compute_price_window_skips_when_up_to_date():
+    """最新交易日已到截止日期时，跳过行情请求。"""
+    start, skipped = compute_price_window(
+        date(2024, 1, 1), "20230101", "20240101"
+    )
+    assert start == date(2024, 1, 2)
+    assert skipped is True
+
+
+def test_latest_trade_date(tmp_path):
+    """查询最大交易日；没有行情时返回 None。"""
+    conn = connect(tmp_path / "test.duckdb")
+    try:
+        init_schema(conn)
+        conn.execute(
+            "INSERT INTO price_daily (code, trade_date, close) VALUES "
+            "('601088', DATE '2024-01-02', 10.0), "
+            "('601088', DATE '2024-01-05', 11.0)"
+        )
+
+        assert latest_trade_date(conn, "601088") == date(2024, 1, 5)
+        assert latest_trade_date(conn, "600519") is None
+    finally:
+        conn.close()

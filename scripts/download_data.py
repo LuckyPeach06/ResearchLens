@@ -14,7 +14,7 @@
     python scripts/download_data.py --codes 601088 --limit 1 --sleep 0
 
 口径：
-- 行情从 20230101 开始，保留近 3 年；
+- 行情首次从 20230101 开始；后续只补最后交易日之后的区间；
 - 财务从 20220101 开始，2022 年作为 2023 年同比基期；
 - 单只股票失败不中断整批；
 - 每次加载写一条 logs.data_load_log，便于追溯。
@@ -25,8 +25,11 @@ from __future__ import annotations
 import argparse
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
+
+import duckdb
+import pandas as pd
 
 # 允许直接运行 "python scripts/download_data.py" 时，
 # 能从项目根目录导入 app 包。
@@ -118,6 +121,52 @@ def select_codes(codes_arg: str, limit: int) -> list[str]:
     return [item["code"] for item in STOCK_POOL[:limit]]
 
 
+def latest_trade_date(conn: duckdb.DuckDBPyConnection, code: str) -> date | None:
+    """查询某只股票在 price_daily 中的最大交易日。
+
+    返回：
+        date：已有行情的最后交易日；
+        None：该股票还没有行情数据。
+    """
+    query = "SELECT MAX(trade_date) FROM price_daily WHERE code = ?"
+    result = conn.execute(query, [code]).fetchall()
+    if not result or result[0][0] is None:
+        return None
+    return result[0][0]
+
+
+def parse_ymd(value: str | date | None) -> date:
+    """把 YYYYMMDD 字符串转成 date；None 表示今天。"""
+    if value is None:
+        return date.today()
+    if isinstance(value, date):
+        return value
+    return datetime.strptime(str(value).strip(), "%Y%m%d").date()
+
+
+def compute_price_window(
+    latest: date | None,
+    price_start: str,
+    end: str | None,
+) -> tuple[date, bool]:
+    """计算本次行情实际起点，以及是否跳过请求。
+
+    规则：
+    - 没有历史行情：从 price_start 开始；
+    - 已有历史行情：从 latest 的下一天开始；
+    - 实际起点晚于截止日期：skipped=True，不请求接口。
+
+    返回：
+        (actual_start, skipped)
+    """
+    end_date = parse_ymd(end)
+    if latest is None:
+        actual_start = parse_ymd(price_start)
+    else:
+        actual_start = latest + timedelta(days=1)
+    return actual_start, actual_start > end_date
+
+
 def load_one(
     conn,
     code: str,
@@ -138,37 +187,66 @@ def load_one(
 
     返回：
         dict，包含 code、name、status、stock_rows、price_rows、
-        financial_rows、warnings、stock_info_source、error_message。
+        financial_rows、warnings、stock_info_source、price_start_used、
+        error_message。
 
         status 取值：
-        - ok：行情和财务都拿到；
-        - partial：财务拿到，但行情为空；
+        - ok：行情和财务都拿到；或已有历史行情、本次无新交易日；
+        - partial：财务拿到，但行情为空且此前没有历史行情；
         - no_financials：财务为空。
 
     说明：
         本函数不打印过程日志，由 main() 统一输出摘要，
         这样批量下载时输出不会太乱。
     """
+
+    latest = latest_trade_date(conn, code)
+
+    # 已有 stock 字段作为兜底，避免跳过东财时用 NULL 覆盖 list_date / 总股本。
+    existing_row = conn.execute(
+        "SELECT name, industry, list_date, total_shares "
+        "FROM stock WHERE code = ?",
+        [code],
+    ).fetchall()
+    if existing_row:
+        existing_name, existing_industry, existing_list_date, existing_shares = (
+            existing_row[0]
+        )
+    else:
+        existing_name = existing_industry = existing_list_date = None
+        existing_shares = None
+
     item = POOL_BY_CODE.get(code)
-    fallback_name = item["name"] if item else code
-    fallback_industry = item["sector"] if item else None
+    fallback_name = existing_name or (item["name"] if item else code)
+    fallback_industry = (
+        existing_industry or (item["sector"] if item else None)
+    )
 
     info = fetch_stock_info(
         code,
         fallback_name=fallback_name,
         fallback_industry=fallback_industry,
+        fallback_list_date=existing_list_date,
+        fallback_total_shares=existing_shares,
         use_eastmoney=use_eastmoney,
     )
     stock_rows = insert_stock(conn, info)
     name = info.iloc[0]["name"]
     stock_info_source = info.attrs.get("stock_info_source", "unknown")
 
-    # 行情和财务使用不同起点：行情近 3 年，财务多一年做同比基期。
-    price_df = fetch_prices(
-        code=code,
-        start_date=price_start,
-        end_date=end,
+    # 行情增量：没有历史数据从 price_start 开始；
+    # 已有历史数据从最后交易日下一天开始；已最新则跳过请求。
+    actual_price_start, price_skipped = compute_price_window(
+        latest, price_start, end
     )
+    if price_skipped:
+        price_df = pd.DataFrame()
+    else:
+        price_df = fetch_prices(
+            code=code,
+            start_date=actual_price_start.strftime("%Y%m%d"),
+            end_date=end,
+        )
     insert_price_daily(conn, price_df)
 
     financials = fetch_financials(code, financial_start, end)
@@ -176,7 +254,12 @@ def load_one(
 
     warnings_list: list[str] = []
     if price_df.empty:
-        warnings_list.append("price_empty")
+        # 有历史行情时，空结果通常表示没有新交易日（周末/节假日）；
+        # 没有历史行情时，空结果才说明行情确实缺失。
+        if latest is None:
+            warnings_list.append("price_empty")
+        else:
+            warnings_list.append("price_up_to_date")
     if financials.empty:
         warnings_list.append("financial_empty")
 
@@ -191,7 +274,7 @@ def load_one(
 
     if financials.empty:
         status = "no_financials"
-    elif price_df.empty:
+    elif price_df.empty and latest is None:
         status = "partial"
     else:
         status = "ok"
@@ -205,6 +288,7 @@ def load_one(
         "financial_rows": financial_rows,
         "warnings": warnings_list,
         "stock_info_source": stock_info_source,
+        "price_start_used": actual_price_start.strftime("%Y%m%d"),
         "error_message": None,
     }
 
@@ -272,6 +356,7 @@ def main() -> int:
                     "financial_rows": None,
                     "warnings": [],
                     "stock_info_source": None,
+                    "price_start_used": args.price_start,
                     "error_message": reason,
                 }
 
@@ -304,7 +389,9 @@ def main() -> int:
                     warnings=stats["warnings"],
                     error_message=stats["error_message"],
                     stock_info_source=stats["stock_info_source"],
-                    price_start=args.price_start,
+                    price_start=stats.get(
+                        "price_start_used", args.price_start
+                    ),
                     financial_start=args.financial_start,
                     end_date=args.end,
                     started_at=started_at,
