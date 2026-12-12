@@ -23,7 +23,7 @@
 
 ## 相关文件
 
-- `app/data/download_data.py`
+- `app/data/prices.py`
 - `docs/data-notes.md`
 
 ## 如何避免再次发生

@@ -75,6 +75,16 @@ gross_profit          = 103,451,000,000
 - 会计恒等式：`资产总计 = 负债合计 + 归母权益 + 少数股东权益`，
   容差 10,000 元（部分数据源按千元/百元取整）。
 
+**增量加载：**
+
+- 行情：`latest_trade_date` + `compute_price_window`，只请求最后交易日之后；
+  已最新时跳过请求，返回 `price_up_to_date`；
+- 财务：`latest_financial_period` + `compute_financial_start`，未显式指定起点时
+  从最新报告期开始重处理；财务接口仍返回全部报告期，所以这是处理层增量，
+  不是网络请求增量；
+- 全量重跑：`--financial-start 20220101`；
+- 增量状态写入 `logs.data_load_log`，见 [data-load-log.md](data-load-log.md)。
+
 **缺失值约定：**
 
 - 金额、比率、股数、日期取不到时一律写 `NULL`，不写 0、-1、空串或默认日期；

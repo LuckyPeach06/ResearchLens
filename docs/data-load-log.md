@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS logs.data_load_log (
 | `stock_rows` | 本次写入/更新的 stock 行数 |
 | `price_rows` | 本次抓取/写入的行情行数 |
 | `financial_rows` | 本次写入/更新的财务行数 |
-| `warnings` | 逗号分隔的告警，如 `price_empty,total_shares_backfilled` |
+| `warnings` | 逗号分隔的告警，如 `price_empty,financial_up_to_date,total_shares_backfilled` |
 | `error_message` | 异常类型和原因 |
 | `stock_info_source` | 股票信息来源：`eastmoney` / `pool_fallback` / `backfill` / `unknown` |
 | `price_start` / `financial_start` / `end_date` | 本次加载使用的日期参数 |
@@ -89,6 +89,28 @@ CREATE TABLE IF NOT EXISTS logs.data_load_log (
 - **追加写，不设主键**：同一家公司允许重复执行，每次运行都保留；
 - 不更新历史日志，重跑产生新记录；
 - `data_load_log` 不在 `app/data/db.py` 的 `TABLES` 中，`reset_schema()` 不会删除它。
+
+常见 warnings（多个 warning 用逗号分隔，可能同时出现）：
+
+| warning | 含义 | 出现场景 | 对 status / 数据的影响 |
+|---|---|---|---|
+| `price_empty` | 本地没有历史行情，本次也没有拿到行情 | 首次加载且 `fetch_prices` 返回空 | 通常为 `partial`；财务也为空时会被 `no_financials` 覆盖 |
+| `price_up_to_date` | 已有历史行情，本次没有新交易日 | 已最新而跳过，或周末/节假日请求为空 | 可以是 `ok`；`price_rows=0` |
+| `financial_empty` | 本次财务抓取/转换结果为空 | 三源都没有有效数据，或接口失败后降级为空 | `status=no_financials` |
+| `financial_up_to_date` | 本地已有报告期，本次没有更新的报告期 | 最新报告期已存在，重处理后最大期没有变大 | 可以是 `ok`；`financial_rows` 可能只包含最新一期 |
+| `financial_new_period:YYYY-MM-DD` | 发现比本地更新的报告期 | 远端最大报告期大于本地最大报告期 | 可以是 `ok`；冒号后是新报告期，如 `financial_new_period:2026-12-31` |
+| `total_shares_backfilled` | `stock.total_shares` 为空，用最新一期 `financial_report.total_shares` 回填 | 东财跳过/失败，且 stock 原有总股本为空 | 不是失败；只记录回填动作，status 仍可为 `ok` |
+| `name_unresolved` | 补数后名称仍为空 | 原值为空，股票池也没有名称 | `task_type=backfill_stock` 时通常为 `partial`，无法插入 stock |
+| `industry_unresolved` | 补数后行业仍为空 | 原值为空，股票池也没有 sector | `partial` |
+| `list_date_unresolved` | 补数后上市日期仍为空 | 交易所官方接口没有返回该代码 | `partial` |
+| `total_shares_unresolved` | 补数后总股本仍为空 | 原值、财报、交易所总股本都没有 | `partial` |
+
+说明：
+
+- `warnings` 为空时，日志里是空字符串；命令行摘要会显示为 `-`。
+- `financial_new_period` 带日期后缀，查询时用 `LIKE 'financial_new_period:%'`。
+- 只有 `*_unresolved` 和 `financial_empty` 会直接导致 `partial` / `no_financials`；
+  `price_up_to_date`、`financial_up_to_date`、`total_shares_backfilled` 是提示，不是失败。
 
 ## 4. status 与 stock_info_source
 

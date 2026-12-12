@@ -14,6 +14,9 @@
 |---|---|---|---|
 | [001](001-duckdb-resource-in-use.md) | DuckDB 未消费结果导致 ResourceInUseException | DuckDB, fetchone, register | 已解决 |
 | [002](002-akshare-rate-limit.md) | 东方财富限流与行情源切换 | 限流, 腾讯, 数据源 | 已解决 |
+| [003](003-stock-upsert-null-overwrite.md) | stock upsert 用 NULL 覆盖已有字段 | upsert, NULL, COALESCE, stock | 已解决 |
+| [004](004-eastmoney-stock-info-fallback.md) | 东财股票信息持续限流与 stock 补数 | 东财, 限流, stock, 补数 | 已解决 |
+| [005](005-financial-cumulative-vs-single-quarter.md) | 财务报告期是 YTD 累计，不是单季度 | YTD, 单季度, 毛利率 | 已确认 |
 
 > `000-template.md` 为模板，不列入索引。
 

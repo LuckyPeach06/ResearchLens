@@ -28,7 +28,7 @@ call complete() or abort(), or fetch until a fetch returns no rows
 ## 相关文件
 
 - `app/data/db.py`
-- `app/data/download_data.py`
+- `app/data/prices.py`
 - `tests/test_download_data.py`
 
 ## 如何避免再次发生
