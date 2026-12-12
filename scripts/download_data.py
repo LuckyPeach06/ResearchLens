@@ -40,7 +40,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
 from app.data.db import DEFAULT_DB_PATH, connect, init_schema
-from app.data.download_data import fetch_prices, insert_price_daily
+from app.data.prices import fetch_prices, insert_price_daily
 from app.data.financials import (
     FINANCIAL_START,
     fetch_financials,

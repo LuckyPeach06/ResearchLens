@@ -1,7 +1,11 @@
-"""加载单只股票的财务数据到 DuckDB
+"""单公司财务调试脚本。
 
 用法：
-    python scripts/load_financials.py --code 601088 --end 20261231
+    python scripts/debug/load_financials.py --code 601088 --end 20261231
+
+说明：
+    生产入口请使用 scripts/download_data.py。
+    本脚本保留用于只调试财务、不拉行情的场景。
 
 这个脚本做什么
 --------------
@@ -25,7 +29,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")

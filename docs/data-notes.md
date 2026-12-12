@@ -88,7 +88,7 @@ gross_profit          = 103,451,000,000
 
 ```bash
 # 单公司财务
-python scripts/load_financials.py --code 601088 --end 20261231
+python scripts/debug/load_financials.py --code 601088 --end 20261231
 
 # 批量加载；东财限流时跳过股票信息接口
 python scripts/download_data.py --skip-eastmoney

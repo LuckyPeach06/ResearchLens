@@ -8,7 +8,8 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 
 - [x] 项目骨架与配置
 - [x] LangGraph 最小工作流（plan → retrieve → answer，mock 数据）
-- [ ] 数据管道（AkShare / 巨潮公告）
+- [x] 数据管道（AkShare 行情/财务、DuckDB、增量、质检）
+- [ ] 公告/年报 PDF 接入（巨潮）
 - [ ] 混合检索 RAG（BM25 + Qdrant + Rerank）
 - [ ] 工具层（财务指标 / 筛选 / 因子回测 / 导出）
 - [ ] 评测体系（金标集 / LLM Judge / 指标看板）
@@ -16,7 +17,8 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 
 ## 文档导航
 
-项目文档入口：[docs/README.md](docs/README.md)
+- 项目文档入口：[docs/README.md](docs/README.md)
+- 脚本说明：[scripts/README.md](scripts/README.md)
 
 ## 技术栈
 

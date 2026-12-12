@@ -45,7 +45,7 @@ import akshare as ak
 import duckdb
 import pandas as pd
 
-from app.data.download_data import to_market_symbol
+from app.data.prices import to_market_symbol
 
 
 FINANCIAL_COLUMNS = [

@@ -3,7 +3,7 @@ from datetime import date
 import pandas as pd
 
 from app.data.db import connect, init_schema
-from app.data.download_data import insert_price_daily, to_market_symbol
+from app.data.prices import insert_price_daily, to_market_symbol
 from scripts.download_data import (
     compute_financial_start,
     compute_price_window,
