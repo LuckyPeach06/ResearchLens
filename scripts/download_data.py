@@ -1,9 +1,35 @@
+"""批量加载股票行情与财务数据到 DuckDB。
+
+用法：
+    # 默认取股票池前 5 家
+    python scripts/download_data.py
+
+    # 指定股票代码
+    python scripts/download_data.py --codes 601088,600519,000858
+
+    # 本地东财持续限流时，跳过东财股票信息接口
+    python scripts/download_data.py --codes 601088 --skip-eastmoney --sleep 0
+
+    # 只跑一家，便于调试
+    python scripts/download_data.py --codes 601088 --limit 1 --sleep 0
+
+口径：
+- 行情从 20230101 开始，保留近 3 年；
+- 财务从 20220101 开始，2022 年作为 2023 年同比基期；
+- 单只股票失败不中断整批；
+- 每次加载写一条 logs.data_load_log，便于追溯。
+"""
+
 from __future__ import annotations
 
+import argparse
 import sys
-from datetime import date
+import time
+from datetime import datetime
 from pathlib import Path
 
+# 允许直接运行 "python scripts/download_data.py" 时，
+# 能从项目根目录导入 app 包。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -19,189 +45,309 @@ from app.data.financials import (
     insert_financial_report,
     insert_stock,
 )
-from app.data.pool import POOL_BY_CODE
+from app.data.load_log import insert_data_load_log, new_batch_id
+from app.data.pool import POOL_BY_CODE, STOCK_POOL
 
-PRICE_COLUMNS = ["code", "trade_date", "open", "high", "low", "close", "volume", "amount"]
+# 行情只保留近 3 年；财务需要多一年作为同比基期。
+PRICE_START = "20230101"
 
-def load_one(conn, code: str, start: str, end: str) -> dict:
-    """加载一家公司的股票信息、行情、财务，返回统计结果。"""
 
-    data = {}
+def parse_args() -> argparse.Namespace:
+    """解析命令行参数。
 
-    # 股票池兜底：即使东财股票信息接口限流，至少还能拿到名称和行业。
-    # 不在股票池里的代码，用代码本身作为名称兜底，避免 stock.name 为空。
+    返回：
+        argparse.Namespace：包含 codes、limit、price_start、financial_start、
+        end、db、sleep、skip_eastmoney 等配置。
+    """
+    parser = argparse.ArgumentParser(description="批量加载 A 股行情与财务数据")
+    parser.add_argument(
+        "--codes",
+        default="",
+        help="逗号分隔的 6 位股票代码；为空时取股票池前 limit 家",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=5,
+        help="未指定 --codes 时取前 N 家；<=0 表示全部",
+    )
+    parser.add_argument(
+        "--price-start",
+        default=PRICE_START,
+        help="行情起始日期 YYYYMMDD",
+    )
+    parser.add_argument(
+        "--financial-start",
+        default=FINANCIAL_START,
+        help="财务起始报告期 YYYYMMDD",
+    )
+    parser.add_argument(
+        "--end",
+        default=None,
+        help="截止日期 YYYYMMDD；不传则由接口使用当天",
+    )
+    parser.add_argument(
+        "--db",
+        default=str(DEFAULT_DB_PATH),
+        help="DuckDB 文件路径",
+    )
+    parser.add_argument(
+        "--sleep",
+        type=float,
+        default=1.0,
+        help="每家公司之间的等待秒数，默认 1 秒",
+    )
+    parser.add_argument(
+        "--skip-eastmoney",
+        action="store_true",
+        help="跳过东财股票信息接口，直接用股票池兜底",
+    )
+    return parser.parse_args()
+
+
+def select_codes(codes_arg: str, limit: int) -> list[str]:
+    """确定本次要下载的股票代码列表。
+
+    - 传了 --codes：按逗号拆分，保留非空项；
+    - 没传 --codes：取股票池前 limit 家；limit <= 0 时取全部。
+    """
+    if codes_arg.strip():
+        return [code.strip() for code in codes_arg.split(",") if code.strip()]
+    if limit <= 0:
+        return [item["code"] for item in STOCK_POOL]
+    return [item["code"] for item in STOCK_POOL[:limit]]
+
+
+def load_one(
+    conn,
+    code: str,
+    price_start: str,
+    financial_start: str,
+    end: str | None,
+    use_eastmoney: bool = True,
+) -> dict:
+    """加载一家公司的股票信息、行情、财务，返回统计结果。
+
+    参数：
+        conn：DuckDB 连接。
+        code：6 位股票代码。
+        price_start：行情起始日期。
+        financial_start：财务起始报告期。
+        end：截止日期；None 表示由接口使用当天。
+        use_eastmoney：是否调用东财股票信息接口；False 时直接用股票池兜底。
+
+    返回：
+        dict，包含 code、name、status、stock_rows、price_rows、
+        financial_rows、warnings、stock_info_source、error_message。
+
+        status 取值：
+        - ok：行情和财务都拿到；
+        - partial：财务拿到，但行情为空；
+        - no_financials：财务为空。
+
+    说明：
+        本函数不打印过程日志，由 main() 统一输出摘要，
+        这样批量下载时输出不会太乱。
+    """
     item = POOL_BY_CODE.get(code)
     fallback_name = item["name"] if item else code
     fallback_industry = item["sector"] if item else None
 
-    data["code"] = code
-    data["name"] = fallback_name
-
-    # init_schema 幂等迁移，不会清空已有数据
-    init_schema(conn)
-
-    # 第一步：股票基础信息。东财失败时 fetch_stock_info 内部会降级，
-    # 用股票池名称/板块兜底，不会因为限流中断整个脚本。
     info = fetch_stock_info(
         code,
         fallback_name=fallback_name,
         fallback_industry=fallback_industry,
+        use_eastmoney=use_eastmoney,
     )
     stock_rows = insert_stock(conn, info)
-    print(
-        f"股票基础信息：写入/更新 {stock_rows} 行 -> "
-        f"{info.iloc[0]['name']}"
+    name = info.iloc[0]["name"]
+    stock_info_source = info.attrs.get("stock_info_source", "unknown")
+
+    # 行情和财务使用不同起点：行情近 3 年，财务多一年做同比基期。
+    price_df = fetch_prices(
+        code=code,
+        start_date=price_start,
+        end_date=end,
     )
-    # 第二步：日线行情
-    price_df = fetch_prices(code=code, start_date=start, end_date=end)
     insert_price_daily(conn, price_df)
 
-    # 第三步：财务数据。fetch_financials 内部会重试、降级并打缺失标记；
-    # insert_financial_report 负责 NaN→NULL 和 (code, period) 幂等 upsert。
-    financials = fetch_financials(code, start, end)
+    financials = fetch_financials(code, financial_start, end)
     financial_rows = insert_financial_report(conn, financials)
 
-    # 第四步：总股本回填。
-    # 东财 push2 限流时 stock.total_shares 为 NULL；
-    # 财报资产负债表里有“实收资本(或股本)”，用最新一期回填。
-    # 注意：这是“最近报告期期末股本”，不是实时股本。
-    shares = (
-        financials["total_shares"].dropna()
-        if not financials.empty
-        else []
-    )
-    if info.iloc[0]["total_shares"] is None and len(shares) > 0:
-        info.loc[0, "total_shares"] = int(shares.iloc[-1])
-        insert_stock(conn, info)
-        print(
-            "stock.total_shares 已用财报期末股本回填："
-            f"{info.iloc[0]['total_shares']}"
-        )
-
-    # 财务为空时不要继续跑后面的 SQL 自检；
-    # 上方 warning 已经区分了“接口失败”与“数据源确实无数据”。
+    warnings_list: list[str] = []
+    if price_df.empty:
+        warnings_list.append("price_empty")
     if financials.empty:
-        print("未获取到财务数据。")
-        print(
-            "若上方有 warning，说明接口失败；"
-            "若没有，说明数据源确实没有该区间数据。"
-        )
+        warnings_list.append("financial_empty")
+
+    # 东财限流或跳过时 stock.total_shares 可能为空；
+    # 用财报最新一期期末股本回填，并记录到 warnings 便于追溯。
+    if not financials.empty:
+        shares = financials["total_shares"].dropna()
+        if info.iloc[0]["total_shares"] is None and len(shares) > 0:
+            info.loc[0, "total_shares"] = int(shares.iloc[-1])
+            insert_stock(conn, info)
+            warnings_list.append("total_shares_backfilled")
+
+    if financials.empty:
+        status = "no_financials"
+    elif price_df.empty:
+        status = "partial"
+    else:
+        status = "ok"
+
+    return {
+        "code": code,
+        "name": name,
+        "status": status,
+        "stock_rows": stock_rows,
+        "price_rows": len(price_df),
+        "financial_rows": financial_rows,
+        "warnings": warnings_list,
+        "stock_info_source": stock_info_source,
+        "error_message": None,
+    }
+
+
+def main() -> int:
+    """执行批量下载主流程。
+
+    流程：
+    1. 解析参数，确定股票列表；
+    2. 连接数据库并初始化表结构（只执行一次）；
+    3. 逐只加载，单只失败只记录，不中断整批；
+    4. 每家公司写一条 logs.data_load_log；
+    5. 打印成功/失败汇总。
+
+    返回：
+        0：全部成功；
+        1：存在失败或数据不完整；
+        2：参数错误、数据库连接或初始化失败。
+    """
+    args = parse_args()
+    codes = select_codes(args.codes, args.limit)
+    if not codes:
+        print("没有可下载的股票代码。")
+        return 2
+
+    unknown = [code for code in codes if code not in POOL_BY_CODE]
+    if unknown:
+        print(f"股票池中不存在：{unknown}")
+        return 2
+
+    conn = None
+    failures: list[tuple[str, str, str]] = []
+    total = len(codes)
+    batch_id = new_batch_id()
+
+    try:
+        conn = connect(args.db)
+        init_schema(conn)
+
+        if args.skip_eastmoney:
+            print("东财股票信息：已跳过（--skip-eastmoney），使用股票池兜底")
+
+        for index, code in enumerate(codes, start=1):
+            started_at = datetime.now()
+            started_clock = time.perf_counter()
+
+            try:
+                stats = load_one(
+                    conn=conn,
+                    code=code,
+                    price_start=args.price_start,
+                    financial_start=args.financial_start,
+                    end=args.end,
+                    use_eastmoney=not args.skip_eastmoney,
+                )
+            except Exception as exc:
+                # 单只股票异常不能中断整批；保留错误信息写日志。
+                reason = f"{type(exc).__name__}: {exc}"
+                stats = {
+                    "code": code,
+                    "name": POOL_BY_CODE.get(code, {}).get("name", code),
+                    "status": "error",
+                    "stock_rows": None,
+                    "price_rows": None,
+                    "financial_rows": None,
+                    "warnings": [],
+                    "stock_info_source": None,
+                    "error_message": reason,
+                }
+
+            finished_at = datetime.now()
+            duration_ms = int((time.perf_counter() - started_clock) * 1000)
+            warning_text = (
+                ",".join(stats["warnings"]) if stats["warnings"] else "-"
+            )
+
+            print(
+                f"[{index}/{total}] {code} {stats['name']}："
+                f"status={stats['status']} "
+                f"price={stats['price_rows']} "
+                f"financial={stats['financial_rows']} "
+                f"warnings={warning_text} "
+                f"source={stats['stock_info_source']}"
+            )
+
+            # 日志写入失败不能反过来阻断数据加载，只打印 warning。
+            try:
+                insert_data_load_log(
+                    conn,
+                    batch_id=batch_id,
+                    task_type="download",
+                    code=code,
+                    status=stats["status"],
+                    stock_rows=stats["stock_rows"],
+                    price_rows=stats["price_rows"],
+                    financial_rows=stats["financial_rows"],
+                    warnings=stats["warnings"],
+                    error_message=stats["error_message"],
+                    stock_info_source=stats["stock_info_source"],
+                    price_start=args.price_start,
+                    financial_start=args.financial_start,
+                    end_date=args.end,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    duration_ms=duration_ms,
+                )
+            except Exception as log_exc:
+                print(
+                    f"  [警告] data_load_log 写入失败："
+                    f"{type(log_exc).__name__}: {log_exc}"
+                )
+
+            if stats["status"] != "ok":
+                failures.append(
+                    (code, stats["status"], stats["error_message"] or warning_text)
+                )
+
+            # 最后一家后面不需要等待。
+            if index < total and args.sleep > 0:
+                time.sleep(args.sleep)
+
+    except Exception as exc:
+        print(f"数据库连接或初始化失败：{type(exc).__name__}: {exc}")
+        return 2
+    finally:
+        if conn is not None:
+            conn.close()
+
+    success_count = total - len(failures)
+    print("----------------------------------------")
+    print(
+        f"完成：成功 {success_count}/{total}，失败 {len(failures)}，"
+        f"batch_id={batch_id}"
+    )
+    if failures:
+        print("失败/不完整列表：")
+        for code, status, detail in failures:
+            print(f"  - {code}: {status} ({detail})")
         return 1
 
-    first_period = financials["period"].min()
-    last_period = financials["period"].max()
-    print(
-        f"财务数据：写入/更新 {financial_rows} 行，"
-        f"报告期 {first_period} ~ {last_period}"
-    )
+    print("全部完成。下一步运行 python scripts/check_data.py 做数据质检。")
+    return 0
 
-    # 自检 1：缺失标记分布。
-    # income_missing/balance_missing 是 BOOLEAN，SUM(CASE WHEN ...) 统计 TRUE 的期数。
-    # coalesce(..., 0) 处理“该公司一行都没有”时 SUM 返回 NULL 的情况。
-    # 注意：DuckDB 查询统一用 fetchall()，不要用 fetchone()，
-    # 否则可能留下未消费结果，导致后续 register 报 ResourceInUseException。
-    income_missing, balance_missing = conn.execute(
-        "SELECT "
-        "coalesce(sum(CASE WHEN income_missing THEN 1 ELSE 0 END), 0), "
-        "coalesce(sum(CASE WHEN balance_missing THEN 1 ELSE 0 END), 0) "
-        "FROM financial_report WHERE code = ?",
-        [code],
-    ).fetchall()[0]
-    print(
-        f"缺失标记：利润表缺失 {income_missing} 期，"
-        f"资产负债表缺失 {balance_missing} 期"
-    )
-
-    # 自检 2：关键字段 NULL 计数。
-    # 用 count(*) FILTER (WHERE 条件) 统计满足条件的行数；
-    # 正常公司如果利润表/资产负债表都取到，这里应主要是 0。
-    nulls = conn.execute(
-        "SELECT "
-        "count(*) FILTER (WHERE revenue IS NULL), "
-        "count(*) FILTER (WHERE net_profit IS NULL), "
-        "count(*) FILTER (WHERE total_assets IS NULL), "
-        "count(*) FILTER (WHERE total_liabilities IS NULL), "
-        "count(*) FILTER (WHERE equity IS NULL), "
-        "count(*) FILTER (WHERE operating_cash_flow IS NULL), "
-        "count(*) FILTER (WHERE gross_profit IS NULL), "
-        "count(*) FILTER (WHERE total_shares IS NULL) "
-        "FROM financial_report WHERE code = ?",
-        [code],
-    ).fetchall()[0]
-    labels = [
-        "revenue",
-        "net_profit",
-        "total_assets",
-        "total_liabilities",
-        "equity",
-        "operating_cash_flow",
-        "gross_profit",
-        "total_shares",
-    ]
-    print(
-        "NULL 计数："
-        + "，".join(
-            f"{label}={count}" for label, count in zip(labels, nulls)
-        )
-    )
-
-    # 自检 3：会计恒等式。
-    # 资产 = 负债 + 归母权益 + 少数股东权益；
-    # 四个字段必须都非空才校验，任一为空说明该期数据不完整，跳过而不是判违例。
-    # 容差 1 万元：部分数据源按千元/百元取整，严格相等会误报。
-    violations = conn.execute(
-        "SELECT count(*) FROM financial_report "
-        "WHERE code = ? "
-        "AND total_assets IS NOT NULL "
-        "AND total_liabilities IS NOT NULL "
-        "AND equity IS NOT NULL "
-        "AND minority_interest IS NOT NULL "
-        "AND abs("
-        "total_assets - (total_liabilities + equity + minority_interest)"
-        ") > 10000",
-        [code],
-    ).fetchall()[0][0]
-    print(f"会计恒等式违例：{violations} 期（容差 1 万元）")
-
-    # 自检 4：2025 年报毛利率。
-    # 必须用利润表口径的 gross_profit / revenue；
-    # 如果 revenue 为 NULL/0 或 gross_profit 为 NULL，输出“数据缺失”，不硬算。
-    margin_rows = conn.execute(
-        "SELECT revenue, gross_profit FROM financial_report "
-        "WHERE code = ? AND period = ?",
-        [code, date(2025, 12, 31)],
-    ).fetchall()
-    if margin_rows:
-        revenue, gross_profit = margin_rows[0]
-        if revenue not in (None, 0) and gross_profit is not None:
-            print(f"2025 年报毛利率：{gross_profit / revenue:.4%}")
-        else:
-            print("2025 年报毛利率：数据缺失")
-    else:
-        print("2025 年报毛利率：无 2025-12-31 数据")
-
-    # 自检 5：库内行数。
-    # 特别关注 price_daily：它用于确认本次财务加载没有清掉已有行情。
-    # metric 在 W1.6 才生成，当前应为 0。
-    financial_count, price_count, metric_count = conn.execute(
-        "SELECT "
-        "(SELECT count(*) FROM financial_report WHERE code = ?), "
-        "(SELECT count(*) FROM price_daily WHERE code = ?), "
-        "(SELECT count(*) FROM metric WHERE code = ?)",
-        [code, code, code],
-    ).fetchall()[0]
-    print(
-        f"库内行数：financial_report={financial_count}，"
-        f"price_daily={price_count}，metric={metric_count}"
-    )
-    data["price_rows"] = price_count
-    data["financial_rows"] = financial_count
-    return data
 
 if __name__ == "__main__":
-    conn = connect()
-    # code_list = ["688981", "601088", "601899", "600900", "601012"]
-    code_list = ["601088"]
-    for code in code_list:
-        print(load_one(conn=conn, code=code, start="20220101", end=None))
-    conn.close()
+    raise SystemExit(main())

@@ -40,6 +40,7 @@ LangGraph
 - `price_daily(code, trade_date, open, high, low, close, volume, amount)`
 - `financial_report(code, period, revenue, net_profit, total_assets, total_liabilities, equity, minority_interest, operating_cash_flow, gross_profit, total_shares, income_missing, balance_missing)`
 - `metric(code, period, pe, pb, roe, gross_margin, revenue_yoy, profit_yoy)`
+- `logs.data_load_log(...)` — 数据加载运行日志；字段、状态、重试机制见 [data-load-log.md](data-load-log.md)
 
 ## 工具接口
 

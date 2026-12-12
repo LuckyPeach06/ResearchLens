@@ -87,8 +87,15 @@ gross_profit          = 103,451,000,000
 **加载命令：**
 
 ```bash
+# 单公司财务
 python scripts/load_financials.py --code 601088 --end 20261231
+
+# 批量加载；东财限流时跳过股票信息接口
+python scripts/download_data.py --skip-eastmoney
 ```
+
+批量加载会写入 `logs.data_load_log`，状态、告警和失败重跑方式见
+[data-load-log.md](data-load-log.md)。
 
 ## Qdrant
 

@@ -16,6 +16,7 @@
 | PRD | `C:\Users\Administrator\Desktop\work\ResearchLens-企业文档\03-研镜ResearchLens-产品需求文档PRD-V1.0.pdf` | 产品需求文档 |
 | 技术架构与数据设计 | `C:\Users\Administrator\Desktop\work\ResearchLens-企业文档\05-研镜ResearchLens-技术架构与数据设计说明书-V1.0.pdf` | 数据模型与架构 |
 | 开发计划 | `C:\Users\Administrator\Desktop\work\ResearchLens-企业文档\ResearchLens-项目开发计划.xlsx` | 82 项任务与里程碑 |
+| 数据加载日志与重试 | [`../data-load-log.md`](../data-load-log.md) | `logs.data_load_log`、当前人工重跑方案、未来扩展点 |
 
 ## 约定
 

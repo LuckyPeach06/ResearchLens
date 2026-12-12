@@ -710,6 +710,7 @@ def fetch_stock_info(
     fallback_industry=None,
     fallback_list_date=None,
     fallback_total_shares=None,
+    use_eastmoney: bool = True,
 ) -> pd.DataFrame:
     """取股票基础信息；东财接口失败时使用股票池兜底。
 
@@ -721,10 +722,17 @@ def fetch_stock_info(
         股票池里的公司名称，必填；`stock.name` 是 NOT NULL。
     fallback_industry / fallback_list_date / fallback_total_shares:
         可选兜底值。东财接口限流时，名称/行业至少还能从股票池拿到。
+    use_eastmoney:
+        是否调用东财 `stock_individual_info_em`。
+        False 时不发起东财请求，直接用股票池兜底；
+        本地东财持续限流时，可通过 `--skip-eastmoney` 使用这个模式。
 
     返回
     ----
     单行 DataFrame，列顺序为 STOCK_COLUMNS。
+    DataFrame.attrs["stock_info_source"] 记录来源：
+    - "eastmoney"：东财调用成功并解析到数据；
+    - "pool_fallback"：跳过东财，或东财失败/返回空数据。
 
     说明
     ----
@@ -736,23 +744,30 @@ def fetch_stock_info(
     - total_shares 为空 → 保持 NULL，后续脚本可用财报期末股本回填。
     """
     raw = None
-    try:
-        raw = _call_with_retry(ak.stock_individual_info_em, symbol=code)
-    except Exception as exc:
-        warnings.warn(
-            f"股票基础信息获取失败，使用股票池兜底：{type(exc).__name__}: {exc}",
-            RuntimeWarning,
-            stacklevel=2,
-        )
-
-    # 东财返回的是两列：item / value。转成 dict 后按中文键取值。
     info = {}
-    if (
-        isinstance(raw, pd.DataFrame)
-        and not raw.empty
-        and {"item", "value"}.issubset(raw.columns)
-    ):
-        info = dict(zip(raw["item"].astype(str), raw["value"]))
+
+    # 默认来源是股票池；只有东财真正解析到 item/value 数据时才改成 eastmoney。
+    stock_info_source = "pool_fallback"
+
+    if use_eastmoney:
+        try:
+            raw = _call_with_retry(ak.stock_individual_info_em, symbol=code)
+        except Exception as exc:
+            warnings.warn(
+                f"股票基础信息获取失败，使用股票池兜底：{type(exc).__name__}: {exc}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+
+        # 东财返回的是两列：item / value。转成 dict 后按中文键取值。
+        if (
+            isinstance(raw, pd.DataFrame)
+            and not raw.empty
+            and {"item", "value"}.issubset(raw.columns)
+        ):
+            info = dict(zip(raw["item"].astype(str), raw["value"]))
+            if info:
+                stock_info_source = "eastmoney"
 
     # 名称是 stock.name NOT NULL 的唯一保障，必须先兜底再校验。
     name = _text_or_none(info.get("股票简称")) or _text_or_none(fallback_name)
@@ -771,7 +786,7 @@ def fetch_stock_info(
     if total_shares is None:
         total_shares = _to_int(fallback_total_shares)
 
-    return pd.DataFrame(
+    result = pd.DataFrame(
         [
             {
                 "code": str(code),
@@ -783,6 +798,8 @@ def fetch_stock_info(
         ],
         columns=STOCK_COLUMNS,
     )
+    result.attrs["stock_info_source"] = stock_info_source
+    return result
 
 
 # ---------------------------------------------------------------------------

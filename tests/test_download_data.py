@@ -2,6 +2,7 @@ import pandas as pd
 
 from app.data.db import connect, init_schema
 from app.data.download_data import insert_price_daily, to_market_symbol
+from scripts.download_data import select_codes
 
 
 def test_insert_price_daily_is_idempotent(tmp_path):
@@ -38,3 +39,16 @@ def test_to_market_symbol():
     assert to_market_symbol("600519") == "sh600519"
     assert to_market_symbol("000858") == "sz000858"
     assert to_market_symbol("688981") == "sh688981"
+
+
+def test_select_codes_from_cli():
+    """--codes 优先，按逗号拆分并去掉空格。"""
+    assert select_codes("601088,600519", 5) == ["601088", "600519"]
+    assert select_codes(" 601088 , 600519 ", 5) == ["601088", "600519"]
+
+
+def test_select_codes_from_pool_limit():
+    """未传 --codes 时取股票池前 limit 家；limit<=0 取全部。"""
+    assert len(select_codes("", 2)) == 2
+    assert len(select_codes("", 5)) == 5
+    assert len(select_codes("", 0)) == 20
