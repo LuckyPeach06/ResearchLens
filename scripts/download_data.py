@@ -81,8 +81,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--financial-start",
-        default=FINANCIAL_START,
-        help="财务起始报告期 YYYYMMDD",
+        default=None,
+        help="财务起始报告期 YYYYMMDD；不传则自动增量，传值则按该起点重跑",
     )
     parser.add_argument(
         "--end",
@@ -167,11 +167,46 @@ def compute_price_window(
     return actual_start, actual_start > end_date
 
 
+def latest_financial_period(
+    conn: duckdb.DuckDBPyConnection,
+    code: str,
+) -> date | None:
+    """查询某只股票在 financial_report 中的最大报告期。
+
+    返回：
+        date：本地已有的最新报告期；
+        None：该股票还没有财务数据。
+    """
+    query = "SELECT MAX(period) FROM financial_report WHERE code = ?"
+    result = conn.execute(query, [code]).fetchall()
+    if not result or result[0][0] is None:
+        return None
+    return result[0][0]
+
+
+def compute_financial_start(
+    latest: date | None,
+    requested_start: str | None,
+) -> date:
+    """计算本次财务实际起点。
+
+    规则：
+    - 显式传了 --financial-start：严格按用户起点，用于全量重跑；
+    - 没传：本地有数据从最新报告期开始（重处理最新期，防止重述）；
+    - 没传且本地无数据：从 FINANCIAL_START（20220101）开始。
+    """
+    if requested_start:
+        return parse_ymd(requested_start)
+    if latest is None:
+        return parse_ymd(FINANCIAL_START)
+    return latest
+
+
 def load_one(
     conn,
     code: str,
     price_start: str,
-    financial_start: str,
+    financial_start: str | None,
     end: str | None,
     use_eastmoney: bool = True,
 ) -> dict:
@@ -181,14 +216,14 @@ def load_one(
         conn：DuckDB 连接。
         code：6 位股票代码。
         price_start：行情起始日期。
-        financial_start：财务起始报告期。
+        financial_start：财务起始报告期；None 表示按本地最新报告期自动增量。
         end：截止日期；None 表示由接口使用当天。
         use_eastmoney：是否调用东财股票信息接口；False 时直接用股票池兜底。
 
     返回：
         dict，包含 code、name、status、stock_rows、price_rows、
         financial_rows、warnings、stock_info_source、price_start_used、
-        error_message。
+        financial_start_used、error_message。
 
         status 取值：
         - ok：行情和财务都拿到；或已有历史行情、本次无新交易日；
@@ -249,7 +284,16 @@ def load_one(
         )
     insert_price_daily(conn, price_df)
 
-    financials = fetch_financials(code, financial_start, end)
+    # 财务增量：接口仍返回全部报告期，但本地只处理最新报告期及以后。
+    local_financial_latest = latest_financial_period(conn, code)
+    actual_financial_start = compute_financial_start(
+        local_financial_latest, financial_start
+    )
+    financials = fetch_financials(
+        code,
+        actual_financial_start.strftime("%Y%m%d"),
+        end,
+    )
     financial_rows = insert_financial_report(conn, financials)
 
     warnings_list: list[str] = []
@@ -262,6 +306,14 @@ def load_one(
             warnings_list.append("price_up_to_date")
     if financials.empty:
         warnings_list.append("financial_empty")
+    elif local_financial_latest is not None:
+        remote_latest = financials["period"].max()
+        if remote_latest > local_financial_latest:
+            warnings_list.append(
+                f"financial_new_period:{remote_latest.isoformat()}"
+            )
+        else:
+            warnings_list.append("financial_up_to_date")
 
     # 东财限流或跳过时 stock.total_shares 可能为空；
     # 用财报最新一期期末股本回填，并记录到 warnings 便于追溯。
@@ -289,6 +341,7 @@ def load_one(
         "warnings": warnings_list,
         "stock_info_source": stock_info_source,
         "price_start_used": actual_price_start.strftime("%Y%m%d"),
+        "financial_start_used": actual_financial_start.strftime("%Y%m%d"),
         "error_message": None,
     }
 
@@ -357,6 +410,9 @@ def main() -> int:
                     "warnings": [],
                     "stock_info_source": None,
                     "price_start_used": args.price_start,
+                    "financial_start_used": (
+                        args.financial_start or FINANCIAL_START
+                    ),
                     "error_message": reason,
                 }
 
@@ -392,7 +448,10 @@ def main() -> int:
                     price_start=stats.get(
                         "price_start_used", args.price_start
                     ),
-                    financial_start=args.financial_start,
+                    financial_start=stats.get(
+                        "financial_start_used",
+                        args.financial_start or FINANCIAL_START,
+                    ),
                     end_date=args.end,
                     started_at=started_at,
                     finished_at=finished_at,

@@ -5,7 +5,9 @@ import pandas as pd
 from app.data.db import connect, init_schema
 from app.data.download_data import insert_price_daily, to_market_symbol
 from scripts.download_data import (
+    compute_financial_start,
     compute_price_window,
+    latest_financial_period,
     latest_trade_date,
     parse_ymd,
     select_codes,
@@ -110,3 +112,39 @@ def test_latest_trade_date(tmp_path):
         assert latest_trade_date(conn, "600519") is None
     finally:
         conn.close()
+
+
+def test_latest_financial_period(tmp_path):
+    """查询最大报告期；没有财务数据时返回 None。"""
+    conn = connect(tmp_path / "test.duckdb")
+    try:
+        init_schema(conn)
+        conn.execute(
+            "INSERT INTO financial_report (code, period) VALUES "
+            "('601088', DATE '2025-06-30'), "
+            "('601088', DATE '2025-09-30')"
+        )
+
+        assert latest_financial_period(conn, "601088") == date(2025, 9, 30)
+        assert latest_financial_period(conn, "600519") is None
+    finally:
+        conn.close()
+
+
+def test_compute_financial_start_defaults_to_financial_start():
+    """本地没有财务数据且未指定起点时，从 20220101 开始。"""
+    assert compute_financial_start(None, None) == date(2022, 1, 1)
+
+
+def test_compute_financial_start_uses_latest():
+    """未指定起点时，从本地最新报告期开始。"""
+    assert compute_financial_start(
+        date(2025, 9, 30), None
+    ) == date(2025, 9, 30)
+
+
+def test_compute_financial_start_honors_explicit_start():
+    """显式指定起点时，按用户起点全量重跑。"""
+    assert compute_financial_start(
+        date(2025, 9, 30), "20220101"
+    ) == date(2022, 1, 1)
