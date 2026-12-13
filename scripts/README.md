@@ -7,6 +7,7 @@
 | `download_data.py` | 批量下载行情与财务，写 `stock` / `price_daily` / `financial_report`，并写 `logs.data_load_log` |
 | `check_data.py` | 数据质检：会计恒等式、毛利率硬区间、负毛利提示 |
 | `backfill_stock_info.py` | 补齐 `stock` 缺失字段：交易所上市日期、财报总股本、股票池名称/行业 |
+| `download_disclosure.py` | 下载单份公告 PDF，校验文件并写同名 JSON 元数据 |
 | `smoke_graph.py` | LangGraph 冒烟测试，不依赖网络 |
 | `smoke_llm.py` | LLM 连通性冒烟测试，需要 `.env` 中的 Key |
 

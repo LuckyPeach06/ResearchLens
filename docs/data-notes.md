@@ -147,10 +147,10 @@ python scripts/check_data.py
 
 ## 巨潮资讯
 
-公告/年报 PDF 下载待接入。原则：
+单份公告 PDF 下载已接入；批量下载待接入。原则：
 
 - 只用公开公告/年报
-- 记录 `doc_id / code / title / publish_date / file_path / page`
+- 记录 `doc_id / code / title / publish_date / file_path / page_count`
 - 不把 PDF 原文提交到 git（`data/` 已忽略）
 
 ### 公告查询接口（已探测）
@@ -190,3 +190,38 @@ HEAD：200，Content-Type=application/pdf，约 6.1 MB
 
 注意：巨潮标题实际是“2025年度报告”，不一定写成“2025年年度报告”，
 按标题筛选时要兼容两种写法。
+
+### PDF 下载与元数据
+
+入口：
+
+```bash
+python scripts/download_disclosure.py \
+  --url "http://static.cninfo.com.cn/finalpage/2026-03-31/1225064293.PDF" \
+  --code 601088 \
+  --title "中国神华2025年度报告" \
+  --publish-date 2026-03-31 \
+  --doc-id 1225064293
+```
+
+规则：
+
+- 文件名：`{code}_{publish_date}_{doc_id}.pdf`，例如
+  `601088_2026-03-31_1225064293.pdf`；
+- 先写 `.part`，校验通过后原子替换正式文件；
+- 校验：文件大小、`%PDF-` 魔数、`pdfplumber` 能打开且页数大于 0；
+- 已存在且校验通过时跳过，`--force` 强制重新下载；
+- 同名 `.json` 记录元数据：
+  `doc_id / code / title / publish_date / pdf_url / file_path / file_size / page_count / sha256 / downloaded_at`。
+
+601088 实际下载结果：
+
+```text
+文件：data/pdfs/601088_2026-03-31_1225064293.pdf
+大小：6,100,255 字节
+页数：310
+SHA256：7068df1231922b8a2fcfd0336d9ae6550dabf7c7edc152d680089df8cc126bd2
+```
+
+PDF 和 sidecar 都在 `data/` 下，已被 git 忽略；目前不写入 DuckDB，
+公告元数据入库留到后续任务。
