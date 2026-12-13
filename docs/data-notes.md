@@ -152,3 +152,41 @@ python scripts/check_data.py
 - 只用公开公告/年报
 - 记录 `doc_id / code / title / publish_date / file_path / page`
 - 不把 PDF 原文提交到 git（`data/` 已忽略）
+
+### 公告查询接口（已探测）
+
+探测脚本：`scripts/probes/probe_cninfo.py`。
+
+AkShare 1.20.70 的公告查询函数：
+
+```python
+ak.stock_zh_a_disclosure_report_cninfo(
+    symbol="601088",
+    market="沪深京",
+    keyword="",
+    category="",
+    start_date="20260101",   # YYYYMMDD
+    end_date="20260630",
+)
+```
+
+- 内部请求 `http://www.cninfo.com.cn/new/hisAnnouncement/query`，每页 30 条，自动翻页。
+- 返回列：`代码`、`简称`、`公告标题`、`公告时间`、`公告链接`。
+- `公告链接` 是详情页，不是 PDF；URL 中的 `announcementId`、`orgId` 可用于查询原始接口。
+- 原始接口的 `adjunctUrl` 是 PDF 相对路径；完整链接为
+  `http://static.cninfo.com.cn/` + `adjunctUrl`。
+
+601088 实际探测结果：
+
+```text
+公告标题：中国神华2025年度报告
+公告时间：2026-03-31
+announcementId：1225064293
+orgId：9900003701
+adjunctUrl：finalpage/2026-03-31/1225064293.PDF
+PDF：http://static.cninfo.com.cn/finalpage/2026-03-31/1225064293.PDF
+HEAD：200，Content-Type=application/pdf，约 6.1 MB
+```
+
+注意：巨潮标题实际是“2025年度报告”，不一定写成“2025年年度报告”，
+按标题筛选时要兼容两种写法。

@@ -30,6 +30,7 @@ python scripts/backfill_stock_info.py --all
 |---|---|
 | `probes/probe_price.py` | 探测腾讯行情接口字段与成交量单位 |
 | `probes/probe_financial.py` | 探测 abstract / 利润表 / 资产负债表字段 |
+| `probes/probe_cninfo.py` | 探测巨潮公告查询参数、返回字段与年报 PDF 链接规则 |
 
 探测脚本只用于确认数据源结构，可能随接口变化而过期，不作为生产入口。
 
