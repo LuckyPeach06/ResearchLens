@@ -21,6 +21,9 @@ VECTOR_SIZE = 1024
 # 文本语义检索使用余弦距离。
 DISTANCE = models.Distance.COSINE
 
+# 单次 Qdrant 请求超时（秒）；云端偶发延迟时避免默认超时过短。
+QDRANT_TIMEOUT = 60
+
 
 def get_qdrant_client() -> QdrantClient:
     """根据 .env 配置创建 Qdrant 客户端。
@@ -36,7 +39,11 @@ def get_qdrant_client() -> QdrantClient:
         raise RuntimeError("未配置 qdrant_url，无法连接 Qdrant")
 
     api_key = str(settings.qdrant_api_key or "").strip() or None
-    return QdrantClient(url=url, api_key=api_key)
+    return QdrantClient(
+        url=url,
+        api_key=api_key,
+        timeout=QDRANT_TIMEOUT,
+    )
 
 
 def _get_collection_name() -> str:
