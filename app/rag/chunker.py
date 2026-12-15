@@ -5,6 +5,7 @@
       -> clean_page_text()   去掉页眉、页脚和空行
       -> split_sections()    按“第X节”拆成页内 segment
       -> chunk_page_text()   按行和标点切成长度受限的 chunk
+      -> build_chunks()      补全文档级字段和编号，组装最终 chunk 列表
 
 本模块只做文本处理，不访问数据库、不调用 embedding、不写磁盘。
 """
@@ -414,6 +415,85 @@ def chunk_page_text(segment: dict, max_chars: int = 1000) -> list[dict]:
 
     # 收尾：把最后没有输出的行合成一个 chunk。
     flush()
+    return chunks
+
+
+def build_chunks(
+    pages: list[dict],
+    metadata: dict,
+    max_chars: int = 1000,
+) -> list[dict]:
+    """把一份 PDF 的页面列表组装成完整的文档级 chunk 列表。
+
+    参数：
+        pages: extract_pages() 返回的页面列表，每项含 page/text。
+        metadata: PDF 同名 sidecar 元数据字典，至少包含非空的
+            doc_id（巨潮公告 ID）和 code（6 位股票代码）。
+        max_chars: 单个 chunk 的最大字符数，默认 1000。
+
+    返回：
+        list[dict]，按原文顺序排列。每个 chunk 包含：
+        doc_id、code、page、section、section_index、parent_id、
+        chunk_index、text。
+        其中 parent_id 指向所属章节，同一节跨页共享；
+        chunk_index 在整份文档内从 0 开始连续递增。
+
+    异常：
+        ValueError: max_chars 小于等于 0；metadata 不是字典；
+            metadata 缺少 doc_id/code，或两者为空。
+        KeyError: pages 中的元素缺少 split_sections 需要的字段。
+        AttributeError: page["text"] 不是字符串。
+
+    说明：
+        - 本函数只负责组装文档级字段，不写 JSONL、不拼 Chunk Header；
+        - parent_id 当前只标记章节归属，不做父块回填。
+    """
+    # max_chars 先校验，保证后续所有 chunk 都受同一个长度上限约束。
+    if max_chars <= 0:
+        raise ValueError("max_chars 必须大于 0")
+
+    # metadata 必须提供文档标识和股票代码，否则生成的引用无法回溯来源。
+    if not isinstance(metadata, dict):
+        raise ValueError("metadata 必须是字典")
+
+    required_keys = ("doc_id", "code")
+    missing_keys = [key for key in required_keys if key not in metadata]
+    if missing_keys:
+        raise ValueError(f"metadata 缺少字段: {', '.join(missing_keys)}")
+
+    doc_id = str(metadata["doc_id"]).strip()
+    code = str(metadata["code"]).strip()
+    if not doc_id:
+        raise ValueError("metadata['doc_id'] 不能为空")
+    if not code:
+        raise ValueError("metadata['code'] 不能为空")
+
+    # 先按页和“第X节”拆出 segment，再在每个 segment 内切块；
+    # 这样每个 chunk 只来自一页，并自然继承页码和章节信息。
+    segments = split_sections(pages)
+    chunks: list[dict] = []
+
+    # 按原文顺序遍历 segment，把页内 chunk 扩展成文档级 chunk。
+    for segment in segments:
+        segment_chunks = chunk_page_text(segment, max_chars=max_chars)
+        # 同一 section_index 的 chunk 共享 parent_id，便于后续按章节聚合。
+        parent_id = f"{doc_id}:sec:{segment['section_index']}"
+
+        for chunk in segment_chunks:
+            # 用当前已生成的 chunk 数量作为全局连续编号，保证不漏号、不重号。
+            chunks.append(
+                {
+                    "doc_id": doc_id,
+                    "code": code,
+                    "page": chunk["page"],
+                    "section": chunk["section"],
+                    "section_index": chunk["section_index"],
+                    "parent_id": parent_id,
+                    "chunk_index": len(chunks),
+                    "text": chunk["text"],
+                }
+            )
+
     return chunks
 
 
