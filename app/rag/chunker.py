@@ -23,7 +23,22 @@ from app.rag.pdf_parser import extract_pages
 PDF_PATH = "data/pdfs/601088_2026-03-31_1225064293.pdf"
 
 # 年报章节标题，如“第一节 释义”“第十一节 近 5 年主要财务信息摘要”。
-SECTION_PATTERN = re.compile(r"^第[一二三四五六七八九十百零]+节")
+# “节”后要求有空白字符，避免把“第九节七、68”这类表格引用误判成章节标题。
+SECTION_PATTERN = re.compile(r"^第[一二三四五六七八九十百零]+节[\s　]+\S")
+
+# 目录页标题。部分 PDF 字体编码异常会把“目录”抽取成“Ŀ¼”，
+# 两种写法都作为目录页标记。
+TOC_TITLE_MARKERS = ("目录", "Ŀ¼")
+
+# 常见页码页脚格式：
+#   第 3 页 / 3 / 310 / Page 3 of 310
+# 纯数字页码“3”用字符串相等直接判断，不需要正则。
+_CN_PAGE_PATTERN = re.compile(r"^第\s*(\d+)\s*页$")
+_SLASH_PAGE_PATTERN = re.compile(r"^(\d+)\s*/\s*(\d+)$")
+_EN_PAGE_PATTERN = re.compile(
+    r"^Page\s+(\d+)\s+of\s+(\d+)$",
+    re.IGNORECASE,
+)
 
 # 句末标点：长行切分时优先在这些位置切开，尽量保证一个 chunk 包含完整句子。
 SENTENCE_ENDINGS = ("。", "；", "！", "？")
@@ -33,26 +48,80 @@ SENTENCE_ENDINGS = ("。", "；", "！", "？")
 CLAUSE_ENDINGS = ("，", "、")
 
 
-def clean_page_text(text: str, page: int) -> str:
-    """清洗单页 PDF 文本，去掉空行、页眉和纯数字页码页脚。
+def _is_page_footer(
+    line: str,
+    page: int,
+    total_pages: int | None = None,
+) -> bool:
+    """判断一行文本是否是当前页的页码页脚。
+
+    参数：
+        line: 待判断的文本行，通常是页面最后一行。
+        page: 当前页码，从 1 开始。
+        total_pages: 总页数；提供时会校验 X/Y、Page X of Y 的总页数部分。
+
+    返回：
+        True 表示是当前页的页码页脚；False 表示不是。
+
+    支持的格式：
+        - 纯数字：3
+        - 第 3 页
+        - 3 / 310
+        - Page 3 of 310
+    """
+    text = line.strip()
+    if not text:
+        return False
+
+    # 纯数字页码：直接和当前页码比较。
+    if text == str(page):
+        return True
+
+    # “第 3 页”格式只包含当前页，不含总页数。
+    match = _CN_PAGE_PATTERN.fullmatch(text)
+    if match and int(match.group(1)) == page:
+        return True
+
+    # “3 / 310”和“Page 3 of 310”同时包含当前页和总页数。
+    for pattern in (_SLASH_PAGE_PATTERN, _EN_PAGE_PATTERN):
+        match = pattern.fullmatch(text)
+        if not match:
+            continue
+        current = int(match.group(1))
+        total = int(match.group(2))
+        if current != page:
+            continue
+        if total_pages is not None and total != total_pages:
+            continue
+        return True
+
+    return False
+
+
+def clean_page_text(
+    text: str,
+    page: int,
+    total_pages: int | None = None,
+) -> str:
+    """清洗单页 PDF 文本，去掉空行、页眉和页码页脚。
 
     参数：
         text: PDF 抽取出的单页原始文本，通常包含页眉、正文、页脚。
-        page: 当前页码，用于识别“最后一行等于页码”的纯数字页脚。
+        page: 当前页码，用于识别页码页脚。
+        total_pages: 总页数；用于识别“3 / 310”“Page 3 of 310”这类页脚。
 
     返回：
         str，清洗后的多行文本：每行已去掉首尾空白，空行已删除，
-        匹配的页眉和纯数字页脚已移除，行与行之间用 "\n" 连接。
+        匹配的页眉和页码页脚已移除，行与行之间用 "\n" 连接。
 
     规则：
         - 逐行 strip，空行直接丢弃；
         - 首行包含“年度报告”且长度 <= 80 时，视为页眉并删除；
-        - 最后一行恰好等于 str(page) 时，视为页脚并删除；
+        - 最后一行是当前页码的常见页码格式时，视为页脚并删除；
         - 只删除一行页眉和一行页脚，不删除正文中的表格行。
 
     说明：
-        当前只适配“页脚是纯数字页码”这一种格式；
-        其他格式（如“第 3 页”“3 / 310”）需要后续参数化处理。
+        页脚支持：3、第 3 页、3 / 310、Page 3 of 310。
     """
     # 逐行去掉首尾空白，并丢弃空行，保证后续按行处理时每行都有内容。
     cleaned_lines = [
@@ -70,9 +139,13 @@ def clean_page_text(text: str, page: int) -> str:
     ):
         cleaned_lines.pop(0)
 
-    # 页脚特征：最后一行恰好等于当前页码；
-    # 只比较相等，不做包含判断，避免误删表格最后一行。
-    if cleaned_lines and cleaned_lines[-1] == str(page):
+    # 页脚特征：最后一行是当前页码的常见写法；
+    # 只认整行格式，避免误删表格中的数字或分式。
+    if cleaned_lines and _is_page_footer(
+        cleaned_lines[-1],
+        page,
+        total_pages=total_pages,
+    ):
         cleaned_lines.pop()
 
     # 用换行符拼回多行文本；clean_page_text 的调用方都按行继续处理。
@@ -95,13 +168,14 @@ def split_sections(pages: list[dict]) -> list[dict]:
 
     规则：
         - 每个 segment 只来自一页，不跨页；
-        - 目录页（含“目录”且点线行 >= 5）跳过；
+        - 目录页（含目录标题标记且点线行 >= 5）跳过；
         - 第一节之前的内容归入 section_index=0；
         - 同一页出现新章节标题时，前半页仍属于旧节；
         - 空 segment 不输出。
 
     注意：
         - 目录页判断是基于文本特征的启发式规则，不是解析 PDF 目录结构；
+        - 有些 PDF 会把“目录”抽取成“Ŀ¼”，两种写法都识别；
         - 章节标题行会保留在 segment["text"] 中，同时写入 section 字段；
         - section_index 只在遇到新章节标题时递增，同一节跨多页时序号不变。
     """
@@ -111,14 +185,22 @@ def split_sections(pages: list[dict]) -> list[dict]:
     segments: list[dict] = []
 
     # 逐页处理：先清洗，再跳过目录页，最后按行拆出页内 segment。
+    total_pages = len(pages)
     for page in pages:
-        cleaned = clean_page_text(page["text"], page["page"])
+        cleaned = clean_page_text(
+            page["text"],
+            page["page"],
+            total_pages=total_pages,
+        )
         lines = cleaned.splitlines()
 
-        # 目录页特征：大量点线（... 或 …）且页面含“目录”字样。
+        # 目录页特征：大量点线（... 或 …）且页面含目录标题标记。
         # 目录页没有正文价值，跳过，不参与后续切块。
         dot_lines = sum(1 for line in lines if "..." in line or "…" in line)
-        if dot_lines >= 5 and "目录" in cleaned:
+        has_toc_marker = any(
+            marker in cleaned for marker in TOC_TITLE_MARKERS
+        )
+        if dot_lines >= 5 and has_toc_marker:
             continue
 
         # 当前页内、当前章节的行缓冲；遇到新章节标题或页尾时输出。
