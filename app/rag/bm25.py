@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -131,6 +132,35 @@ def tokenize(text: str) -> list[str]:
     return tokens
 
 
+def _validate_search_params(
+    query: str,
+    top_k: int,
+    code: str | None,
+) -> None:
+    """校验 BM25 检索参数。
+
+    参数：
+        query: 用户问题。
+        top_k: 返回结果数量。
+        code: 可选股票代码。
+
+    异常：
+        ValueError: query 为空、top_k 不是正整数，
+            或 code 不是 6 位数字字符串。
+    """
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("query不能为空")
+    if (
+        not isinstance(top_k, int)
+        or isinstance(top_k, bool)
+        or top_k <= 0
+    ):
+        raise ValueError("top_k必须是正整数")
+    if code is not None:
+        if not isinstance(code, str) or not re.fullmatch(r"\d{6}", code):
+            raise ValueError(f"非法 code: {code!r}")
+
+
 @dataclass
 class BM25Index:
     """BM25 索引及其来源数据。
@@ -150,6 +180,68 @@ class BM25Index:
     k1: float = DEFAULT_K1
     b: float = DEFAULT_B
     source_files: list[str] = field(default_factory=list)
+
+    def search(
+        self,
+        query: str,
+        top_k: int = 5,
+        code: str | None = None,
+    ) -> list[dict]:
+        """使用当前 BM25 索引执行关键词检索。
+
+        参数：
+            query: 用户问题，必须是非空字符串。
+            top_k: 返回结果数量，默认 5，必须是正整数。
+            code: 可选股票代码，6 位数字；传入后只在该公司内排序。
+
+        返回：
+            list[dict]，按 BM25 分数从高到低排列。每项包含：
+            score、doc_id、code、page、section、section_index、
+            parent_id、text、chunk_index。
+            查询词为空或没有正分候选时返回空列表。
+
+        异常：
+            ValueError: query、top_k 或 code 非法。
+        """
+        _validate_search_params(query, top_k, code)
+
+        query_tokens = tokenize(query)
+        if not query_tokens:
+            return []
+
+        scores = self.bm25.get_scores(query_tokens)
+
+        # 只保留有正分的候选；同分时按原始顺序稳定排序。
+        candidates: list[tuple[float, int]] = []
+        for index, raw_score in enumerate(scores):
+            chunk = self.chunks[index]
+            if code is not None and chunk.get("code") != code:
+                continue
+            score = float(raw_score)
+            if score <= 0:
+                continue
+            candidates.append((score, index))
+
+        candidates.sort(key=lambda item: (-item[0], item[1]))
+
+        results: list[dict] = []
+        for score, index in candidates[:top_k]:
+            chunk = self.chunks[index]
+            results.append(
+                {
+                    "score": score,
+                    "doc_id": chunk.get("doc_id"),
+                    "code": chunk.get("code"),
+                    "page": chunk.get("page"),
+                    "section": chunk.get("section"),
+                    "section_index": chunk.get("section_index"),
+                    "parent_id": chunk.get("parent_id"),
+                    "text": chunk.get("text"),
+                    "chunk_index": chunk.get("chunk_index"),
+                }
+            )
+
+        return results
 
 
 def build_bm25_index(
@@ -259,3 +351,36 @@ def load_bm25_index(
         b=b,
         source_files=source_files,
     )
+
+
+def bm25_retrieve(
+    query: str,
+    index: BM25Index | None = None,
+    top_k: int = 5,
+    code: str | None = None,
+) -> list[dict]:
+    """使用 BM25 索引执行关键词检索。
+
+    参数：
+        query: 用户问题，必须是非空字符串。
+        index: 已构建的 BM25Index；为 None 时自动从 data/chunks 加载。
+        top_k: 返回结果数量，默认 5，必须是正整数。
+        code: 可选股票代码，6 位数字；传入后只在该公司内检索。
+
+    返回：
+        list[dict]，字段与 dense_retrieve() 对齐：score、doc_id、
+        code、page、section、section_index、parent_id、text、chunk_index；
+        按 BM25 分数从高到低排列。
+
+    异常：
+        ValueError: query、top_k、code 或 index 非法。
+        FileNotFoundError: 默认 chunk JSONL 文件不存在。
+        OSError: 读取索引文件失败。
+    """
+    _validate_search_params(query, top_k, code)
+    if index is None:
+        index = load_bm25_index()
+    if not isinstance(index, BM25Index):
+        raise ValueError("index 必须是 BM25Index")
+
+    return index.search(query, top_k=top_k, code=code)
