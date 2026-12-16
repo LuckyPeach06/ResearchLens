@@ -88,6 +88,25 @@ doc_id / code / page / chunk_index / section / parent_id / text
 - `page` 是硬字段；
 - 父子回填以后如果需要跨页父块，再单独记录 `page_start/page_end`。
 
+### 3.4 BM25 分词方案
+
+BM25 的索引文本直接使用 chunk 的 `index_text`（含 Chunk Header），这样章节标题也参与关键词匹配。
+
+分词流程：
+
+```text
+chunk.index_text
+  -> jieba.load_userdict(app/rag/finance_dict.txt)
+  -> jieba.lcut_for_search()
+  -> 过滤空白、纯标点和停用词
+  -> tokens
+```
+
+- **自定义词典**：使用项目自建的 `app/rag/finance_dict.txt`，覆盖公司名、股票代码、年报高频财务科目和业务关键词，控制在约 100–300 词；不直接加载搜狗、CaCl2 等大型外部词库，避免噪声、许可证和维护问题。
+- **停用词**：使用轻量的 `app/rag/stopwords.txt`，主要过滤“的、了、和、是”等通用虚词、疑问词以及标点/空白；年份、股票代码、财务科目、业务术语和公司名保留。
+- **BM25 参数**：使用 `BM25Okapi(k1=1.5, b=0.75)`；后续通过检索评测再调整。
+- **维护方式**：根据检索评测中漏召回的查询补充词典；词表变化后重新构建索引。外部大型词库只作为候选词参考，不直接整包进入项目。
+
 ## 4. 方案取舍
 
 | # | 方案 | 判断 | 原因 |
