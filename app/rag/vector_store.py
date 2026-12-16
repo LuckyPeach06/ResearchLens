@@ -97,6 +97,44 @@ def _validate_collection_config(info: object, collection_name: str) -> None:
         )
 
 
+def _ensure_payload_indexes(
+    client: QdrantClient,
+    collection_name: str,
+    info: object,
+) -> None:
+    """确保检索过滤需要的 payload 字段索引存在。
+
+    参数：
+        client: 已连接的 Qdrant 客户端。
+        collection_name: 目标集合名。
+        info: QdrantClient.get_collection() 返回的集合信息，
+            其中的 payload_schema 记录当前已有索引。
+
+    异常：
+        RuntimeError: 创建 payload index 失败。
+
+    说明：
+        当前检索会按 code 过滤股票，Qdrant 要求该字段存在 keyword 索引；
+        如果 payload_schema 里已经有 code，则直接返回，不重复创建。
+    """
+    payload_schema = getattr(info, "payload_schema", None) or {}
+    if "code" in payload_schema:
+        return
+
+    try:
+        client.create_payload_index(
+            collection_name=collection_name,
+            field_name="code",
+            field_schema=models.PayloadSchemaType.KEYWORD,
+            wait=True,
+        )
+    except Exception as exc:
+        raise RuntimeError(
+            f"创建 Qdrant payload 索引失败："
+            f"{collection_name}.code（{exc}）"
+        ) from exc
+
+
 def ensure_collection(recreate: bool = False) -> str:
     """确保项目 Qdrant 集合存在且配置正确。
 
@@ -113,7 +151,8 @@ def ensure_collection(recreate: bool = False) -> str:
             创建或校验集合失败。
 
     说明：
-        默认配置为 1024 维、Cosine 距离，与 embedding 模块保持一致。
+        默认配置为 1024 维、Cosine 距离，与 embedding 模块保持一致；
+        同时确保 code 字段存在 keyword payload index，供按股票代码过滤。
     """
     collection_name = _get_collection_name()
     client = get_qdrant_client()
@@ -143,6 +182,12 @@ def ensure_collection(recreate: bool = False) -> str:
                 f"读取 Qdrant 集合信息失败：{collection_name}（{exc}）"
             ) from exc
         _validate_collection_config(info, collection_name)
+        # payload index 初始化
+        _ensure_payload_indexes(
+            client=client,
+            collection_name=collection_name,
+            info=info,
+        )
         return collection_name
 
     vectors_config = models.VectorParams(
@@ -162,4 +207,10 @@ def ensure_collection(recreate: bool = False) -> str:
         ) from exc
 
     _validate_collection_config(info, collection_name)
+    # payload index 初始化
+    _ensure_payload_indexes(
+        client=client,
+        collection_name=collection_name,
+        info=info,
+    )
     return collection_name

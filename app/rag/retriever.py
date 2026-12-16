@@ -1,0 +1,106 @@
+import sys
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+
+import re
+from qdrant_client.http import models
+from app.rag.embedding import embed_text
+from app.rag.vector_store import ensure_collection, get_qdrant_client
+
+
+def dense_retrieve(
+    query: str,
+    top_k: int = 5,
+    code: str | None = None,
+) -> list[dict]:
+    """使用稠密向量检索与问题最相关的 child chunk。
+
+    参数：
+        query: 用户问题，必须是非空字符串。
+        top_k: 返回结果数量，默认 5，必须是正整数。
+        code: 可选股票代码，6 位数字；传入后只在该公司范围内检索。
+
+    返回：
+        list[dict]，按相似度分数从高到低排列。每项包含：
+        score、doc_id、code、page、section、section_index、
+        parent_id、chunk_index、text。
+
+    异常：
+        ValueError: query 为空、top_k 不是正整数，
+            或 code 不是 6 位数字字符串。
+        RuntimeError: embedding 请求失败或 Qdrant 查询失败。
+
+    说明：
+        当前返回命中的 child chunk，不做父子回填。
+    """
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("query不能为空")
+    if (
+        not isinstance(top_k, int)
+        or isinstance(top_k, bool)
+        or top_k <= 0
+    ):
+        raise ValueError("top_k必须是正整数")
+    if code is not None:
+        if not isinstance(code, str) or not re.fullmatch(r"\d{6}", code):
+            raise ValueError(f"非法 code: {code!r}")
+
+    # 只有指定股票代码时才加过滤条件；Qdrant 需要 code 字段有 keyword 索引。
+    query_filter = None
+    if code is not None:
+        query_filter = models.Filter(
+            must=[
+                models.FieldCondition(
+                    key="code",
+                    match=models.MatchValue(value=code),
+                )
+            ]
+        )
+
+    try:
+        vector = embed_text(query)
+    except Exception as exc:
+        raise RuntimeError(f"embedding 请求失败：{exc}") from exc
+
+    try:
+        client = get_qdrant_client()
+        collection_name = ensure_collection()
+        response = client.query_points(
+            collection_name=collection_name,
+            query=vector,
+            query_filter=query_filter,
+            limit=top_k,
+            with_payload=True,
+        )
+    except Exception as exc:
+        raise RuntimeError(f"Qdrant 请求失败：{exc}") from exc
+
+    results = []
+    for item in response.points:
+        payload = item.payload or {}
+        results.append(
+            {
+                "score": item.score,
+                "doc_id": payload.get("doc_id"),
+                "code": payload.get("code"),
+                "page": payload.get("page"),
+                "section": payload.get("section"),
+                "section_index": payload.get("section_index"),
+                "parent_id": payload.get("parent_id"),
+                "text": payload.get("text"),
+                "chunk_index": payload.get("chunk_index"),
+            }
+        )
+
+    return results
+
+
+if __name__ == "__main__":
+    print(
+        dense_retrieve(
+            query="中国神华2025年营业收入和净利润是多少？", 
+            top_k=5, 
+            code="601088"
+        )
+    )
