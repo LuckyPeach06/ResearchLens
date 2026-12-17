@@ -29,5 +29,13 @@ class Settings(BaseSettings):
     app_name: str = "ResearchLens"
     app_version: str = "0.1.0"
 
+    # Rerank（DashScope 原生 text-rerank 接口）
+    # rerank_api_key 为空时回退使用 embed_api_key，便于复用同一个 DashScope 账号。
+    rerank_api_key: str = ""
+    rerank_base_url: str = (
+        "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
+    )
+    rerank_model: str = "gte-rerank-v2"
+
 
 settings = Settings()
