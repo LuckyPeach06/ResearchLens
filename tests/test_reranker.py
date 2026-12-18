@@ -195,6 +195,26 @@ def test_rerank_skips_blank_text_and_maps_original_rank(
     assert results[1]["section"] == "第三节 管理层讨论与分析"
 
 
+def test_rerank_prefers_index_text_over_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """候选带有 index_text 时，发送给 rerank 的文档应使用 index_text。"""
+    candidate = make_candidate("d1", 0, "正文文本")
+    candidate["index_text"] = (
+        "【中国神华 601088 2025年 第三节 管理层讨论与分析】\n正文文本"
+    )
+    calls = install_fake_post(
+        monkeypatch,
+        response=FakeResponse(make_rerank_payload((0, 0.9))),
+    )
+
+    rerank("测试查询", [candidate], top_k=1)
+
+    assert calls[0]["json"]["input"]["documents"] == [
+        "【中国神华 601088 2025年 第三节 管理层讨论与分析】\n正文文本"
+    ]
+
+
 def test_rerank_sorts_and_respects_top_k(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -197,7 +197,7 @@ class BM25Index:
         返回：
             list[dict]，按 BM25 分数从高到低排列。每项包含：
             score、doc_id、code、page、section、section_index、
-            parent_id、text、chunk_index。
+            parent_id、text、index_text、chunk_index。
             查询词为空或没有正分候选时返回空列表。
 
         异常：
@@ -237,6 +237,7 @@ class BM25Index:
                     "section_index": chunk.get("section_index"),
                     "parent_id": chunk.get("parent_id"),
                     "text": chunk.get("text"),
+                    "index_text": chunk.get("index_text"),
                     "chunk_index": chunk.get("chunk_index"),
                 }
             )
@@ -369,7 +370,7 @@ def bm25_retrieve(
 
     返回：
         list[dict]，字段与 dense_retrieve() 对齐：score、doc_id、
-        code、page、section、section_index、parent_id、text、chunk_index；
+        code、page、section、section_index、parent_id、text、index_text、chunk_index；
         按 BM25 分数从高到低排列。
 
     异常：

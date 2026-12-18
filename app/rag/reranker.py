@@ -255,7 +255,9 @@ def rerank(
     参数：
         query: 用户问题，必须是非空字符串。
         candidates: 混合检索返回的候选结果列表，每项应为字典；
-            其中 text 为空或非字符串的候选会被跳过，不参与重排。
+            优先使用候选的 index_text（包含公司名、代码、年份、章节标题的
+            Chunk Header）作为重排文档文本；index_text 缺失或为空时回退 text；
+            index_text 和 text 都为空或不是字符串的候选会被跳过，不参与重排。
         top_k: 重排后最多返回多少条结果，默认 5。
 
     返回：
@@ -276,7 +278,7 @@ def rerank(
     if not candidates:
         return []
 
-    # 保存“原始排名 + 候选副本 + 有效文本”。
+    # 保存“原始排名 + 候选副本 + 有效文档文本”。
     # 发送给接口的 documents 与这里的有效候选列表一一对应，
     # 接口返回的 index 可以直接定位到同一列表，避免过滤后索引错位。
     valid_candidates: list[tuple[int, dict, str]] = []
@@ -284,18 +286,22 @@ def rerank(
         if not isinstance(item, dict):
             raise ValueError(f"第 {original_rank} 条候选必须是字典")
 
-        text = item.get("text")
-        if not isinstance(text, str) or not text.strip():
-            # 空文本无法参与重排；跳过但保留其它候选的原始排名。
+        # 优先发送带 Chunk Header 的 index_text，让 rerank 模型也能看到
+        # 公司名、股票代码、年份和章节标题；旧候选没有 index_text 时回退 text。
+        document_text = item.get("index_text")
+        if not isinstance(document_text, str) or not document_text.strip():
+            document_text = item.get("text")
+        if not isinstance(document_text, str) or not document_text.strip():
+            # 没有可用文本无法参与重排；跳过但保留其它候选的原始排名。
             continue
 
-        valid_candidates.append((original_rank, dict(item), text))
+        valid_candidates.append((original_rank, dict(item), document_text))
 
     if not valid_candidates:
         return []
 
     api_key = _resolve_api_key()
-    documents = [text for _, _, text in valid_candidates]
+    documents = [document_text for _, _, document_text in valid_candidates]
     rerank_results = _request_rerank(
         query=query,
         documents=documents,

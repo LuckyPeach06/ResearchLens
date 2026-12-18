@@ -116,6 +116,7 @@ def test_dense_retrieve_maps_points_and_passes_query_options(
         "parent_id": "1225064293:sec:11",
         "chunk_index": 382,
         "text": "中国神华2025年运营数据概览",
+        "index_text": "【中国神华 601088 2025年 第十一节 近 5 年主要财务信息摘要】\n中国神华2025年运营数据概览",
     }
     fake_client, state = install_fake_dependencies(
         monkeypatch,
@@ -154,6 +155,7 @@ def test_dense_retrieve_maps_points_and_passes_query_options(
             "parent_id": None,
             "chunk_index": None,
             "text": None,
+            "index_text": None,
         },
     ]
 

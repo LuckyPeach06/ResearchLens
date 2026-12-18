@@ -24,7 +24,7 @@ def dense_retrieve(
     返回：
         list[dict]，按相似度分数从高到低排列。每项包含：
         score、doc_id、code、page、section、section_index、
-        parent_id、chunk_index、text。
+        parent_id、chunk_index、text、index_text。
 
     异常：
         ValueError: query 为空、top_k 不是正整数，
@@ -89,6 +89,7 @@ def dense_retrieve(
                 "section_index": payload.get("section_index"),
                 "parent_id": payload.get("parent_id"),
                 "text": payload.get("text"),
+                "index_text": payload.get("index_text"),
                 "chunk_index": payload.get("chunk_index"),
             }
         )

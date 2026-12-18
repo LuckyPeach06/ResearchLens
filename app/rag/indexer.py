@@ -97,12 +97,21 @@ def _validate_chunk_for_index(chunk: object, index: int) -> None:
     if not isinstance(index_text, str) or not index_text.strip():
         raise ValueError(f"第 {index} 个 chunk 的 index_text 不能为空")
 
-    # 有章节标题时必须已经拼好 Chunk Header，避免把裸正文写进向量库。
+    # 有章节标题时，index_text 首行必须是带方括号的 Chunk Header，
+    # 且 Header 中要包含当前 section。兼容两种格式：
+    #   【章节标题】
+    #   【公司名 股票代码 年份 章节标题】
     section = str(chunk.get("section") or "").strip()
-    if section and not index_text.startswith(f"【{section}】\n"):
-        raise ValueError(
-            f"第 {index} 个 chunk 的 index_text 缺少已生效的 Chunk Header"
-        )
+    if section:
+        header_line = index_text.splitlines()[0].strip()
+        if not (
+            header_line.startswith("【")
+            and header_line.endswith("】")
+            and section in header_line
+        ):
+            raise ValueError(
+                f"第 {index} 个 chunk 的 index_text 缺少已生效的 Chunk Header"
+            )
 
 
 def _build_payload(chunk: dict) -> dict:
@@ -135,7 +144,8 @@ def index_chunks(
 
     参数：
         chunks: chunk 字典列表，每项必须包含 REQUIRED_CHUNK_FIELDS，
-            且非空 section 对应的 index_text 必须以【section】开头。
+            且非空 section 对应的 index_text 首行必须包含带当前 section 的
+            Chunk Header（例如【公司名 股票代码 年份 章节标题】）。
         batch_size: 每批处理多少个 chunk，默认 10。
 
     返回：

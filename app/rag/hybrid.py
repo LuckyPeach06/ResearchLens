@@ -106,7 +106,7 @@ def rrf_fuse(
     返回：
         list[dict]，按 RRF 融合分数从高到低排列。每项包含：
         score、doc_id、code、page、section、section_index、
-        parent_id、chunk_index、text、dense_rank、bm25_rank、
+        parent_id、chunk_index、text、index_text、dense_rank、bm25_rank、
         dense_score、bm25_score。
 
     异常：
@@ -173,6 +173,7 @@ def rrf_fuse(
                 "parent_id": item.get("parent_id"),
                 "chunk_index": item.get("chunk_index"),
                 "text": item.get("text"),
+                "index_text": item.get("index_text"),
                 "dense_rank": dense_rank,
                 "bm25_rank": bm25_rank,
                 "dense_score": dense_score_map.get(key),

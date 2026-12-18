@@ -20,10 +20,15 @@ from __future__ import annotations
 
 from pathlib import Path
 import json
+import re
 
 EVAL_DIR = Path(__file__).resolve().parent
 GOLD_SET_PATH = EVAL_DIR / "retrieval_set.json"
-REPORT_PATH = EVAL_DIR / "retrieval_report.md"
+
+# 版本化报告命名：retrieval_report_v1.md、retrieval_report_v2.md ...
+# 每次评测生成新版本文件，不覆盖历史报告。
+REPORT_PREFIX = "retrieval_report_v"
+REPORT_SUFFIX = ".md"
 
 # 项目根目录：app/eval/runner.py -> app/eval -> app -> 项目根目录
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -669,17 +674,49 @@ def _format_delta(new_value: object, old_value: object) -> str:
     return f"{delta:+.4f}"
 
 
-def write_report(eval_result: dict, path: Path = REPORT_PATH) -> None:
-    """把评测结果写入 Markdown 报告。
+def get_next_report_path() -> Path:
+    """返回下一个可用的版本化报告路径。
+
+    扫描 app/eval 目录下已有的 `retrieval_report_v{N}.md` 文件，
+    取最大版本号加 1；不会修改或覆盖任何已有报告。
+
+    返回：
+        Path，例如 app/eval/retrieval_report_v1.md。
+    """
+    version_pattern = re.compile(
+        rf"^{re.escape(REPORT_PREFIX)}(\d+){re.escape(REPORT_SUFFIX)}$"
+    )
+    max_version = 0
+    for existing_path in EVAL_DIR.glob(f"{REPORT_PREFIX}*{REPORT_SUFFIX}"):
+        match = version_pattern.match(existing_path.name)
+        if match:
+            max_version = max(max_version, int(match.group(1)))
+
+    return EVAL_DIR / f"{REPORT_PREFIX}{max_version + 1}{REPORT_SUFFIX}"
+
+
+def write_report(eval_result: dict, path: Path | None = None) -> Path:
+    """把评测结果写入新的 Markdown 报告文件，不覆盖已有文件。
 
     参数：
         eval_result: evaluate_all() 的返回结果。
-        path: 报告输出路径，默认 app/eval/retrieval_report.md。
+        path: 可选，报告输出路径；为 None 时自动生成下一个版本文件
+            app/eval/retrieval_report_v{N}.md。传入的路径已存在时拒绝覆盖。
+
+    返回：
+        实际写入的 Path。
 
     异常：
+        FileExistsError: 指定的报告路径已经存在。
         OSError: 报告写入失败。
     """
-    report_path = Path(path)
+    if path is None:
+        report_path = get_next_report_path()
+    else:
+        report_path = Path(path)
+        if report_path.exists():
+            raise FileExistsError(f"报告文件已存在，拒绝覆盖：{report_path}")
+
     report_path.parent.mkdir(parents=True, exist_ok=True)
 
     methods = list(eval_result.get("methods") or METHODS)
@@ -966,7 +1003,16 @@ def write_report(eval_result: dict, path: Path = REPORT_PATH) -> None:
         )
     lines.append("")
 
-    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        # 使用独占创建模式，确保并发或重复执行时也不会覆盖已有报告。
+        with report_path.open("x", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    except FileExistsError as exc:
+        raise FileExistsError(
+            f"报告文件已存在，拒绝覆盖：{report_path}"
+        ) from exc
+
+    return report_path
 
 
 def main() -> None:
@@ -979,9 +1025,9 @@ def main() -> None:
         candidate_k=DEFAULT_CANDIDATE_K,
         parent_map=parent_map,
     )
-    write_report(eval_result)
+    report_path = write_report(eval_result)
 
-    print(f"评测完成：{eval_result['query_count']} 条查询，报告已写入：{REPORT_PATH}")
+    print(f"评测完成：{eval_result['query_count']} 条查询，报告已写入：{report_path}")
     for method in eval_result["methods"]:
         method_metrics = eval_result["metrics"].get(method) or {}
         print(

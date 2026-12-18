@@ -11,6 +11,8 @@ JSONL 约定：
     - 每行一个 JSON 对象，UTF-8，ensure_ascii=False；
     - 字段：doc_id / code / page / section / section_index /
       parent_id / chunk_index / text / index_text；
+    - 可选元数据字段：company_name（公司简称）、report_year（年报所属年份），
+      存在时会拼进 Chunk Header，帮助 BM25 和向量检索匹配公司名、代码和年份；
     - data/ 已被 .gitignore 忽略，chunks 文件不进入 git。
 """
 
@@ -65,13 +67,17 @@ def build_index_text(chunk: dict) -> str:
     """为单个 chunk 生成带 Chunk Header 的索引文本。
 
     参数：
-        chunk: 至少包含 section 和 text 的 chunk 字典。
+        chunk: 至少包含 section 和 text 的 chunk 字典；
+            可选包含 company_name（公司简称）、code（股票代码）、
+            report_year（年报所属年份），这些字段存在时按以下顺序拼入标题：
+            公司名、股票代码、年份、章节标题。
 
     返回：
-        str，section 非空时返回：
-            【section】
+        str：
+        - 存在任意标题元素时返回：
+            【公司名 股票代码 年份 章节标题】
             text
-        section 为空或 None 时直接返回 text。
+        - 所有标题元素都为空时直接返回 text。
 
     异常：
         ValueError: chunk 不是字典，缺少 section/text，或 text 不是字符串。
@@ -79,6 +85,8 @@ def build_index_text(chunk: dict) -> str:
     说明：
         原始 text 保持不变，用于展示和引用；
         index_text 只用于后续向量化和 BM25 建索引。
+        标题示例：
+            【中国神华 601088 2025年 第四节 管理层讨论与分析】
     """
     if not isinstance(chunk, dict):
         raise ValueError("chunk 必须是字典")
@@ -89,12 +97,34 @@ def build_index_text(chunk: dict) -> str:
     if not isinstance(text, str):
         raise ValueError("chunk['text'] 必须是字符串")
 
+    # Chunk Header 按“公司名 股票代码 年份 章节标题”的顺序拼接，
+    # 缺失的可选字段自动跳过，避免空标题或多余分隔符。
+    header_parts: list[str] = []
+
+    company_name = chunk.get("company_name")
+    if company_name is not None and str(company_name).strip():
+        header_parts.append(str(company_name).strip())
+
+    code = chunk.get("code")
+    if code is not None and str(code).strip():
+        header_parts.append(str(code).strip())
+
+    report_year = chunk.get("report_year")
+    if report_year is not None and str(report_year).strip():
+        year_text = str(report_year).strip()
+        if not year_text.endswith("年"):
+            year_text = f"{year_text}年"
+        header_parts.append(year_text)
+
     section = chunk["section"]
     section_text = "" if section is None else str(section).strip()
-    if not section_text:
+    if section_text:
+        header_parts.append(section_text)
+
+    if not header_parts:
         return text
 
-    return f"【{section_text}】\n{text}"
+    return f"【{' '.join(header_parts)}】\n{text}"
 
 
 def add_index_text(chunks: list[dict]) -> list[dict]:
