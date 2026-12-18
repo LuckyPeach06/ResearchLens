@@ -7,6 +7,7 @@
 - 系统架构：[architecture.md](architecture.md)
 - 数据源与 PDF 口径：[data-notes.md](data-notes.md)
 - RAG 优化记录：[rag-optimization.md](rag-optimization.md)
+- 数据层到 RAG 操作手册：[data-rag-operations.md](data-rag-operations.md)
 
 ## 1. 结论
 
@@ -16,7 +17,7 @@
 
 暂不启用：
 
-- Query Transformation：当前主链路已达到 Top1 80% / Top3 100% / MRR 90%，后续准备扩充模糊问题评测集后再评估；
+- Query Transformation：当前主链路已完成首轮评测，后续扩充模糊/多跳问题评测集后再评估；
 - Semantic Chunking、Knowledge Graph、Self-RAG、CRAG、Feedback Loop 等更重的方案。
 
 一句话：
@@ -148,11 +149,7 @@ chunk.index_text
 3. 评测能复现；
 4. 方案能清楚解释、维护和复现。
 
-第一轮检索评测完成后：
-
-- 已启用父子回填，但采用局部窗口控制长度；
-- 暂不加 Query Transformation，等模糊/多跳问题评测集建立后再评估；
-- 暂不需要 Context Compression。
+第一轮检索评测后的实际取舍和指标变化见 [rag-optimization.md](rag-optimization.md)。
 
 ## 6. 落地顺序
 
@@ -173,7 +170,7 @@ chunk.index_text
 - 对比：dense / BM25 / hybrid / rerank / 父子回填；
 - 评测报告：`app/eval/retrieval_report_vN.md`（按版本增量生成，不覆盖历史版本）；
 - Query Transformation 后续单独对比“改写前/改写后”；
-- 当前评测结论见 [rag-optimization.md](rag-optimization.md)。
+- 详细评测口径和当前结论见 [rag-optimization.md](rag-optimization.md)，操作步骤见 [data-rag-operations.md](data-rag-operations.md)。
 
 ## 8. 已知风险
 

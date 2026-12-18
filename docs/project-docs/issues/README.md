@@ -18,6 +18,8 @@
 | [004](004-eastmoney-stock-info-fallback.md) | 东财股票信息持续限流与 stock 补数 | 东财, 限流, stock, 补数 | 已解决 |
 | [005](005-financial-cumulative-vs-single-quarter.md) | 财务报告期是 YTD 累计，不是单季度 | YTD, 单季度, 毛利率 | 已确认 |
 | [006](006-cninfo-annual-report-title.md) | 巨潮年报标题是“YYYY年度报告”，不是“YYYY年年度报告” | 巨潮, 年报, 公告标题 | 已解决 |
+| [007](007-qdrant-code-payload-index-missing.md) | Qdrant 按 code 过滤时报 payload index 缺失 | Qdrant, payload index, code filter | 已解决 |
+| [008](008-multi-company-annual-report-layout.md) | 多公司年报版式差异导致页眉页脚/目录/章节识别不兼容 | PDF, 页眉页脚, 目录, 双语年报 | 已解决 |
 
 > `000-template.md` 为模板，不列入索引。
 

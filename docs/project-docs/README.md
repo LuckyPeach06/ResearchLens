@@ -19,7 +19,7 @@
 | 技术架构与数据设计 | `C:\Users\Administrator\Desktop\work\ResearchLens-企业文档\pdf文档\05-研镜ResearchLens-技术架构与数据设计说明书-V1.0.pdf` | 数据模型与架构 |
 | 数据业务规则 | `C:\Users\Administrator\Desktop\work\ResearchLens-企业文档\word文档\08-研镜ResearchLens-数据业务规则说明书-V1.0.docx` | 字段口径、NULL、降级、成本陷阱 |
 | 精简版业务文档 | `C:\Users\Administrator\Desktop\work\ResearchLens-企业文档\精简版业务文档\` | ERD、业务规则速查、项目开发核心手册 |
-| 开发计划 | `C:\Users\Administrator\Desktop\work\ResearchLens-企业文档\ResearchLens-项目开发计划.xlsx` | 82 项任务与里程碑 |
+| 开发计划 | `C:\Users\Administrator\Desktop\work\ResearchLens-企业文档\ResearchLens-项目开发计划.xlsx` | 83 项任务与里程碑 |
 | 数据加载日志与重试 | [`../data-load-log.md`](../data-load-log.md) | `logs.data_load_log`、当前人工重跑方案、未来扩展点 |
 
 ## 约定

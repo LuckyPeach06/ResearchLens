@@ -24,6 +24,54 @@ python scripts/build_chunks.py
 python scripts/demo_retrieval.py --top-k 5
 ```
 
+## 主要参数
+
+### download_data.py
+
+| 参数 | 说明 |
+|---|---|
+| `--codes` | 逗号分隔的股票代码，如 `601088,600519` |
+| `--limit` | 未指定 `--codes` 时取股票池前 N 家；`<=0` 表示全部 |
+| `--price-start` / `--financial-start` / `--end` | 行情/财务起始日期和结束日期 |
+| `--db` | DuckDB 路径，默认 `data/research_lens.duckdb` |
+| `--sleep` | 每只股票请求间隔秒数 |
+| `--skip-eastmoney` | 跳过东财股票信息接口 |
+
+### check_data.py
+
+- `--db`：DuckDB 路径，默认 `data/research_lens.duckdb`。
+
+### backfill_stock_info.py
+
+- `--all` 或 `--codes`：指定补齐全部或部分股票；
+- `--dry-run`：只打印补数计划，不写库；
+- `--db`：DuckDB 路径。
+
+### download_disclosure.py
+
+- 必填：`--url`、`--code`、`--title`、`--publish-date`、`--doc-id`；
+- 可选：`--output-dir`、`--force`、`--company-name`、`--report-year`。
+
+### build_chunks.py
+
+- `--codes`：空格分隔的股票代码，默认 5 家公司；
+- `--year`：年报年度，默认 2025；
+- `--max-chars`：单块最大字符数，默认 1000；
+- `--pdf-dir`：PDF 输出目录，默认 `data/pdfs`；
+- `--output-dir`：chunk 输出目录，默认 `data/chunks`；
+- `--force`：已有 PDF 也重新下载。
+
+### export_chunks.py
+
+- 必填：`--pdf`；
+- 可选：`--metadata`（默认 PDF 同 stem 的 sidecar）、`--output-dir`、`--max-chars`。
+
+### demo_retrieval.py
+
+- `--top-k`：返回条数，默认 5。
+
+完整的端到端操作步骤见 [docs/data-rag-operations.md](../docs/data-rag-operations.md)。
+
 ## 调试脚本
 
 | 脚本 | 用途 |

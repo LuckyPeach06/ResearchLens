@@ -4,7 +4,7 @@
 > 适用语料：5 家 A 股公司 2025 年年报，共 1625 个 chunk
 > 相关文档：[RAG 方案选型](rag-selection.md)、[系统架构](architecture.md)
 
-本文记录 ResearchLens 检索链路从第一版 baseline 到当前版本的优化过程、实现方法和评测结论。方案选型背景见 [rag-selection.md](rag-selection.md)，本文只记录实际落地和评测驱动的优化。
+本文记录 ResearchLens 检索链路从第一版 baseline 到当前版本的优化过程、实现方法和评测结论。方案选型背景见 [rag-selection.md](rag-selection.md)，完整运行、重建和校验步骤见 [data-rag-operations.md](data-rag-operations.md)，本文只记录实际落地和评测驱动的优化。
 
 ## 1. 背景与评测设置
 
@@ -307,3 +307,5 @@ python -m app.eval.runner
 ```bash
 python -m pytest -q
 ```
+
+更完整的索引重建、数据导出和排错命令见 [data-rag-operations.md](data-rag-operations.md)。

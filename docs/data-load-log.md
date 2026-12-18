@@ -238,13 +238,4 @@ python scripts/check_data.py
 
 ## 7. 相关命令
 
-```bash
-# 批量加载，跳过东财股票信息
-python scripts/download_data.py --skip-eastmoney
-
-# 只重跑指定公司
-python scripts/download_data.py --codes 601088,601012 --skip-eastmoney
-
-# 数据质检
-python scripts/check_data.py
-```
+数据下载、补数、质检和重跑命令统一下沉到 [data-rag-operations.md](data-rag-operations.md) 的“数据层操作”一节；脚本参数见 [scripts/README.md](../scripts/README.md)。

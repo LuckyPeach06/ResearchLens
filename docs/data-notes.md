@@ -94,15 +94,7 @@ gross_profit          = 103,451,000,000
 - 摘要、利润表、资产负债表三源都无有效数据时，该期不写行；
 - 接口异常先重试 3 次，仍失败则记录 warning 并降级，不静默当成“公司无数据”。
 
-**加载命令：**
-
-```bash
-# 单公司财务
-python scripts/debug/load_financials.py --code 601088 --end 20261231
-
-# 批量加载；东财限流时跳过股票信息接口
-python scripts/download_data.py --skip-eastmoney
-```
+**加载命令：** 批量下载、单公司调试和增量重跑命令见 [data-rag-operations.md](data-rag-operations.md)；脚本参数见 [scripts/README.md](../scripts/README.md)。
 
 ## 东财限流与替代方案
 
@@ -121,37 +113,34 @@ python scripts/download_data.py --skip-eastmoney
 
 补数原则：只补 NULL / 空字符串，不覆盖已有值；可重复运行。
 
-```bash
-# 正常批量加载，跳过东财股票信息
-python scripts/download_data.py --skip-eastmoney
-
-# 补齐 stock 缺失字段
-python scripts/backfill_stock_info.py --all
-
-# 只打印补数计划
-python scripts/backfill_stock_info.py --all --dry-run
-
-# 数据质检
-python scripts/check_data.py
-```
-
 补数任务写入 `logs.data_load_log`，`task_type='backfill_stock'`、
 `stock_info_source='backfill'`。状态、失败查询和重跑方式见
-[data-load-log.md](data-load-log.md)；定时重试、告警、死信队列属于后续扩展。
+[data-load-log.md](data-load-log.md)；具体命令见
+[data-rag-operations.md](data-rag-operations.md)；定时重试、告警、死信队列属于后续扩展。
 
 ## Qdrant
 
-已用项目 `.env` 验证连通：5 个集合。
-
-项目 collection 计划使用 `research_lens_docs`，1024 维（DashScope `text-embedding-v4`）。
+- 已使用项目 `.env` 连接 Qdrant Cloud；
+- 项目 collection：`research_lens_docs`，1024 维（DashScope `text-embedding-v4`），距离 Cosine；
+- `code` 字段建立了 keyword payload index，支持按股票代码过滤；
+- 当前 5 家公司共 1625 个 chunk 已写入；
+- 学习阶段的测试集合已清空，不再使用；
+- 向量化、重建和校验步骤见 [data-rag-operations.md](data-rag-operations.md)。
 
 ## 巨潮资讯
 
-单份公告 PDF 下载已接入；批量下载待接入。原则：
+单份公告 PDF 下载和批量年报查询/下载/切块均已接入：
 
-- 只用公开公告/年报
-- 记录 `doc_id / code / title / publish_date / file_path / page_count`
-- 不把 PDF 原文提交到 git（`data/` 已忽略）
+- 单份下载：`scripts/download_disclosure.py`
+- 批量年报下载与切块：`scripts/build_chunks.py`
+- 单份已有 PDF 重新导出 chunk：`scripts/export_chunks.py`
+
+原则：
+
+- 只用公开公告/年报；
+- 记录 `doc_id / code / company_name / report_year / title / publish_date / file_path / page_count`；
+- chunk JSONL 输出到 `data/chunks/*.jsonl`，失败清单写入 `data/chunks/failures.json`；
+- 不把 PDF 原文提交到 git（`data/` 已忽略）。
 
 ### 公告查询接口（已探测）
 
@@ -201,8 +190,12 @@ python scripts/download_disclosure.py \
   --code 601088 \
   --title "中国神华2025年度报告" \
   --publish-date 2026-03-31 \
-  --doc-id 1225064293
+  --doc-id 1225064293 \
+  --company-name 中国神华 \
+  --report-year 2025
 ```
+
+`--company-name`、`--report-year` 为可选参数；后续切块会要求 sidecar 包含这两个字段，建议下载年报时一并传入。
 
 规则：
 
@@ -212,7 +205,7 @@ python scripts/download_disclosure.py \
 - 校验：文件大小、`%PDF-` 魔数、`pdfplumber` 能打开且页数大于 0；
 - 已存在且校验通过时跳过，`--force` 强制重新下载；
 - 同名 `.json` 记录元数据：
-  `doc_id / code / title / publish_date / pdf_url / file_path / file_size / page_count / sha256 / downloaded_at`。
+  `doc_id / code / company_name / report_year / title / publish_date / pdf_url / file_path / file_size / page_count / sha256 / downloaded_at`。
 
 601088 实际下载结果：
 
