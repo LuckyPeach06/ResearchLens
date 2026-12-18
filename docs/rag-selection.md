@@ -1,22 +1,22 @@
 # RAG 方案选型
 
-本文说明研镜 ResearchLens 为什么采用当前的 RAG 组合，以及为什么暂时不采用其他常见方案。
+本文说明研镜 ResearchLens 为什么采用当前的 RAG 组合，以及为什么暂时不采用其他常见方案。实际优化过程、评测数据和结论见 [rag-optimization.md](rag-optimization.md)。
 
 相关文档：
 
 - 系统架构：[architecture.md](architecture.md)
 - 数据源与 PDF 口径：[data-notes.md](data-notes.md)
+- RAG 优化记录：[rag-optimization.md](rag-optimization.md)
 
 ## 1. 结论
 
 当前采用：
 
-> **结构感知 + 递归切块 + Chunk Header + dense 检索 + BM25/RRF 混合检索 + Rerank + 页码引用。**
+> **结构感知 + 递归切块 + 完整 Chunk Header（公司名/代码/年份/章节标题） + dense 检索 + BM25/RRF 混合检索 + Rerank + 页码引用 + 局部父块回填。**
 
 暂不启用：
 
-- 父子分块回填（Small-to-Big）：先预留 `parent_id`，等 baseline 评测后再决定；
-- Query Transformation：先做 dense + hybrid + rerank，再决定是否加查询改写；
+- Query Transformation：当前主链路已达到 Top1 80% / Top3 100% / MRR 90%，后续准备扩充模糊问题评测集后再评估；
 - Semantic Chunking、Knowledge Graph、Self-RAG、CRAG、Feedback Loop 等更重的方案。
 
 一句话：
@@ -26,11 +26,11 @@
 ## 2. 项目约束
 
 - 5–30 家 A 股公司，每家约 3 年年报；
-- 单份年报约 300 页，当前 601088 年报 310 页、约 410 个 chunk；
-- 语料规模小，不是百万级文档；
+- 单份年报约 300 页，当前 601088 年报 310 页、约 409 个 chunk；
+- 语料规模小，当前 5 家公司共 1625 个 chunk，不是百万级文档；
 - 需要页码引用，回答必须能回溯到原文；
 - 项目目标：可解释、可复现、可演示，不追求过度工程；
-- 已有技术栈：pdfplumber、DuckDB、Qdrant、BM25、LangGraph、DeepSeek。
+- 已有技术栈：pdfplumber、DuckDB、Qdrant、BM25、LangGraph、DeepSeek、DashScope embedding / rerank。
 
 ## 3. 采用的方案
 
@@ -38,15 +38,15 @@
 |---|---|---|
 | PDF 解析 | pdfplumber 按页抽取 | 文本型年报足够；能保留页码；不引入 OCR 复杂度 |
 | 切块 | 结构感知 + 递归切块 | 年报有 `第X节` 结构；按页保留引用；长段落递归拆到 1000 字符 |
-| 块增强 | Chunk Header | 把 `section` 标题拼到入库/向量化文本前，低成本提升召回 |
+| 块增强 | 完整 Chunk Header | 把公司名、股票代码、年份和 `section` 标题拼到 `index_text` 前，低成本提升召回 |
 | 向量检索 | text-embedding-v4 + Qdrant | 语义召回；1024 维；与项目现有栈一致 |
 | 关键词检索 | jieba + BM25 | 抓代码、专有名词、财务科目等精确词 |
-| 融合 | RRF | 不用调分数，直接把两路排名融合 |
-| 重排 | Rerank | 初筛 Top50 后精排，提升 Top1/Top3 |
+| 融合 | RRF | 不用调分数，直接把两路排名融合；当前等权、`k=60` |
+| 重排 | Rerank（gte-rerank-v2） | 对 `candidate_k` 候选精排，使用 `index_text` 保留 Header 语义，提升 Top1/Top3 |
 | 引用 | `doc_id + code + page + chunk_index` | 每个 chunk 可回溯到原文页码 |
-| 校验 | verify 数字/引用 | 防止编造数字和无效引用 |
-| 父子回填 | 预留 `parent_id`，暂不实现 | 先用评测证明是否需要；避免提前增加存储和引用复杂度 |
-| 查询改写 | 暂不实现 | 先用原问题跑 baseline；等检索评测后再评估 |
+| 校验 | verify 数字/引用 | 防止编造数字和无效引用（后续编排层实现） |
+| 父子回填 | 章节内局部父块窗口 | 以命中 child 为锚点，最多 2 页 / 2000 字符，避免整节回填过长 |
+| 查询改写 | 暂不实现 | 先用原问题跑评测；后续针对模糊/多跳问题再评估 |
 
 ### 3.1 切块策略
 
@@ -61,23 +61,26 @@ PDF 页文本
 每个 chunk 保留：
 
 ```text
-doc_id / code / page / chunk_index / section / parent_id / text
+doc_id / code / company_name / report_year /
+page / chunk_index / section / parent_id / text / index_text
 ```
 
-`parent_id` 当前只用于标记所属章节，不做父块回填。
+`parent_id` 用于标记所属章节；父子回填时在章节内按命中 child 截取局部窗口，不直接返回整节。
 
 ### 3.2 Chunk Header
 
 入库和向量化时使用：
 
 ```text
-【第四节 管理层讨论与分析】
+【中国神华 601088 2025年 第四节 管理层讨论与分析】
 ...chunk 正文...
 ```
 
-原始 `text` 仍保留正文，引用时展示正文；`section` 单独存储，便于：
-- 向量化时补充章节语义；
-- BM25 时增加章节关键词；
+完整 Header 按“公司名 股票代码 年份 章节标题”的顺序生成，由 `app/rag/chunk_store.py` 的 `build_chunk_header()` 统一维护；`indexer` 会校验 `index_text` 首行与 chunk 元数据生成的 Header 完全一致。
+
+原始 `text` 仍保留正文，引用时展示正文；`section`、`company_name`、`report_year` 单独存储，便于：
+- 向量化时补充公司、年份和章节语义；
+- BM25 时增加公司名、代码、年份和章节关键词；
 - 回答时展示“第几节、第几页”。
 
 ### 3.3 为什么页码优先
@@ -86,11 +89,11 @@ doc_id / code / page / chunk_index / section / parent_id / text
 
 - 结构可以跨页，但 chunk 不跨页；
 - `page` 是硬字段；
-- 父子回填以后如果需要跨页父块，再单独记录 `page_start/page_end`。
+- 局部父块窗口可能跨页，回填时保留 `parent_pages` 列表，引用仍以命中 child 的页码为准。
 
 ### 3.4 BM25 分词方案
 
-BM25 的索引文本直接使用 chunk 的 `index_text`（含 Chunk Header），这样章节标题也参与关键词匹配。
+BM25 的索引文本直接使用 chunk 的 `index_text`（含完整 Chunk Header），这样公司名、股票代码、年份和章节标题也参与关键词匹配。
 
 分词流程：
 
@@ -113,13 +116,13 @@ chunk.index_text
 |---|---|---|---|
 | 1 | Simple RAG（固定长度） | 不用 | 当前结构切块已优于它；固定硬切会切断表格和句子 |
 | 2 | Semantic Chunking | 暂不用 | 年报表格多，语义边界不稳定；LLM/Embedding 切块成本和不确定性高 |
-| 3 | Small-to-Big | 评测后再用 | 方向正确；先预留 `parent_id`，等检索评测证明收益 |
-| 4 | Context Enriched | 备选 | 邻居扩展成本低；如果父子回填不做，可用它替代 |
-| 5 | Chunk Header | 采用 | 成本最低、收益直接；和 `section` 元数据天然匹配 |
+| 3 | Small-to-Big | 采用（局部窗口） | 评测发现整节父块过长，改为章节内 2 页 / 2000 字符局部窗口 |
+| 4 | Context Enriched | 备选 | 邻居扩展成本低；当前局部父块窗口已覆盖该思路 |
+| 5 | Chunk Header | 采用 | 成本最低、收益直接；和公司名、代码、年份、`section` 元数据天然匹配 |
 | 6 | Document Augmentation | 暂不用 | 每个 chunk 生成问题，LLM 成本高、索引膨胀 |
-| 7 | Query Transformation | 评测后再用 | 对口语化问题有效；需要缓存和评测，等 baseline 后评估 |
+| 7 | Query Transformation | 评测后再用 | 对口语化问题有效；需要缓存和模糊问题评测集，等后续评估 |
 | 8 | Rerank | 采用 | 企业落地高性价比；初筛后精排，直接提升 TopK |
-| 9 | Sentence Window | 暂不用 | 和 #4/#3 重叠，当前不需要三套上下文扩展 |
+| 9 | Sentence Window | 暂不用 | 和 #3/#4 重叠，当前不需要多套上下文扩展 |
 | 10 | Context Compression | 暂不用 | 多一次 LLM 调用；财务数字有被压缩丢失的风险 |
 | 11 | Feedback Loop | 不适用 | 没有真实用户和反馈数据 |
 | 12 | Self-RAG | 暂不用 | 自反思链路复杂；先保证基础检索和评测可复现 |
@@ -145,36 +148,38 @@ chunk.index_text
 3. 评测能复现；
 4. 方案能清楚解释、维护和复现。
 
-等检索评测完成，再决定：
+第一轮检索评测完成后：
 
-- 是否启用父子回填；
-- 是否加 Query Transformation；
-- 是否需要 Context Compression。
+- 已启用父子回填，但采用局部窗口控制长度；
+- 暂不加 Query Transformation，等模糊/多跳问题评测集建立后再评估；
+- 暂不需要 Context Compression。
 
 ## 6. 落地顺序
 
 | 顺序 | 阶段 | 内容 |
 |---|---|---|
-| 1 | 文档解析与切块 | 结构感知清洗 + 递归切块，预留 `section/parent_id` |
-| 2 | chunk 落库 | JSONL/结构化存储，带 `section/parent_id` |
-| 3 | 向量化 | Chunk Header 拼入 embedding 文本 |
+| 1 | 文档解析与切块 | 结构感知清洗 + 递归切块，写入 `section/parent_id` |
+| 2 | chunk 落库 | JSONL/结构化存储，带公司名、年份、`section/parent_id` |
+| 3 | 向量化 | 完整 Chunk Header 拼入 `index_text` 后 embedding |
 | 4 | dense 检索 baseline | child-only 检索，返回页码 |
-| 5 | 混合检索与重排 | BM25 + RRF + Rerank |
-| 6 | 检索评测与父子回填 | 评测 Top1/Top3/MRR；对比 child-only 与 parent 回填 |
-| 7 | 查询改写 | Query Transformation（查询改写/子问题拆解） |
+| 5 | 混合检索与重排 | BM25 + RRF + Rerank（透传 `index_text`） |
+| 6 | 检索评测与父子回填 | 评测 Top1/Top3/MRR；对比 child-only 与局部父块窗口 |
+| 7 | 查询改写（待评估） | Query Transformation（查询改写/子问题拆解） |
 
 ## 7. 评测口径
 
 - 检索集：10 条 query + 期望 `doc/page`；
-- 指标：Top1、Top3、MRR；
-- 对比：dense / hybrid / rerank / 父子回填；
-- Query Transformation 单独对比“改写前/改写后”；
-- 结论写进 `eval/retrieval_report.md`，能解释收益来源。
+- 指标：Top1、Top3、MRR、Hit@5；父子回填另有父块覆盖口径；
+- 对比：dense / BM25 / hybrid / rerank / 父子回填；
+- 评测报告：`app/eval/retrieval_report_vN.md`（按版本增量生成，不覆盖历史版本）；
+- Query Transformation 后续单独对比“改写前/改写后”；
+- 当前评测结论见 [rag-optimization.md](rag-optimization.md)。
 
 ## 8. 已知风险
 
-- 页脚格式不同：当前只支持纯数字页码；其他公司可能是“第X页”“X/Y”“Page X of Y”，多公司批量接入时要参数化，必要时用 pdfplumber 坐标判断页面底部。
+- 页脚格式不同：目前已兼容纯数字、“第X页”、“X/Y”、“Page X of Y”等格式；换新公司后仍需抽样验证。
 - 目录页：当前用“目录 + 点线行”识别；换公司后要验证。
 - 表格：pdfplumber 抽的是文本行，复杂表格结构可能丢失；后续可单独做表格解析。
-- 父子回填：父块可能跨页、可能超上下文，必须用评测控制。
-- Chunk Header：章节标题过长会稀释正文语义，后续可限制标题长度。
+- 父子回填：局部窗口默认最多 2 页 / 2000 字符，可能漏掉窗口外相邻上下文；窗口边界按整块 child 选择，不做字符级截断。
+- Chunk Header：加入公司名、代码、年份、章节标题后索引文本变长，需关注索引成本和语义稀释。
+- RRF 融合：当前等权 `k=60`，在部分查询上会压低单路第一名；后续可在更大评测集上调整权重或候选集策略。

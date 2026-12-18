@@ -1,10 +1,24 @@
-import sys
-from pathlib import Path
+"""dense 向量检索：对用户问题做 embedding，在 Qdrant 中查询最相关的 chunk。
 
-sys.path.append(str(Path(__file__).resolve().parents[2]))
+处理链路：
+    query
+      -> 校验参数
+      -> embed_text(query) 生成 1024 维查询向量
+      -> Qdrant query_points（可选 code 过滤）
+      -> 返回与 BM25 / hybrid / rerank 对齐的 child chunk 结果
+
+说明：
+    - 本模块只做 child 粒度的 dense 检索，不做父子回填；
+    - 返回结果里的 index_text 会继续传给 hybrid / rerank，用于保持
+      公司名、股票代码、年份和章节标题等 Chunk Header 信息一致。
+"""
+
+from __future__ import annotations
 
 import re
+
 from qdrant_client.http import models
+
 from app.rag.embedding import embed_text
 from app.rag.vector_store import ensure_collection, get_qdrant_client
 
@@ -34,6 +48,7 @@ def dense_retrieve(
     说明：
         当前返回命中的 child chunk，不做父子回填。
     """
+    # 1. 参数校验：在调用外部服务前先拦截非法输入。
     if not isinstance(query, str) or not query.strip():
         raise ValueError("query不能为空")
     if (
@@ -46,7 +61,8 @@ def dense_retrieve(
         if not isinstance(code, str) or not re.fullmatch(r"\d{6}", code):
             raise ValueError(f"非法 code: {code!r}")
 
-    # 只有指定股票代码时才加过滤条件；Qdrant 需要 code 字段有 keyword 索引。
+    # 2. 只有指定股票代码时才加过滤条件；
+    #    Qdrant 需要 code 字段存在 keyword payload index 才能过滤。
     query_filter = None
     if code is not None:
         query_filter = models.Filter(
@@ -58,11 +74,13 @@ def dense_retrieve(
             ]
         )
 
+    # 3. 先把问题转成向量，单独捕获 embedding 异常，方便区分失败环节。
     try:
         vector = embed_text(query)
     except Exception as exc:
         raise RuntimeError(f"embedding 请求失败：{exc}") from exc
 
+    # 4. 查询 Qdrant；with_payload=True 用于带回页码、正文和 index_text。
     try:
         client = get_qdrant_client()
         collection_name = ensure_collection()
@@ -76,6 +94,8 @@ def dense_retrieve(
     except Exception as exc:
         raise RuntimeError(f"Qdrant 请求失败：{exc}") from exc
 
+    # 5. 把 Qdrant point 映射成检索模块统一的结果结构。
+    #    payload 缺字段时返回 None，保持与 BM25 / hybrid 输出字段一致。
     results = []
     for item in response.points:
         payload = item.payload or {}
@@ -95,13 +115,3 @@ def dense_retrieve(
         )
 
     return results
-
-
-if __name__ == "__main__":
-    print(
-        dense_retrieve(
-            query="中国神华2025年营业收入和净利润是多少？", 
-            top_k=5, 
-            code="601088"
-        )
-    )
