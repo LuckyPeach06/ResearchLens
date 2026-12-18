@@ -42,6 +42,11 @@ METHODS = ("dense", "bm25", "hybrid", "rerank")
 DEFAULT_TOP_K = 5
 DEFAULT_CANDIDATE_K = 20
 
+# 父子回填的局部窗口上限：以命中的 child 为锚点，在同章节内扩展邻近 child，
+# 避免把整节几十页、几万字符一次性作为父块返回。
+DEFAULT_PARENT_MAX_CHARS = 2000
+DEFAULT_PARENT_MAX_PAGES = 2
+
 
 def load_set(path: Path = GOLD_SET_PATH) -> list[dict]:
     """读取检索评测集 JSON。
@@ -76,6 +81,9 @@ def build_parent_map(chunks_dir: Path = CHUNKS_DIR) -> dict[str, dict]:
         - pages: 同一 parent_id 下按 chunk_index 顺序去重后的页码列表
         - chunk_indices: 该父块包含的 child chunk_index 列表
         - chunk_count: 该父块包含的 child 数量
+        - children: 按 chunk_index 排序的 child 摘要列表，每项包含
+          chunk_index、page、text；backfill_results 用它按命中 child
+          截取局部父块窗口，避免回填整节。
 
     异常：
         FileNotFoundError: 目录下没有可用的 chunk JSONL 文件。
@@ -135,6 +143,14 @@ def build_parent_map(chunks_dir: Path = CHUNKS_DIR) -> dict[str, dict]:
             "pages": pages,
             "chunk_indices": [child.get("chunk_index") for child in children],
             "chunk_count": len(children),
+            "children": [
+                {
+                    "chunk_index": child.get("chunk_index"),
+                    "page": child.get("page"),
+                    "text": str(child.get("text") or ""),
+                }
+                for child in children
+            ],
         }
 
     return parent_map
@@ -325,27 +341,130 @@ def retrieve_with_method(
     )
 
 
+def _ordered_pages(children: list[dict]) -> list[int]:
+    """按 child 顺序收集并去重页码。"""
+    pages: list[int] = []
+    for child in children:
+        page = child.get("page")
+        if isinstance(page, int) and not isinstance(page, bool):
+            if page not in pages:
+                pages.append(page)
+    return pages
+
+
+def _window_text_chars(children: list[dict]) -> int:
+    """计算一组 child 拼接后的字符数（含换行分隔）。"""
+    if not children:
+        return 0
+    return sum(len(str(child.get("text") or "")) for child in children) + len(children) - 1
+
+
+def _select_parent_window(
+    children: list[dict],
+    hit_chunk_index: object,
+    max_chars: int,
+    max_pages: int,
+) -> list[dict]:
+    """以命中的 child 为锚点，在同章节内选择连续的局部父块窗口。
+
+    参数：
+        children: 同一 section 下按 chunk_index 排序的 child 列表。
+        hit_chunk_index: 命中结果对应的 chunk_index。
+        max_chars: 窗口文本字符数上限。
+        max_pages: 窗口覆盖页码数上限。
+
+    返回：
+        连续 child 列表；找不到命中 child 或 children 为空时返回 []。
+
+    说明：
+        从命中 child 开始，交替尝试向右、向左扩展相邻 child；
+        只有加入下一块后仍满足字符数和页数上限时才扩展。
+    """
+    if not isinstance(children, list) or not children:
+        return []
+
+    hit_position: int | None = None
+    for position, child in enumerate(children):
+        if child.get("chunk_index") == hit_chunk_index:
+            hit_position = position
+            break
+    if hit_position is None:
+        return []
+
+    start = hit_position
+    end = hit_position
+    while True:
+        expanded = False
+
+        if end + 1 < len(children):
+            candidate = children[start:end + 2]
+            if (
+                _window_text_chars(candidate) <= max_chars
+                and len(_ordered_pages(candidate)) <= max_pages
+            ):
+                end += 1
+                expanded = True
+
+        if start - 1 >= 0:
+            candidate = children[start - 1:end + 1]
+            if (
+                _window_text_chars(candidate) <= max_chars
+                and len(_ordered_pages(candidate)) <= max_pages
+            ):
+                start -= 1
+                expanded = True
+
+        if not expanded:
+            break
+
+    return children[start:end + 1]
+
+
 def backfill_results(
     results: list[dict],
     parent_map: dict[str, dict],
+    *,
+    max_parent_chars: int = DEFAULT_PARENT_MAX_CHARS,
+    max_parent_pages: int = DEFAULT_PARENT_MAX_PAGES,
 ) -> list[dict]:
-    """把 child 检索结果按 parent_id 回填为父块上下文。
+    """把 child 检索结果按 parent_id 回填为局部父块上下文。
 
     参数：
         results: child 粒度的检索结果列表。
         parent_map: build_parent_map() 构建的父块映射。
+        max_parent_chars: 局部父块窗口的文本字符数上限，默认 2000。
+        max_parent_pages: 局部父块窗口的页码数上限，默认 2。
 
     返回：
         list[dict]，每条保留原 child 字段，并补充：
-        - parent_text: 父块拼接后的文本
-        - parent_pages: 父块覆盖的页码列表
-        - parent_chunk_count: 父块包含的 child 数量
+        - parent_text: 命中 child 所在局部窗口的拼接文本
+        - parent_pages: 局部窗口覆盖的页码列表
+        - parent_chunk_count: 局部窗口包含的 child 数量
+        - parent_chunk_indices: 局部窗口包含的 child chunk_index 列表
         如果找不到 parent_id 对应的父块，则用当前 child 自身信息兜底，
         不抛出异常，保证评测流程不中断。
 
+    异常：
+        ValueError: max_parent_chars 或 max_parent_pages 不是正整数。
+
     说明：
         返回的是新字典副本，不会修改传入的 results 中的原始字典。
+        当前 parent_id 表示整节，若直接回填会包含几十页、几万字符；
+        这里以命中 child 为锚点截取局部窗口，兼顾上下文完整性和长度控制。
     """
+    if (
+        not isinstance(max_parent_chars, int)
+        or isinstance(max_parent_chars, bool)
+        or max_parent_chars <= 0
+    ):
+        raise ValueError("max_parent_chars 必须是正整数")
+    if (
+        not isinstance(max_parent_pages, int)
+        or isinstance(max_parent_pages, bool)
+        or max_parent_pages <= 0
+    ):
+        raise ValueError("max_parent_pages 必须是正整数")
+
     backfilled_results: list[dict] = []
     for item in results:
         if not isinstance(item, dict):
@@ -354,7 +473,28 @@ def backfill_results(
         parent_id = item.get("parent_id")
         parent = parent_map.get(parent_id) if isinstance(parent_id, str) else None
 
-        if parent is None:
+        selected_children: list[dict] = []
+        if isinstance(parent, dict):
+            children = parent.get("children")
+            if isinstance(children, list):
+                selected_children = _select_parent_window(
+                    children=children,
+                    hit_chunk_index=item.get("chunk_index"),
+                    max_chars=max_parent_chars,
+                    max_pages=max_parent_pages,
+                )
+
+        if selected_children:
+            enriched["parent_text"] = "\n".join(
+                str(child.get("text") or "") for child in selected_children
+            )
+            enriched["parent_pages"] = _ordered_pages(selected_children)
+            enriched["parent_chunk_count"] = len(selected_children)
+            enriched["parent_chunk_indices"] = [
+                child.get("chunk_index") for child in selected_children
+            ]
+        else:
+            # 找不到父块或命中 child 时使用 child 自身兜底。
             page = item.get("page")
             enriched["parent_text"] = item.get("text") or ""
             enriched["parent_pages"] = (
@@ -363,10 +503,7 @@ def backfill_results(
                 else []
             )
             enriched["parent_chunk_count"] = 1
-        else:
-            enriched["parent_text"] = parent.get("text") or ""
-            enriched["parent_pages"] = list(parent.get("pages") or [])
-            enriched["parent_chunk_count"] = parent.get("chunk_count", 0)
+            enriched["parent_chunk_indices"] = [item.get("chunk_index")]
 
         backfilled_results.append(enriched)
 
@@ -777,9 +914,11 @@ def write_report(eval_result: dict, path: Path | None = None) -> Path:
     lines.append("## 3. 父子回填对比（child-only vs parent 覆盖）")
     lines.append("")
     lines.append(
-        "说明：父子回填是在命中的 child chunk 上按 `parent_id` 扩展父块上下文，"
-        "不改变检索结果排序，因此 child 精确命中的 Top1/Top3/MRR 不因回填而变化。"
-        "下表额外给出“父块 pages 是否覆盖期望页”的上下文覆盖指标，以及父块的平均规模。"
+        f"说明：父子回填以命中的 child chunk 为锚点，在同一 `parent_id` 章节内选择连续的"
+        f"局部父块窗口（默认最多 {DEFAULT_PARENT_MAX_PAGES} 页、正文不超过 "
+        f"{DEFAULT_PARENT_MAX_CHARS} 字符），不改变检索结果排序，因此 child 精确命中的"
+        "Top1/Top3/MRR 不因回填而变化。下表额外给出“父块 pages 是否覆盖期望页”的"
+        "上下文覆盖指标，以及局部父块的平均规模。"
     )
     lines.append("")
     lines.append(
@@ -979,9 +1118,10 @@ def write_report(eval_result: dict, path: Path | None = None) -> Path:
             f"{float(stats.get('avg_parent_chars', 0.0)):.0f} 字符。"
         )
     lines.append(
-        "- 口径提醒：当前父块按 `parent_id = doc_id:sec:section_index` 聚合，"
-        "粒度可能是整个章节，覆盖指标较宽松且长度可能超出模型上下文预算；"
-        "如果覆盖指标有提升，说明父块能覆盖更多正确页面，但实际使用前需要更小的父块粒度或长度截断。"
+        f"- 口径提醒：当前父块按 `parent_id` 章节内局部窗口回填，"
+        f"默认最多 {DEFAULT_PARENT_MAX_PAGES} 页、正文不超过 {DEFAULT_PARENT_MAX_CHARS} 字符；"
+        "覆盖指标按父块 pages 是否包含期望页计算，比 child 精确命中更宽松，"
+        "实际接入时可按上下文预算继续调整窗口上限。"
     )
     if parent_stats:
         avg_pages_values = [
@@ -993,9 +1133,10 @@ def write_report(eval_result: dict, path: Path | None = None) -> Path:
             for method in methods
         ]
         lines.append(
-            f"- 父块规模范围：平均父块页数 {min(avg_pages_values):.2f}~{max(avg_pages_values):.2f} 页，"
+            f"- 父块规模范围：平均局部父块页数 {min(avg_pages_values):.2f}~{max(avg_pages_values):.2f} 页，"
             f"平均字符数 {min(avg_chars_values):.0f}~{max(avg_chars_values):.0f}；"
-            "这说明按整节聚合的父块主要提供“覆盖上限”的参考，不能直接整体塞入上下文。"
+            f"已按 {DEFAULT_PARENT_MAX_PAGES} 页 / {DEFAULT_PARENT_MAX_CHARS} 字符上限截取，"
+            "如需更短上下文可继续调小窗口参数。"
         )
         lines.append(
             "- 小样本提醒：评测集只有 10 条查询，一条查询的命中/未命中就会让 Top1 或 Top3 变化 0.1，"
