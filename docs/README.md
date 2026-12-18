@@ -6,6 +6,7 @@
 |---|---|---|---|
 | 系统架构 | [architecture.md](architecture.md) | 七层架构、LangGraph 节点、数据模型、工具接口 | 研发、答辩 |
 | RAG 方案选型 | [rag-selection.md](rag-selection.md) | 当前 RAG 组合、17 种方案取舍、落地顺序与评测口径 | 研发、答辩 |
+| RAG 优化记录 | [rag-optimization.md](rag-optimization.md) | 评测驱动的 RAG 优化过程、前后指标对比与结论 | 研发、答辩 |
 | 数据源与口径 | [data-notes.md](data-notes.md) | AkShare 接口、财务字段、缺失值、东财限流与补数 | 数据开发、排查数据问题 |
 | 数据加载日志与重试 | [data-load-log.md](data-load-log.md) | `logs.data_load_log`、状态、失败查询与重跑 | 运行数据任务的人 |
 | 脚本说明 | [scripts/README.md](../scripts/README.md) | 生产入口、调试脚本、一次性探测脚本索引 | 研发、运维 |

@@ -1,0 +1,309 @@
+# RAG 检索优化记录
+
+> 记录时间：2026-12-18
+> 适用语料：5 家 A 股公司 2025 年年报，共 1625 个 chunk
+> 相关文档：[RAG 方案选型](rag-selection.md)、[系统架构](architecture.md)
+
+本文记录 ResearchLens 检索链路从第一版 baseline 到当前版本的优化过程、实现方法和评测结论。方案选型背景见 [rag-selection.md](rag-selection.md)，本文只记录实际落地和评测驱动的优化。
+
+## 1. 背景与评测设置
+
+### 1.1 数据与检索链路
+
+语料覆盖 5 家公司：
+
+| 股票代码 | 公司 | 2025 年报 chunk 数 |
+|---|---|---:|
+| 601088 | 中国神华 | 409 |
+| 600519 | 贵州茅台 | 221 |
+| 300750 | 宁德时代 | 309 |
+| 600900 | 长江电力 | 366 |
+| 688981 | 中芯国际 | 320 |
+| 合计 | | 1625 |
+
+初始检索链路：
+
+```text
+PDF 结构感知切块
+  -> Chunk Header（初始只有章节标题）
+  -> DashScope text-embedding-v4 生成 1024 维向量 -> Qdrant
+  -> jieba + BM25
+  -> RRF 融合 dense + BM25
+  -> Rerank 重排
+```
+
+### 1.2 评测集与参数
+
+- 评测集：`app/eval/retrieval_set.json`，共 10 条查询，覆盖 5 家公司、经营数据/财务指标/业务介绍/研发投入/分红/专利等类别；
+- 每条查询标注期望的 `doc_id + page` 列表，同一答案在年报多页重复出现时全部列入 `expected`；
+- 评测参数：`top_k=5`、`candidate_k=20`、`code=None`（全库检索，测试跨公司干扰）；
+- 对比方法：dense、BM25、hybrid、rerank；
+- 评测报告由 `app/eval/runner.py` 生成，按版本增量写入 `app/eval/retrieval_report_vN.md`，不覆盖历史版本。
+
+### 1.3 指标口径
+
+- **Top1**：第 1 条结果 `(doc_id, page)` 命中期望页面的查询比例；
+- **Top3**：前 3 条结果中至少一条命中期望页面的查询比例；
+- **MRR**：每条查询首次命中排名的倒数（未命中记 0）的平均值；
+- **Hit@5**：前 5 条结果中是否出现命中，用于观察给 RAG 上下文的覆盖率；
+- **父块覆盖口径**：把命中的 child 回填为父块后，用父块 `parent_pages` 是否包含期望页重新计算 Top1/Top3/MRR。
+
+## 2. 基线问题分析（v1）
+
+### 2.1 基线指标
+
+| 方法 | Top1 | Top3 | MRR | Hit@5 |
+|---|---:|---:|---:|---:|
+| dense | 50.0% | 50.0% | 50.0% | 50% |
+| bm25 | 40.0% | 80.0% | 56.7% | 80% |
+| hybrid | 40.0% | 40.0% | 45.0% | 60% |
+| rerank | 40.0% | 50.0% | 49.5% | 70% |
+
+基线表现没有达到预期，尤其是 dense Hit@5 只有 50%，hybrid 低于单路 BM25。
+
+### 2.2 问题定位
+
+#### 问题一：Chunk Header 缺少公司名、代码、年份
+
+初始 `index_text` 只有：
+
+```text
+【第三节 管理层讨论与分析】
+正文...
+```
+
+大量年报页面的正文只写“公司”“本公司”，不出现公司简称。例如 q05 期望页 page 14 正文没有“宁德时代”，查询中的公司名无法参与匹配。离线检查 BM25 索引时，多个查询期望页的 BM25 排名在 `candidate_k=20` 之外：
+
+```text
+q03 贵州茅台主要业务：期望页排名 498
+q04 茅台酒营业收入：期望页排名 180 / 52 / 370
+q05 宁德时代主要业务：期望页排名 41
+q06 宁德时代研发投入：期望页排名 383
+```
+
+因此候选集根本没有包含正确答案，hybrid 和 rerank 再强也无法补回。
+
+#### 问题二：等权 RRF 会丢掉单路的第一名
+
+当前 RRF 公式：
+
+```text
+RRF(d) = dense_weight / (k + dense_rank) + bm25_weight / (k + bm25_rank)
+```
+
+默认 `dense_weight=1.0`、`bm25_weight=1.0`、`k=60`。当 dense 第 1 名命中、BM25 没有召回该页时：
+
+```text
+dense 单独第 1 名得分 = 1 / (60 + 1) = 0.0164
+两路都排第 15 名得分 = 1/75 + 1/75 = 0.0267
+```
+
+q03 就是典型：dense 第 1 名命中 page 8，BM25 未召回，hybrid 未命中。最终 rerank 能从 hybrid 的 Top20 候选里找回它，但 hybrid 自身的 Top5 指标偏低。
+
+#### 问题三：Rerank 只看到裸 `text`
+
+第一版 reranker 发送给 rerank API 的文档是候选的 `text`，没有带 `index_text` 的 Chunk Header。dense/BM25 已经能利用公司名、年份、章节标题，但 rerank 看不到，导致 metadata 增强后 rerank 反而落后于 hybrid（v2 中 rerank MRR 52.0% vs hybrid 67.0%）。
+
+#### 问题四：整节父块回填不可用
+
+原始 `parent_id = doc_id:sec:section_index` 表示整个章节。直接回填整节时，父块平均规模达到：
+
+```text
+42~55 页 / 4.1 万~5.2 万字符
+```
+
+覆盖指标看起来接近 100%，但这是因为整个章节几乎必然包含期望页，属于虚高覆盖，无法直接喂给大模型。
+
+## 3. 优化措施
+
+### 3.1 Chunk Header 增强（v1 -> v2）
+
+#### 方案
+
+把 `index_text` 的 Chunk Header 从：
+
+```text
+【章节标题】
+```
+
+改为：
+
+```text
+【公司名 股票代码 年份 章节标题】
+```
+
+示例：
+
+```text
+【宁德时代 300750 2025年 第三节 管理层讨论与分析】
+```
+
+原始 `text` 保持不变，继续用于展示和引用；只有用于 embedding 和 BM25 的 `index_text` 带完整 Header。
+
+#### 实现
+
+- `app/rag/chunk_store.py`：新增 `build_chunk_header(chunk)` 统一生成完整 Header，`build_index_text()` 复用它；`REQUIRED_CHUNK_FIELDS` 增加 `company_name`、`report_year`；
+- `app/rag/chunker.py`：`build_chunks()` 要求 metadata 包含 `company_name`、`report_year`，并把它们写入每个 chunk；
+- `app/data/annual_reports.py`：`find_annual_report()` 返回公司简称和年报年度；
+- `app/data/disclosures.py`、`scripts/build_chunks.py`、`scripts/download_disclosure.py`：下载流程和 sidecar JSON 注入 `company_name`、`report_year`；
+- `app/rag/indexer.py`：`_validate_chunk_for_index()` 严格校验 `index_text` 首行必须与 `build_chunk_header(chunk)` 完全一致，不允许缺公司名、代码、年份或章节；
+- 现有 1625 个 chunk 和 5 个 PDF sidecar 已同步补齐字段；重新用新的 `index_text` 生成 embedding 并 upsert 覆盖 Qdrant（沿用 UUID5 point id，不需要清空集合），BM25 从新的 JSONL 重新构建；
+- `app/eval/runner.py`：评测报告改为版本化输出 `retrieval_report_v1.md`、`v2`...，不再覆盖历史报告。
+
+#### 效果（v2）
+
+| 方法 | Top1 | Top3 | MRR | Hit@5 |
+|---|---:|---:|---:|---:|
+| dense | 70.0% | 80.0% | 77.5% | 90% |
+| bm25 | 40.0% | 90.0% | 65.0% | 90% |
+| hybrid | 50.0% | 80.0% | 67.0% | 90% |
+| rerank | 40.0% | 60.0% | 52.0% | 70% |
+
+q05、q06 等“正文没有公司名”的查询被直接修复：q05 dense 从未命中变为第 1，hybrid 从漏召回变为第 1；q06 dense/hybrid 均变为第 1。dense MRR 从 50.0% 提升到 77.5%。
+
+### 3.2 Rerank 使用 `index_text`（v2 -> v3）
+
+#### 方案
+
+让 `index_text` 从检索结果一路透传到 rerank，reranker 优先使用带 Header 的 `index_text` 作为重排文档，`index_text` 缺失时才回退到 `text`。
+
+#### 实现
+
+- `app/rag/retriever.py`：dense 结果增加 `index_text`；
+- `app/rag/bm25.py`：BM25 结果增加 `index_text`；
+- `app/rag/hybrid.py`：`rrf_fuse` 融合结果保留 `index_text`；
+- `app/rag/reranker.py`：候选优先取 `index_text` 作为 rerank 文档文本，缺失/为空时回退 `text`，两者都为空才跳过；结果保留原有字段并写入 `rerank_score`、`original_rank`。
+
+#### 效果（v3）
+
+| 方法 | Top1 | Top3 | MRR | Hit@5 |
+|---|---:|---:|---:|---:|
+| dense | 70.0% | 80.0% | 77.5% | 90% |
+| bm25 | 40.0% | 90.0% | 65.0% | 90% |
+| hybrid | 50.0% | 80.0% | 67.0% | 90% |
+| rerank | **80.0%** | **100.0%** | **90.0%** | **100%** |
+
+rerank 相对 hybrid：
+
+```text
+Top1 +30.0 个百分点
+Top3 +20.0 个百分点
+MRR  +23.0 个百分点
+```
+
+v3 中 10 条查询全部在前 5 条命中，其中 8 条第 1 名，2 条第 2 名：
+
+- q03：dense 第 1 命中但 hybrid 未命中，rerank 从 hybrid Top20 候选中把它排到第 1；
+- q02、q04、q05 之前 rerank 未命中，修复后分别排第 1、第 2、第 1。
+
+### 3.3 父子回填局部窗口（v3 -> v4）
+
+#### 方案
+
+不再把整节作为父块直接回填，而是在同一 `parent_id` 章节内，以命中的 child 为锚点，在其相邻 child 中左右扩展，选择连续的局部父块窗口：
+
+- 默认最多 2 页；
+- 默认正文不超过 2000 字符；
+- 只按整块 child 选择和排除，不对文本做字符级截断，不会把某个 chunk 的句子切一半；
+- 保持检索结果排序不变，只扩展上下文。
+
+#### 实现
+
+`app/eval/runner.py`：
+
+- `build_parent_map()` 保留每个 `parent_id` 下按 `chunk_index` 排序的 child 列表；
+- 新增 `_select_parent_window()`，从命中 child 开始交替尝试向左右扩展，满足字符数和页数上限才加入；
+- `backfill_results()` 返回局部窗口的 `parent_text`、`parent_pages`、`parent_chunk_count`、`parent_chunk_indices`；找不到父块或命中 child 时用 child 自身兜底。
+
+#### 父子回填对比（v4）
+
+| 方法 | child Top1 | child Top3 | child MRR | parent 覆盖 Top1 | parent 覆盖 Top3 | parent 覆盖 MRR | 平均父块页数 | 平均父块字符数 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| dense | 70.0% | 80.0% | 77.5% | 80.0% | 90.0% | 85.0% | 1.82 | 1469 |
+| bm25 | 40.0% | 90.0% | 65.0% | 50.0% | 90.0% | 70.0% | 1.88 | 1556 |
+| hybrid | 50.0% | 80.0% | 67.0% | 70.0% | 80.0% | 77.0% | 1.86 | 1510 |
+| rerank | 80.0% | 100.0% | 90.0% | 80.0% | 100.0% | 90.0% | 1.84 | 1488 |
+
+对比 v3 的整节父块：
+
+```text
+v3 平均父块：42~55 页 / 4.1 万~5.2 万字符
+v4 平均父块：1.82~1.88 页 / 1469~1556 字符
+```
+
+规模降低约 97%，从不可用变为可实际放入上下文。结论：
+
+- 对 dense、BM25、hybrid，局部窗口带来约 5~10 个百分点的覆盖收益；
+- 对 rerank 没有额外排序收益（child Top3 已经是 100%），价值在于为 LLM 补充邻近上下文，而不是提升命中排名；
+- 之前整节父块接近 100% 的覆盖是虚高口径，不能作为有效结论。
+
+### 3.4 暂未做的优化
+
+以下方向已验证过思路，但本次没有继续调整：
+
+- **hybrid 权重 / k / candidate_k**：当前保持默认 `dense_weight=1.0`、`bm25_weight=1.0`、`k=60`、`candidate_k=20`。hybrid 单路在 10 条样本上低于 dense，主要原因是等权 RRF 会奖励双路同时出现的中等排名候选；曾评估过调大 dense 权重、降低 k、增大 candidate_k 的方向，但样本只有 10 条，容易过拟合，且最终链路以 rerank 结果为准，暂不为了报告好看而调权；
+- **更小的固定 parent_id 粒度**：目前局部窗口是在评测/回填逻辑中按命中 child 动态截取的，`parent_id` 仍表示整节；如果后续 Agent 检索需要统一复用的父子回填，可以把局部窗口逻辑下沉到共享的检索/上下文模块；
+- **Query Transformation**：尚未引入查询改写或子问题拆解，后续可单独对比改写前后效果。
+
+## 4. 优化结果总览
+
+| 版本 | 优化内容 | 方法 | Top1 | Top3 | MRR | Hit@5 |
+|---|---|---|---:|---:|---:|---:|
+| v1 | 基线 | dense | 50.0% | 50.0% | 50.0% | 50% |
+| v1 | 基线 | bm25 | 40.0% | 80.0% | 56.7% | 80% |
+| v1 | 基线 | hybrid | 40.0% | 40.0% | 45.0% | 60% |
+| v1 | 基线 | rerank | 40.0% | 50.0% | 49.5% | 70% |
+| v2 | Chunk Header 增强 | dense | 70.0% | 80.0% | 77.5% | 90% |
+| v2 | Chunk Header 增强 | bm25 | 40.0% | 90.0% | 65.0% | 90% |
+| v2 | Chunk Header 增强 | hybrid | 50.0% | 80.0% | 67.0% | 90% |
+| v2 | Chunk Header 增强 | rerank | 40.0% | 60.0% | 52.0% | 70% |
+| v3 | rerank 使用 index_text | dense | 70.0% | 80.0% | 77.5% | 90% |
+| v3 | rerank 使用 index_text | bm25 | 40.0% | 90.0% | 65.0% | 90% |
+| v3 | rerank 使用 index_text | hybrid | 50.0% | 80.0% | 67.0% | 90% |
+| v3 | rerank 使用 index_text | rerank | **80.0%** | **100.0%** | **90.0%** | **100%** |
+| v4 | 局部父块回填窗口 | dense | 70.0% | 80.0% | 77.5% | 90% |
+| v4 | 局部父块回填窗口 | bm25 | 40.0% | 90.0% | 65.0% | 90% |
+| v4 | 局部父块回填窗口 | hybrid | 50.0% | 80.0% | 67.0% | 90% |
+| v4 | 局部父块回填窗口 | rerank | 80.0% | 100.0% | 90.0% | 100% |
+
+v3/v4 的 child-only 指标一致，v4 只改变父子回填的上下文窗口和覆盖口径。
+
+## 5. 结论与经验
+
+1. **Chunk Header 是当前投入产出比最高的优化**。把公司名、股票代码、年份、章节标题拼进 `index_text`，不增加复杂的模型或算法，就修复了“正文没有公司名导致召不回”的问题，dense MRR 从 50.0% 提升到 77.5%，hybrid Hit@5 从 60% 提升到 90%。
+2. **索引文本的收益取决于是否重建索引**。只改代码里的 `build_index_text` 不会自动改变 Qdrant 向量；必须确保 embedding 和 BM25 都使用新的 `index_text`，否则召回路和重排路的数据口径不一致。
+3. **Rerank 的输入质量非常关键**。dense/BM25 已经看到 Header，而 rerank 只看裸 `text` 时，重排结果会变差；把 `index_text` 透传到 rerank 后，rerank 从 40%/60%/52% 提升到 80%/100%/90%。
+4. **RRF 需要针对数据调参，但不能在小样本上过拟合**。等权 RRF 在 dense 更强时会压低单路第一名；后续如果继续优化 hybrid，应同时考虑权重、`k`、候选集并集等方案，并在更大评测集上验证。
+5. **父子回填是上下文补充手段，不是排序优化手段**。整节回填覆盖虚高且长度不可用；局部窗口（约 1.8 页 / 1500 字符）对弱召回方法有有限覆盖收益，对已经达到 Top3 100% 的 rerank 没有额外排序收益。
+6. **评测集仍偏小**。当前 10 条查询，单条查询会让 Top1/Top3 变化 0.1，后续应扩展到 20~30 条并在扩展集上复核优化结论。
+
+## 6. 后续可选优化
+
+- 扩充检索评测集到 20~30 条，覆盖更多公司、更多问题类型和困难否定/对比查询；
+- 评估 `dense_weight`、`bm25_weight`、`k`、`candidate_k`，或让 rerank 直接重排 `dense topN ∪ BM25 topN` 候选，解决 hybrid 丢掉单路第一名的问题；
+- Agent 拼接上下文时，对多个命中结果回填的局部父块按 `parent_id`/窗口去重，减少重复上下文；
+- 将局部父块窗口逻辑从评测 runner 下沉到共享检索模块，供 `search_disclosures` 等工具复用；
+- 在更大评测集稳定后，再评估 Query Transformation 等更高成本方案。
+
+## 7. 相关文件与复现
+
+### 相关文件
+
+- 检索核心：`app/rag/retriever.py`、`app/rag/bm25.py`、`app/rag/hybrid.py`、`app/rag/reranker.py`、`app/rag/chunk_store.py`、`app/rag/chunker.py`、`app/rag/indexer.py`
+- 元数据与下载：`app/data/annual_reports.py`、`app/data/disclosures.py`、`scripts/build_chunks.py`、`scripts/export_chunks.py`、`scripts/download_disclosure.py`
+- 评测与报告：`app/eval/retrieval_set.json`、`app/eval/runner.py`、`app/eval/retrieval_report_v1.md` ~ `app/eval/retrieval_report_v4.md`
+- 单元测试：`tests/test_rag_chunk.py`、`tests/test_retriever.py`、`tests/test_reranker.py`、`tests/test_indexer.py`
+
+### 复现命令
+
+运行完整检索评测（会调用 DashScope embedding / rerank 并生成下一个版本报告，不覆盖旧报告）：
+
+```bash
+python -m app.eval.runner
+```
+
+运行单元测试：
+
+```bash
+python -m pytest -q
+```
