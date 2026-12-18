@@ -209,11 +209,12 @@ v3 中 10 条查询全部在前 5 条命中，其中 8 条第 1 名，2 条第 2
 
 #### 实现
 
-`app/eval/runner.py`：
+`app/rag/parent.py`（评测 runner 调用）：
 
 - `build_parent_map()` 保留每个 `parent_id` 下按 `chunk_index` 排序的 child 列表；
 - 新增 `_select_parent_window()`，从命中 child 开始交替尝试向左右扩展，满足字符数和页数上限才加入；
-- `backfill_results()` 返回局部窗口的 `parent_text`、`parent_pages`、`parent_chunk_count`、`parent_chunk_indices`；找不到父块或命中 child 时用 child 自身兜底。
+- `backfill_results()` 返回局部窗口的 `parent_text`、`parent_pages`、`parent_chunk_count`、`parent_chunk_indices`；找不到父块或命中 child 时用 child 自身兜底；
+- 父子回填纯逻辑已从 `app/eval/runner.py` 下沉到 `app/rag/parent.py`，供后续 Agent 检索工具复用。
 
 #### 父子回填对比（v4）
 
@@ -242,7 +243,7 @@ v4 平均父块：1.82~1.88 页 / 1469~1556 字符
 以下方向已验证过思路，但本次没有继续调整：
 
 - **hybrid 权重 / k / candidate_k**：当前保持默认 `dense_weight=1.0`、`bm25_weight=1.0`、`k=60`、`candidate_k=20`。hybrid 单路在 10 条样本上低于 dense，主要原因是等权 RRF 会奖励双路同时出现的中等排名候选；曾评估过调大 dense 权重、降低 k、增大 candidate_k 的方向，但样本只有 10 条，容易过拟合，且最终链路以 rerank 结果为准，暂不为了报告好看而调权；
-- **更小的固定 parent_id 粒度**：目前局部窗口是在评测/回填逻辑中按命中 child 动态截取的，`parent_id` 仍表示整节；如果后续 Agent 检索需要统一复用的父子回填，可以把局部窗口逻辑下沉到共享的检索/上下文模块；
+- **更小的固定 parent_id 粒度**：目前局部窗口已下沉到 `app/rag/parent.py`，但仍是在回填时按命中 child 动态截取，`parent_id` 仍表示整节；后续如有需要再考虑更小的持久化父块粒度；
 - **Query Transformation**：尚未引入查询改写或子问题拆解，后续可单独对比改写前后效果。
 
 ## 4. 优化结果总览
@@ -282,17 +283,16 @@ v3/v4 的 child-only 指标一致，v4 只改变父子回填的上下文窗口�
 - 扩充检索评测集到 20~30 条，覆盖更多公司、更多问题类型和困难否定/对比查询；
 - 评估 `dense_weight`、`bm25_weight`、`k`、`candidate_k`，或让 rerank 直接重排 `dense topN ∪ BM25 topN` 候选，解决 hybrid 丢掉单路第一名的问题；
 - Agent 拼接上下文时，对多个命中结果回填的局部父块按 `parent_id`/窗口去重，减少重复上下文；
-- 将局部父块窗口逻辑从评测 runner 下沉到共享检索模块，供 `search_disclosures` 等工具复用；
 - 在更大评测集稳定后，再评估 Query Transformation 等更高成本方案。
 
 ## 7. 相关文件与复现
 
 ### 相关文件
 
-- 检索核心：`app/rag/retriever.py`、`app/rag/bm25.py`、`app/rag/hybrid.py`、`app/rag/reranker.py`、`app/rag/chunk_store.py`、`app/rag/chunker.py`、`app/rag/indexer.py`
+- 检索核心：`app/rag/retriever.py`、`app/rag/bm25.py`、`app/rag/hybrid.py`、`app/rag/reranker.py`、`app/rag/parent.py`、`app/rag/chunk_store.py`、`app/rag/chunker.py`、`app/rag/indexer.py`
 - 元数据与下载：`app/data/annual_reports.py`、`app/data/disclosures.py`、`scripts/build_chunks.py`、`scripts/export_chunks.py`、`scripts/download_disclosure.py`
 - 评测与报告：`app/eval/retrieval_set.json`、`app/eval/runner.py`、`app/eval/retrieval_report_v1.md` ~ `app/eval/retrieval_report_v4.md`
-- 单元测试：`tests/test_rag_chunk.py`、`tests/test_retriever.py`、`tests/test_reranker.py`、`tests/test_indexer.py`
+- 单元测试：`tests/test_rag_chunk.py`、`tests/test_retriever.py`、`tests/test_reranker.py`、`tests/test_indexer.py`、`tests/test_bm25.py`、`tests/test_hybrid.py`、`tests/test_parent.py`、`tests/test_eval_runner.py`
 
 ### 复现命令
 
