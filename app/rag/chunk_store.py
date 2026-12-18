@@ -9,10 +9,12 @@
 
 JSONL 约定：
     - 每行一个 JSON 对象，UTF-8，ensure_ascii=False；
-    - 字段：doc_id / code / page / section / section_index /
-      parent_id / chunk_index / text / index_text；
-    - 可选元数据字段：company_name（公司简称）、report_year（年报所属年份），
-      存在时会拼进 Chunk Header，帮助 BM25 和向量检索匹配公司名、代码和年份；
+    - 必填字段：doc_id / code / company_name / report_year /
+      page / section / section_index / parent_id / chunk_index /
+      text / index_text；
+    - company_name（公司简称）、report_year（年报所属年份）和 code、
+      section 一起拼进 Chunk Header，帮助 BM25 和向量检索匹配
+      公司名、代码、年份和章节；
     - data/ 已被 .gitignore 忽略，chunks 文件不进入 git。
 """
 
@@ -31,6 +33,8 @@ CHUNKS_DIR = PROJECT_ROOT / "data" / "chunks"
 REQUIRED_CHUNK_FIELDS = (
     "doc_id",
     "code",
+    "company_name",
+    "report_year",
     "page",
     "section",
     "section_index",
@@ -63,30 +67,87 @@ def _validate_chunk_fields(chunk: dict, label: str) -> None:
         )
 
 
-def build_index_text(chunk: dict) -> str:
-    """为单个 chunk 生成带 Chunk Header 的索引文本。
+def build_chunk_header(chunk: dict) -> str:
+    """根据 chunk 元数据生成完整的 Chunk Header。
 
     参数：
-        chunk: 至少包含 section 和 text 的 chunk 字典；
-            可选包含 company_name（公司简称）、code（股票代码）、
-            report_year（年报所属年份），这些字段存在时按以下顺序拼入标题：
-            公司名、股票代码、年份、章节标题。
+        chunk: 至少包含 company_name、code、report_year、section 的
+            chunk 字典。
 
     返回：
-        str：
-        - 存在任意标题元素时返回：
-            【公司名 股票代码 年份 章节标题】
-            text
-        - 所有标题元素都为空时直接返回 text。
+        str，按固定顺序生成：
+        【公司名 股票代码 年份 章节标题】
+        例如：【中国神华 601088 2025年 第四节 管理层讨论与分析】；
+        section 为空时返回【公司名 股票代码 年份】。
 
     异常：
-        ValueError: chunk 不是字典，缺少 section/text，或 text 不是字符串。
+        ValueError: chunk 不是字典，缺少必要字段，或 company_name/code
+            为空、report_year 不是正整数。
+    """
+    if not isinstance(chunk, dict):
+        raise ValueError("chunk 必须是字典")
+
+    required_header_fields = (
+        "company_name",
+        "code",
+        "report_year",
+        "section",
+    )
+    missing_fields = [
+        field for field in required_header_fields if field not in chunk
+    ]
+    if missing_fields:
+        raise ValueError(f"chunk 缺少字段: {', '.join(missing_fields)}")
+
+    company_name = str(chunk.get("company_name") or "").strip()
+    if not company_name:
+        raise ValueError("chunk['company_name'] 不能为空")
+
+    code = str(chunk.get("code") or "").strip()
+    if not code:
+        raise ValueError("chunk['code'] 不能为空")
+
+    report_year = chunk.get("report_year")
+    if (
+        isinstance(report_year, bool)
+        or not isinstance(report_year, int)
+        or report_year <= 0
+    ):
+        raise ValueError(
+            f"chunk['report_year'] 必须是正整数，收到：{report_year!r}"
+        )
+
+    header_parts = [company_name, code, f"{report_year}年"]
+    section = chunk["section"]
+    section_text = "" if section is None else str(section).strip()
+    if section_text:
+        header_parts.append(section_text)
+
+    return f"【{' '.join(header_parts)}】"
+
+
+def build_index_text(chunk: dict) -> str:
+    """为单个 chunk 生成带完整 Chunk Header 的索引文本。
+
+    参数：
+        chunk: 至少包含 company_name、code、report_year、section、text
+            的 chunk 字典。
+
+    返回：
+        str，格式为：
+            【公司名 股票代码 年份 章节标题】
+            text
+        示例：
+            【中国神华 601088 2025年 第四节 管理层讨论与分析】
+            ...chunk 正文...
+
+    异常：
+        ValueError: chunk 不是字典，缺少必要字段，缺少 section/text，
+            或 text 不是字符串，或 Header 元数据非法。
 
     说明：
         原始 text 保持不变，用于展示和引用；
         index_text 只用于后续向量化和 BM25 建索引。
-        标题示例：
-            【中国神华 601088 2025年 第四节 管理层讨论与分析】
     """
     if not isinstance(chunk, dict):
         raise ValueError("chunk 必须是字典")
@@ -97,34 +158,8 @@ def build_index_text(chunk: dict) -> str:
     if not isinstance(text, str):
         raise ValueError("chunk['text'] 必须是字符串")
 
-    # Chunk Header 按“公司名 股票代码 年份 章节标题”的顺序拼接，
-    # 缺失的可选字段自动跳过，避免空标题或多余分隔符。
-    header_parts: list[str] = []
-
-    company_name = chunk.get("company_name")
-    if company_name is not None and str(company_name).strip():
-        header_parts.append(str(company_name).strip())
-
-    code = chunk.get("code")
-    if code is not None and str(code).strip():
-        header_parts.append(str(code).strip())
-
-    report_year = chunk.get("report_year")
-    if report_year is not None and str(report_year).strip():
-        year_text = str(report_year).strip()
-        if not year_text.endswith("年"):
-            year_text = f"{year_text}年"
-        header_parts.append(year_text)
-
-    section = chunk["section"]
-    section_text = "" if section is None else str(section).strip()
-    if section_text:
-        header_parts.append(section_text)
-
-    if not header_parts:
-        return text
-
-    return f"【{' '.join(header_parts)}】\n{text}"
+    header = build_chunk_header(chunk)
+    return f"{header}\n{text}"
 
 
 def add_index_text(chunks: list[dict]) -> list[dict]:

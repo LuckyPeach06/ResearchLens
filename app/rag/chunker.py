@@ -510,19 +510,21 @@ def build_chunks(
     参数：
         pages: extract_pages() 返回的页面列表，每项含 page/text。
         metadata: PDF 同名 sidecar 元数据字典，至少包含非空的
-            doc_id（巨潮公告 ID）和 code（6 位股票代码）。
+            doc_id（巨潮公告 ID）、code（6 位股票代码）、
+            company_name（公司简称）和 report_year（年报所属年度，正整数）。
         max_chars: 单个 chunk 的最大字符数，默认 1000。
 
     返回：
         list[dict]，按原文顺序排列。每个 chunk 包含：
-        doc_id、code、page、section、section_index、parent_id、
-        chunk_index、text。
+        doc_id、code、company_name、report_year、page、section、
+        section_index、parent_id、chunk_index、text。
         其中 parent_id 指向所属章节，同一节跨页共享；
         chunk_index 在整份文档内从 0 开始连续递增。
 
     异常：
         ValueError: max_chars 小于等于 0；metadata 不是字典；
-            metadata 缺少 doc_id/code，或两者为空。
+            metadata 缺少 doc_id/code/company_name/report_year，
+            或对应字段为空/类型非法。
         KeyError: pages 中的元素缺少 split_sections 需要的字段。
         AttributeError: page["text"] 不是字符串。
 
@@ -534,21 +536,34 @@ def build_chunks(
     if max_chars <= 0:
         raise ValueError("max_chars 必须大于 0")
 
-    # metadata 必须提供文档标识和股票代码，否则生成的引用无法回溯来源。
+    # metadata 必须提供文档标识、股票代码、公司简称和年份，
+    # 否则生成的引用和 Chunk Header 会不完整。
     if not isinstance(metadata, dict):
         raise ValueError("metadata 必须是字典")
 
-    required_keys = ("doc_id", "code")
+    required_keys = ("doc_id", "code", "company_name", "report_year")
     missing_keys = [key for key in required_keys if key not in metadata]
     if missing_keys:
         raise ValueError(f"metadata 缺少字段: {', '.join(missing_keys)}")
 
     doc_id = str(metadata["doc_id"]).strip()
     code = str(metadata["code"]).strip()
+    company_name = str(metadata["company_name"]).strip()
+    report_year = metadata["report_year"]
     if not doc_id:
         raise ValueError("metadata['doc_id'] 不能为空")
     if not code:
         raise ValueError("metadata['code'] 不能为空")
+    if not company_name:
+        raise ValueError("metadata['company_name'] 不能为空")
+    if (
+        isinstance(report_year, bool)
+        or not isinstance(report_year, int)
+        or report_year <= 0
+    ):
+        raise ValueError(
+            f"metadata['report_year'] 必须是正整数，收到：{report_year!r}"
+        )
 
     # 先按页和“第X节”拆出 segment，再在每个 segment 内切块；
     # 这样每个 chunk 只来自一页，并自然继承页码和章节信息。
@@ -567,6 +582,8 @@ def build_chunks(
                 {
                     "doc_id": doc_id,
                     "code": code,
+                    "company_name": company_name,
+                    "report_year": report_year,
                     "page": chunk["page"],
                     "section": chunk["section"],
                     "section_index": chunk["section_index"],

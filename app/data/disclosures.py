@@ -355,6 +355,33 @@ def _display_path(path: Path) -> str:
         return str(path)
 
 
+def _normalize_report_year(value: object) -> int | None:
+    """校验并规范化年报所属年份。
+
+    参数：
+        value: 待校验年份，可为 None、整数或数字字符串。
+
+    返回：
+        正整数年份；value 为 None 或空字符串时返回 None。
+
+    异常：
+        ValueError: value 不是正整数年份。
+    """
+    if value is None:
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"report_year 必须是正整数，收到：{value!r}")
+    try:
+        year = int(str(value).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"report_year 必须是正整数，收到：{value!r}") from exc
+    if year <= 0:
+        raise ValueError(f"report_year 必须是正整数，收到：{value!r}")
+    return year
+
+
 def download_annual_report_pdf(
     *,
     pdf_url: str,
@@ -364,6 +391,8 @@ def download_annual_report_pdf(
     doc_id: str,
     output_dir: str | Path = PDF_DIR,
     force: bool = False,
+    company_name: str = "",
+    report_year: int | str | None = None,
 ) -> dict[str, Any]:
     """下载一份公告 PDF，并写入同名 JSON 元数据。
 
@@ -375,13 +404,15 @@ def download_annual_report_pdf(
         doc_id: 巨潮公告 ID。
         output_dir: PDF 输出目录，默认 data/pdfs。
         force: 为 True 时已存在也重新下载。
+        company_name: 可选，公司简称，用于 sidecar 与后续 Chunk Header。
+        report_year: 可选，年报所属年度，正整数。
 
     返回：
         元数据字典，额外带 "skipped" 表示本次是否跳过下载。
         sidecar 本身不写 "skipped"。
 
     异常：
-        ValueError：标题为空、URL 非法、文件名参数非法或 PDF 校验失败。
+        ValueError：标题为空、URL 非法、年份非法、文件名参数非法或 PDF 校验失败。
         RuntimeError：下载失败或响应过大。
         OSError：本地文件操作失败。
     """
@@ -389,6 +420,8 @@ def download_annual_report_pdf(
     title_text = str(title).strip()
     date_text = str(publish_date).strip()
     doc_id_text = str(doc_id).strip()
+    company_name_text = str(company_name).strip()
+    report_year_value = _normalize_report_year(report_year)
 
     if not title_text:
         raise ValueError("公告标题不能为空")
@@ -410,10 +443,21 @@ def download_annual_report_pdf(
         if existing_metadata and existing_metadata.get("downloaded_at")
         else datetime.now().isoformat(timespec="seconds")
     )
+    # 跳过下载且调用方未传新值时，保留 sidecar 已有的公司名和年份。
+    if not company_name_text and existing_metadata:
+        company_name_text = str(
+            existing_metadata.get("company_name") or ""
+        ).strip()
+    if report_year_value is None and existing_metadata:
+        report_year_value = _normalize_report_year(
+            existing_metadata.get("report_year")
+        )
 
     metadata = {
         "doc_id": doc_id_text,
         "code": code_text,
+        "company_name": company_name_text,
+        "report_year": report_year_value,
         "title": title_text,
         "publish_date": date_text,
         "pdf_url": pdf_url,

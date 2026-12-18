@@ -33,6 +33,8 @@ def make_chunk(**overrides: object) -> dict:
     chunk = {
         "doc_id": "1225064293",
         "code": "601088",
+        "company_name": "中国神华",
+        "report_year": 2025,
         "page": 4,
         "section": "第一节 释义",
         "section_index": 1,
@@ -393,8 +395,13 @@ def sample_pages() -> list[dict]:
 
 
 def test_build_chunks_adds_document_fields_and_global_index() -> None:
-    """补充 doc_id/code/parent_id/chunk_index，并保留原文顺序。"""
-    metadata = {"doc_id": "1225064293", "code": "601088"}
+    """补充文档元数据、parent_id/chunk_index，并保留原文顺序。"""
+    metadata = {
+        "doc_id": "1225064293",
+        "code": "601088",
+        "company_name": "中国神华",
+        "report_year": 2025,
+    }
 
     chunks = build_chunks(sample_pages(), metadata, max_chars=1000)
 
@@ -402,6 +409,8 @@ def test_build_chunks_adds_document_fields_and_global_index() -> None:
     assert [chunk["chunk_index"] for chunk in chunks] == [0, 1, 2, 3]
     assert all(chunk["doc_id"] == "1225064293" for chunk in chunks)
     assert all(chunk["code"] == "601088" for chunk in chunks)
+    assert all(chunk["company_name"] == "中国神华" for chunk in chunks)
+    assert all(chunk["report_year"] == 2025 for chunk in chunks)
     assert [chunk["parent_id"] for chunk in chunks] == [
         "1225064293:sec:0",
         "1225064293:sec:1",
@@ -413,7 +422,12 @@ def test_build_chunks_adds_document_fields_and_global_index() -> None:
 
 def test_build_chunks_empty_pages_returns_empty_list() -> None:
     """没有页面时返回空列表。"""
-    metadata = {"doc_id": "1225064293", "code": "601088"}
+    metadata = {
+        "doc_id": "1225064293",
+        "code": "601088",
+        "company_name": "中国神华",
+        "report_year": 2025,
+    }
 
     assert build_chunks([], metadata) == []
 
@@ -425,19 +439,28 @@ def test_build_chunks_empty_pages_returns_empty_list() -> None:
         {},
         {"doc_id": "1225064293"},
         {"code": "601088"},
-        {"doc_id": " ", "code": "601088"},
-        {"doc_id": "1225064293", "code": ""},
+        {"doc_id": " ", "code": "601088", "company_name": "中国神华", "report_year": 2025},
+        {"doc_id": "1225064293", "code": "", "company_name": "中国神华", "report_year": 2025},
+        {"doc_id": "1225064293", "code": "601088", "company_name": "", "report_year": 2025},
+        {"doc_id": "1225064293", "code": "601088", "company_name": "中国神华", "report_year": 0},
+        {"doc_id": "1225064293", "code": "601088", "company_name": "中国神华", "report_year": "2025"},
+        {"doc_id": "1225064293", "code": "601088", "company_name": "中国神华", "report_year": True},
     ],
 )
 def test_build_chunks_rejects_invalid_metadata(metadata: object) -> None:
-    """metadata 非法、缺字段或值为空时抛 ValueError。"""
+    """metadata 非法、缺字段或值为空/类型不对时抛 ValueError。"""
     with pytest.raises(ValueError):
         build_chunks(sample_pages(), metadata)  # type: ignore[arg-type]
 
 
 def test_build_chunks_rejects_invalid_max_chars() -> None:
     """max_chars 小于等于 0 时抛 ValueError。"""
-    metadata = {"doc_id": "1225064293", "code": "601088"}
+    metadata = {
+        "doc_id": "1225064293",
+        "code": "601088",
+        "company_name": "中国神华",
+        "report_year": 2025,
+    }
 
     with pytest.raises(ValueError):
         build_chunks(sample_pages(), metadata, max_chars=0)
@@ -449,23 +472,49 @@ def test_build_chunks_rejects_invalid_max_chars() -> None:
 
 
 def test_build_index_text_adds_chunk_header() -> None:
-    """section 非空时拼【章节标题】，为空时返回原文。"""
-    chunk = {"section": "第一节 释义", "text": "正文"}
+    """section 非空时拼完整 Chunk Header，section 为空时省略章节标题。"""
+    chunk = {
+        "company_name": "中国神华",
+        "code": "601088",
+        "report_year": 2025,
+        "section": "第一节 释义",
+        "text": "正文",
+    }
 
-    assert build_index_text(chunk) == "【第一节 释义】\n正文"
-    assert build_index_text({"section": "", "text": "正文"}) == "正文"
-    assert build_index_text({"section": None, "text": "正文"}) == "正文"
+    assert build_index_text(chunk) == (
+        "【中国神华 601088 2025年 第一节 释义】\n正文"
+    )
+    assert build_index_text({**chunk, "section": ""}) == (
+        "【中国神华 601088 2025年】\n正文"
+    )
+    assert build_index_text({**chunk, "section": None}) == (
+        "【中国神华 601088 2025年】\n正文"
+    )
+
+
+def test_build_index_text_rejects_missing_header_metadata() -> None:
+    """缺少公司名、代码或年份时拒绝生成 index_text。"""
+    with pytest.raises(ValueError):
+        build_index_text({"section": "第一节 释义", "text": "正文"})
 
 
 def test_add_index_text_does_not_mutate_original() -> None:
     """add_index_text 返回新字典，不修改输入 chunk。"""
-    original = {"section": "第一节 释义", "text": "正文"}
+    original = {
+        "company_name": "中国神华",
+        "code": "601088",
+        "report_year": 2025,
+        "section": "第一节 释义",
+        "text": "正文",
+    }
 
     enriched = add_index_text([original])
 
     assert "index_text" not in original
     assert enriched[0] is not original
-    assert enriched[0]["index_text"] == "【第一节 释义】\n正文"
+    assert enriched[0]["index_text"] == (
+        "【中国神华 601088 2025年 第一节 释义】\n正文"
+    )
 
 
 def test_write_and_load_chunks_jsonl_roundtrip(tmp_path: Path) -> None:

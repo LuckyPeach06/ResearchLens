@@ -264,12 +264,15 @@ def find_annual_report(
         dict，字段包括：
             doc_id: 巨潮公告 ID；
             code: 6 位股票代码；
+            company_name: 公司简称（如“中国神华”）；
+            report_year: 年报所属年度（如 2025）；
             title: 年报标题；
             publish_date: 公告日期 YYYY-MM-DD；
             pdf_url: PDF 完整 URL。
 
     异常：
-        ValueError: 股票代码、年度非法，或未找到年报/PDF 链接。
+        ValueError: 股票代码、年度非法，未找到年报/PDF 链接，
+            或公告记录缺少公司简称。
         httpx.HTTPError: 查询巨潮接口失败。
         AkShare 内部异常: 公告查询失败。
     """
@@ -324,9 +327,22 @@ def find_annual_report(
             f"{code_text} 原始记录缺少 adjunctUrl，无法定位 PDF"
         )
 
+    # 公告查询记录的“简称”是公司简称，用于构造 Chunk Header；原始接口的
+    # secName 作为兜底，避免不同接口字段名差异导致公司名丢失。
+    company_name = str(
+        selected.get("简称")
+        or selected.get("证券简称")
+        or raw_item.get("secName")
+        or ""
+    ).strip()
+    if not company_name:
+        raise ValueError(f"{code_text} 年报公告缺少公司简称")
+
     return {
         "doc_id": str(raw_item.get("announcementId") or announcement_id),
         "code": code_text,
+        "company_name": company_name,
+        "report_year": year,
         "title": title,
         "publish_date": announce_time[:10],
         "pdf_url": build_pdf_url(str(adjunct_url)),

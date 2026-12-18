@@ -140,6 +140,8 @@ def main() -> int:
                 doc_id=report["doc_id"],
                 output_dir=pdf_dir,
                 force=args.force,
+                company_name=report.get("company_name", ""),
+                report_year=report.get("report_year"),
             )
             pdf_path = pdf_dir / build_pdf_filename(
                 report["code"],
@@ -152,6 +154,8 @@ def main() -> int:
 
             stage = "结构切块"
             chunks = build_chunks(pages, report, max_chars=args.max_chars)
+            # report 已由 find_annual_report 补充 company_name/report_year；
+            # add_index_text 会据此生成完整 Chunk Header。
             enriched_chunks = add_index_text(chunks)
 
             stage = "写入 JSONL"
@@ -160,6 +164,8 @@ def main() -> int:
 
             result = {
                 "code": report["code"],
+                "company_name": report.get("company_name"),
+                "report_year": report.get("report_year"),
                 "title": report["title"],
                 "publish_date": report["publish_date"],
                 "doc_id": report["doc_id"],

@@ -43,6 +43,8 @@ def parse_args() -> argparse.Namespace:
     --doc-id       : 巨潮公告 ID，必填
     --output-dir   : PDF 输出目录，默认 data/pdfs
     --force        : 已存在也重新下载
+    --company-name : 可选，公司简称，写入 sidecar 元数据
+    --report-year  : 可选，年报所属年度，写入 sidecar 元数据
     """
     parser = argparse.ArgumentParser(description="下载单份公告 PDF 并写入元数据")
     parser.add_argument("--url", required=True, help="PDF 完整 URL")
@@ -63,6 +65,17 @@ def parse_args() -> argparse.Namespace:
         "--force",
         action="store_true",
         help="已存在且校验通过时也重新下载",
+    )
+    parser.add_argument(
+        "--company-name",
+        default="",
+        help="可选，公司简称，写入 sidecar 元数据",
+    )
+    parser.add_argument(
+        "--report-year",
+        type=int,
+        default=None,
+        help="可选，年报所属年度，例如 2025",
     )
     return parser.parse_args()
 
@@ -85,6 +98,8 @@ def main() -> int:
             doc_id=args.doc_id,
             output_dir=Path(args.output_dir),
             force=args.force,
+            company_name=args.company_name,
+            report_year=args.report_year,
         )
     except (ValueError, RuntimeError, OSError) as exc:
         print(f"下载失败：{exc}")
