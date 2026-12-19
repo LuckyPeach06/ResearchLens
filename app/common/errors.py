@@ -107,7 +107,7 @@ def database_not_found_error(path: str | Path) -> str:
 
 
 def database_query_failed_error(
-    code: str,
+    code: str | None,
     period: str | None,
     exc: BaseException,
 ) -> str:
@@ -116,17 +116,21 @@ def database_query_failed_error(
     参数
     ----
     code:
-        规范化后的股票代码。
+        规范化后的股票代码；不针对单只股票的查询传 None。
     period:
         报告期字符串；不涉及报告期的查询传 None。
     exc:
         底层异常，错误信息中保留异常类型和原因。
     """
-    context = f"code={code}"
+    context_parts: list[str] = []
+    if code is not None:
+        context_parts.append(f"code={code}")
     if period is not None:
-        context += f", period={period}"
+        context_parts.append(f"period={period}")
+
+    context = f"（{', '.join(context_parts)}）" if context_parts else ""
     return (
-        f"查询财务数据失败（{context}）："
+        f"查询财务数据失败{context}："
         f"{type(exc).__name__}: {exc}"
     )
 
