@@ -18,6 +18,10 @@ from pathlib import Path
 
 from qdrant_client.http import models
 
+from app.common.validation import (
+    validate_non_negative_int,
+    validate_positive_int,
+)
 from app.rag.chunk_store import (
     CHUNKS_DIR,
     REQUIRED_CHUNK_FIELDS,
@@ -44,12 +48,7 @@ def build_point_id(doc_id: str, chunk_index: int) -> str:
     doc_id_text = str(doc_id).strip()
     if not doc_id_text:
         raise ValueError("doc_id 不能为空")
-    if (
-        not isinstance(chunk_index, int)
-        or isinstance(chunk_index, bool)
-        or chunk_index < 0
-    ):
-        raise ValueError(f"chunk_index 必须是非负整数，收到：{chunk_index!r}")
+    chunk_index = validate_non_negative_int(chunk_index, "chunk_index")
 
     name = f"research-lens:{doc_id_text}:{chunk_index}"
     return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
@@ -82,15 +81,10 @@ def _validate_chunk_for_index(chunk: object, index: int) -> None:
     if not doc_id:
         raise ValueError(f"第 {index} 个 chunk 的 doc_id 不能为空")
 
-    chunk_index = chunk.get("chunk_index")
-    if (
-        not isinstance(chunk_index, int)
-        or isinstance(chunk_index, bool)
-        or chunk_index < 0
-    ):
-        raise ValueError(
-            f"第 {index} 个 chunk 的 chunk_index 必须是非负整数"
-        )
+    chunk_index = validate_non_negative_int(
+        chunk.get("chunk_index"),
+        f"第 {index} 个 chunk 的 chunk_index",
+    )
 
     if not isinstance(chunk.get("text"), str):
         raise ValueError(f"第 {index} 个 chunk 的 text 必须是字符串")
@@ -164,12 +158,7 @@ def index_chunks(
     """
     if not isinstance(chunks, list):
         raise ValueError("chunks 必须是列表")
-    if (
-        not isinstance(batch_size, int)
-        or isinstance(batch_size, bool)
-        or batch_size <= 0
-    ):
-        raise ValueError("batch_size 必须是正整数")
+    batch_size = validate_positive_int(batch_size, "batch_size")
 
     # 先完整校验，避免跑到中途才因为某个坏 chunk 留下半批数据。
     for index, chunk in enumerate(chunks):

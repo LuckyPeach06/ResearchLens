@@ -1,8 +1,15 @@
 from pathlib import Path
 
+import duckdb
 import pytest
 
-from app.data.db import connect, init_schema, reset_schema
+from app.data.db import (
+    connect,
+    init_schema,
+    open_existing_db,
+    reset_schema,
+    resolve_db_path,
+)
 
 
 def test_init_schema_creates_tables(tmp_path):
@@ -45,3 +52,49 @@ def test_reset_schema(tmp_path):
     assert conn.execute("SELECT COUNT(*) FROM stock").fetchone()[0] == 0
 
     conn.close()
+
+
+def test_resolve_db_path_returns_existing_path(tmp_path):
+    """数据库文件存在时返回该路径。"""
+    db_path = tmp_path / "existing.duckdb"
+    conn = connect(db_path)
+    conn.close()
+
+    assert resolve_db_path(db_path) == db_path
+
+
+def test_resolve_db_path_rejects_missing_file_without_creating(tmp_path):
+    """数据库文件不存在时抛 RuntimeError，且不会创建空库文件。"""
+    db_path = tmp_path / "missing.duckdb"
+
+    with pytest.raises(RuntimeError, match="财务数据库不存在"):
+        resolve_db_path(db_path)
+
+    assert not db_path.exists()
+
+
+def test_open_existing_db_yields_connection_and_closes(tmp_path):
+    """上下文管理器正常提供连接，退出后连接被关闭。"""
+    db_path = tmp_path / "existing.duckdb"
+    conn = connect(db_path)
+    init_schema(conn)
+    conn.execute("INSERT INTO stock (code, name) VALUES ('601088', '中国神华')")
+    conn.close()
+
+    with open_existing_db(db_path) as query_conn:
+        rows = query_conn.execute("SELECT name FROM stock WHERE code = ?", ["601088"]).fetchall()
+
+    assert rows == [("中国神华",)]
+    with pytest.raises(duckdb.Error):
+        query_conn.execute("SELECT 1")
+
+
+def test_open_existing_db_rejects_missing_file_without_creating(tmp_path):
+    """文件不存在时打开失败，且不留下空数据库文件。"""
+    db_path = tmp_path / "missing.duckdb"
+
+    with pytest.raises(RuntimeError, match="财务数据库不存在"):
+        with open_existing_db(db_path):
+            pass
+
+    assert not db_path.exists()

@@ -13,13 +13,17 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import jieba
 from rank_bm25 import BM25Okapi
 
+from app.common.validation import (
+    validate_non_empty_str,
+    validate_positive_int,
+    validate_stock_code,
+)
 from app.rag.chunk_store import CHUNKS_DIR, load_chunks_jsonl
 
 # 项目自建的金融词典和轻量停用词文件。
@@ -136,7 +140,7 @@ def _validate_search_params(
     query: str,
     top_k: int,
     code: str | None,
-) -> None:
+) -> str | None:
     """校验 BM25 检索参数。
 
     参数：
@@ -144,21 +148,19 @@ def _validate_search_params(
         top_k: 返回结果数量。
         code: 可选股票代码。
 
+    返回：
+        规范化后的股票代码；code 为 None 时返回 None。
+        调用方应使用返回值做过滤，避免首尾空白导致过滤条件不一致。
+
     异常：
         ValueError: query 为空、top_k 不是正整数，
             或 code 不是 6 位数字字符串。
     """
-    if not isinstance(query, str) or not query.strip():
-        raise ValueError("query不能为空")
-    if (
-        not isinstance(top_k, int)
-        or isinstance(top_k, bool)
-        or top_k <= 0
-    ):
-        raise ValueError("top_k必须是正整数")
-    if code is not None:
-        if not isinstance(code, str) or not re.fullmatch(r"\d{6}", code):
-            raise ValueError(f"非法 code: {code!r}")
+    validate_non_empty_str(query, "query")
+    validate_positive_int(top_k, "top_k")
+    if code is None:
+        return None
+    return validate_stock_code(code)
 
 
 @dataclass
@@ -203,7 +205,7 @@ class BM25Index:
         异常：
             ValueError: query、top_k 或 code 非法。
         """
-        _validate_search_params(query, top_k, code)
+        code = _validate_search_params(query, top_k, code)
 
         query_tokens = tokenize(query)
         if not query_tokens:
@@ -378,7 +380,7 @@ def bm25_retrieve(
         FileNotFoundError: 默认 chunk JSONL 文件不存在。
         OSError: 读取索引文件失败。
     """
-    _validate_search_params(query, top_k, code)
+    code = _validate_search_params(query, top_k, code)
     if index is None:
         index = load_bm25_index()
     if not isinstance(index, BM25Index):

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import httpx
 
+from app.common.validation import validate_positive_int
 from app.config import settings
 
 # 项目统一使用 1024 维向量；返回维度不符时直接报错，避免写入错误集合。
@@ -194,12 +195,7 @@ def embed_texts(
     """
     if not isinstance(texts, list):
         raise ValueError("texts 必须是字符串列表")
-    if (
-        not isinstance(batch_size, int)
-        or isinstance(batch_size, bool)
-        or batch_size <= 0
-    ):
-        raise ValueError("batch_size 必须是正整数")
+    batch_size = validate_positive_int(batch_size, "batch_size")
 
     for index, text in enumerate(texts):
         if not isinstance(text, str):

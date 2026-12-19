@@ -23,6 +23,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from app.common.validation import validate_positive_int
+
 from app.data.db import PROJECT_ROOT
 
 # chunk JSONL 的默认输出目录；data/ 已被 .gitignore 整体忽略。
@@ -107,15 +109,10 @@ def build_chunk_header(chunk: dict) -> str:
     if not code:
         raise ValueError("chunk['code'] 不能为空")
 
-    report_year = chunk.get("report_year")
-    if (
-        isinstance(report_year, bool)
-        or not isinstance(report_year, int)
-        or report_year <= 0
-    ):
-        raise ValueError(
-            f"chunk['report_year'] 必须是正整数，收到：{report_year!r}"
-        )
+    report_year = validate_positive_int(
+        chunk.get("report_year"),
+        "chunk['report_year']",
+    )
 
     header_parts = [company_name, code, f"{report_year}年"]
     section = chunk["section"]

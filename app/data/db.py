@@ -15,9 +15,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import duckdb
+
+from app.common import errors
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "research_lens.duckdb"
@@ -166,6 +170,72 @@ def connect(db_path: str | Path | None = None) -> duckdb.DuckDBPyConnection:
     path = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     return duckdb.connect(str(path))
+
+
+def resolve_db_path(db_path: str | Path | None = None) -> Path:
+    """解析并确认只读查询使用的 DuckDB 文件已存在。
+
+    参数
+    ----
+    db_path:
+        调用方指定的数据库路径；传 None 时使用项目默认的
+        ``data/research_lens.duckdb``。
+
+    返回
+    ----
+    Path
+        存在的数据库文件路径。
+
+    异常
+    ----
+    RuntimeError
+        数据库文件不存在时抛出。
+
+    说明
+    ----
+    只读查询工具不能像 ``connect()`` 那样在磁盘上随手创建空库，
+    因此先检查文件是否存在，再交给 ``open_existing_db()`` 打开。
+    """
+    path = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
+    if not path.is_file():
+        raise RuntimeError(errors.database_not_found_error(path))
+    return path
+
+
+@contextmanager
+def open_existing_db(
+    db_path: str | Path | None = None,
+) -> Iterator[duckdb.DuckDBPyConnection]:
+    """打开一个已存在的 DuckDB 连接，并在退出上下文时自动关闭。
+
+    参数
+    ----
+    db_path:
+        数据库文件路径；传 None 时使用默认数据库。
+
+    生成
+    ----
+    duckdb.DuckDBPyConnection
+        可执行只读查询的连接。
+
+    异常
+    ----
+    RuntimeError
+        数据库文件不存在时由 ``resolve_db_path()`` 抛出。
+    duckdb.Error
+        打开数据库或执行查询时的底层错误不在这里吞掉，
+        由调用方补充业务上下文后包装成 ``RuntimeError``。
+
+    说明
+    ----
+    使用 ``with open_existing_db(...) as conn`` 可以保证查询异常时连接
+    仍然被关闭，避免文件句柄泄漏。
+    """
+    conn = connect(resolve_db_path(db_path))
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 def init_schema(conn: duckdb.DuckDBPyConnection) -> None:
     """初始化四张数据表和加载日志表（幂等建表）。

@@ -18,17 +18,15 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import duckdb
 
-from app.data.db import DEFAULT_DB_PATH, connect
+from app.common import errors
+from app.common.validation import validate_positive_int, validate_stock_code
+from app.common.values import to_bool_or_false, to_float_or_none, to_int_or_none
+from app.data.db import open_existing_db
 
-
-# 允许的股票代码格式：固定 6 位 ASCII 数字，例如 "601088"。
-# 使用 [0-9] 而不是 \\d，避免全角数字等 Unicode 数字通过校验。
-_CODE_PATTERN = re.compile(r"[0-9]{6}")
 
 # periods 允许的最大值：10 年按季度共 40 个报告期。
 # 加这个上限是为了防止调用方传入超大整数，让 LIMIT 失去保护意义。
@@ -67,114 +65,6 @@ LIMIT ?
 __all__ = ["MAX_PERIODS", "get_financials"]
 
 
-def _validate_code(code: str) -> str:
-    """校验并规范化股票代码。
-
-    参数
-    ----
-    code:
-        调用方传入的股票代码，期望是 6 位数字字符串。
-
-    返回
-    ----
-    str
-        去掉首尾空白后的 6 位股票代码。
-
-    异常
-    ----
-    ValueError
-        当 code 不是字符串、去掉空白后不是 6 位 ASCII 数字时抛出。
-        这里采用宽松一点的规范化（允许首尾空白），但拒绝
-        ``int``、带交易所后缀、全角数字等写法，保证入库查询的 code
-        口径唯一。
-    """
-    if not isinstance(code, str):
-        raise ValueError("code 必须是 6 位数字字符串，例如 '601088'")
-
-    normalized = code.strip()
-    if not _CODE_PATTERN.fullmatch(normalized):
-        raise ValueError(f"code 必须是 6 位数字字符串，实际为：{code!r}")
-    return normalized
-
-
-def _validate_periods(periods: int) -> int:
-    """校验查询的报告期数量。
-
-    参数
-    ----
-    periods:
-        需要返回的最近报告期数量，默认 4 期。
-
-    返回
-    ----
-    int
-        校验通过后的报告期数量。
-
-    异常
-    ----
-    ValueError
-        当 periods 不是 int（bool 也拒绝），或不在
-        ``1 <= periods <= MAX_PERIODS`` 范围内时抛出。
-        显式排除 bool 是因为 Python 中 ``True == 1``，不排除会把
-        ``periods=True`` 当成查询 1 期。
-    """
-    if isinstance(periods, bool) or not isinstance(periods, int):
-        raise ValueError("periods 必须是正整数")
-
-    if periods < 1 or periods > MAX_PERIODS:
-        raise ValueError(f"periods 必须在 1 到 {MAX_PERIODS} 之间，实际为：{periods}")
-    return periods
-
-
-def _resolve_db_path(db_path: str | Path | None) -> Path:
-    """解析并检查 DuckDB 数据库文件路径。
-
-    参数
-    ----
-    db_path:
-        调用方指定的数据库文件路径；传 None 时使用项目默认的
-        ``data/research_lens.duckdb``。
-
-    返回
-    ----
-    Path
-        存在的数据库文件路径。
-
-    异常
-    ----
-    RuntimeError
-        数据库文件不存在时抛出。
-
-    说明
-    ----
-    提前检查文件是否存在，而不是交给 duckdb.connect() 直接创建空库：
-    查询工具是只读的，不能因为一次错误路径调用就在磁盘上留下空数据库。
-    """
-    path = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
-    if not path.is_file():
-        raise RuntimeError(f"财务数据库不存在：{path}")
-    return path
-
-
-def _as_float(value) -> float | None:
-    """把数据库返回的金额字段转成 float；NULL 保持 None。"""
-    return float(value) if value is not None else None
-
-
-def _as_int(value) -> int | None:
-    """把数据库返回的股数字段转成 int；NULL 保持 None。"""
-    return int(value) if value is not None else None
-
-
-def _as_bool(value) -> bool:
-    """把缺失标记归一化为 bool。
-
-    建表定义中两个缺失标记默认 FALSE，但旧数据或手工导入可能留下 NULL。
-    从业务含义看，NULL 不应被当成“报表缺失”，这里统一视为 False。
-    """
-    return bool(value) if value is not None else False
-
-
 def _row_to_period_dict(row: tuple) -> dict:
     """把一行财务查询结果转换成结构化字典。
 
@@ -199,21 +89,21 @@ def _row_to_period_dict(row: tuple) -> dict:
     return {
         "period": period_text,
         # 利润表/现金流量表科目：报告期年初至今累计值。
-        "revenue": _as_float(row[1]),
-        "net_profit": _as_float(row[2]),
+        "revenue": to_float_or_none(row[1]),
+        "net_profit": to_float_or_none(row[2]),
         # 资产负债表科目：期末时点数。
-        "total_assets": _as_float(row[3]),
-        "total_liabilities": _as_float(row[4]),
-        "equity": _as_float(row[5]),
-        "minority_interest": _as_float(row[6]),
+        "total_assets": to_float_or_none(row[3]),
+        "total_liabilities": to_float_or_none(row[4]),
+        "equity": to_float_or_none(row[5]),
+        "minority_interest": to_float_or_none(row[6]),
         # 现金流量表科目：报告期年初至今累计值。
-        "operating_cash_flow": _as_float(row[7]),
-        "gross_profit": _as_float(row[8]),
-        "total_shares": _as_int(row[9]),
+        "operating_cash_flow": to_float_or_none(row[7]),
+        "gross_profit": to_float_or_none(row[8]),
+        "total_shares": to_int_or_none(row[9]),
         # 缺失标记：TRUE 表示当期对应报表在数据源中缺失。
         # 下游计算毛利率、ROE 等指标时需要结合标记判断结果是否可信。
-        "income_missing": _as_bool(row[10]),
-        "balance_missing": _as_bool(row[11]),
+        "income_missing": to_bool_or_false(row[10]),
+        "balance_missing": to_bool_or_false(row[11]),
     }
 
 
@@ -283,35 +173,27 @@ def get_financials(
     原始科目查询，不计算毛利率、ROE、同比等衍生指标。
     """
     # 先校验参数，再触碰数据库：非法输入不应触发任何 IO。
-    normalized_code = _validate_code(code)
-    periods = _validate_periods(periods)
-    path = _resolve_db_path(db_path)
+    normalized_code = validate_stock_code(code)
+    periods = validate_positive_int(periods, "periods", max_value=MAX_PERIODS)
 
-    conn = None
     try:
-        conn = connect(path)
+        with open_existing_db(db_path) as conn:
+            # 单独查公司名称，这样即使公司已入库但财务表暂无数据，
+            # 返回值里仍然能带上 company_name。
+            # DuckDB 的结果集必须完整消费，使用 fetchall() 而不是 fetchone()。
+            name_rows = conn.execute(_STOCK_NAME_SQL, [normalized_code]).fetchall()
+            company_name = name_rows[0][0] if name_rows else None
 
-        # 单独查公司名称，这样即使公司已入库但财务表暂无数据，
-        # 返回值里仍然能带上 company_name。
-        # DuckDB 的结果集必须完整消费，使用 fetchall() 而不是 fetchone()。
-        name_rows = conn.execute(_STOCK_NAME_SQL, [normalized_code]).fetchall()
-        company_name = name_rows[0][0] if name_rows else None
-
-        rows = conn.execute(
-            _FINANCIAL_QUERY_SQL,
-            [normalized_code, periods],
-        ).fetchall()
+            rows = conn.execute(
+                _FINANCIAL_QUERY_SQL,
+                [normalized_code, periods],
+            ).fetchall()
     except duckdb.Error as exc:
         # 数据库文件损坏、缺表、锁冲突等底层错误统一包装成工具层异常，
         # 调用方不需要感知 DuckDB 的具体异常类型。
         raise RuntimeError(
-            f"查询财务数据失败（code={normalized_code}）："
-            f"{type(exc).__name__}: {exc}"
+            errors.database_query_failed_error(normalized_code, None, exc)
         ) from exc
-    finally:
-        # 无论查询成功与否都关闭连接，避免文件句柄泄漏。
-        if conn is not None:
-            conn.close()
 
     return {
         "code": normalized_code,

@@ -33,6 +33,11 @@ from typing import Any
 import httpx
 import pdfplumber
 
+from app.common.validation import (
+    parse_date,
+    validate_positive_int,
+    validate_stock_code,
+)
 from app.data.db import PROJECT_ROOT
 
 # PDF 默认落盘目录；data/ 已被 .gitignore 整体忽略。
@@ -84,15 +89,8 @@ def build_pdf_filename(code: str, publish_date: str, doc_id: str) -> str:
     date_text = str(publish_date).strip()
     doc_id_text = str(doc_id).strip()
 
-    if not re.fullmatch(r"\d{6}", code_text):
-        raise ValueError(f"股票代码必须是 6 位数字，收到：{code_text!r}")
-
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_text):
-        raise ValueError(f"公告日期必须是 YYYY-MM-DD，收到：{date_text!r}")
-    try:
-        datetime.strptime(date_text, "%Y-%m-%d")
-    except ValueError as exc:
-        raise ValueError(f"公告日期不是有效日期：{date_text!r}") from exc
+    code_text = validate_stock_code(code_text, field_name="股票代码")
+    parse_date(date_text, "公告日期", allow_compact=False)
 
     if not re.fullmatch(r"\d+", doc_id_text):
         raise ValueError(f"公告 ID 必须是纯数字，收到：{doc_id_text!r}")
@@ -377,9 +375,7 @@ def _normalize_report_year(value: object) -> int | None:
         year = int(str(value).strip())
     except (TypeError, ValueError) as exc:
         raise ValueError(f"report_year 必须是正整数，收到：{value!r}") from exc
-    if year <= 0:
-        raise ValueError(f"report_year 必须是正整数，收到：{value!r}")
-    return year
+    return validate_positive_int(year, "report_year")
 
 
 def download_annual_report_pdf(

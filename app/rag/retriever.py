@@ -15,10 +15,13 @@
 
 from __future__ import annotations
 
-import re
-
 from qdrant_client.http import models
 
+from app.common.validation import (
+    validate_non_empty_str,
+    validate_positive_int,
+    validate_stock_code,
+)
 from app.rag.embedding import embed_text
 from app.rag.vector_store import ensure_collection, get_qdrant_client
 
@@ -49,17 +52,10 @@ def dense_retrieve(
         当前返回命中的 child chunk，不做父子回填。
     """
     # 1. 参数校验：在调用外部服务前先拦截非法输入。
-    if not isinstance(query, str) or not query.strip():
-        raise ValueError("query不能为空")
-    if (
-        not isinstance(top_k, int)
-        or isinstance(top_k, bool)
-        or top_k <= 0
-    ):
-        raise ValueError("top_k必须是正整数")
+    query = validate_non_empty_str(query, "query")
+    top_k = validate_positive_int(top_k, "top_k")
     if code is not None:
-        if not isinstance(code, str) or not re.fullmatch(r"\d{6}", code):
-            raise ValueError(f"非法 code: {code!r}")
+        code = validate_stock_code(code)
 
     # 2. 只有指定股票代码时才加过滤条件；
     #    Qdrant 需要 code 字段存在 keyword payload index 才能过滤。

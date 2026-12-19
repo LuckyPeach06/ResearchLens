@@ -22,6 +22,7 @@ from pathlib import Path
 import json
 import re
 
+from app.common.validation import validate_positive_int
 from app.rag.parent import (
     DEFAULT_PARENT_MAX_CHARS,
     DEFAULT_PARENT_MAX_PAGES,
@@ -101,12 +102,7 @@ def find_first_hit_rank(
     异常：
         ValueError: top_k 不是正整数。
     """
-    if (
-        not isinstance(top_k, int)
-        or isinstance(top_k, bool)
-        or top_k <= 0
-    ):
-        raise ValueError("top_k 必须是正整数")
+    top_k = validate_positive_int(top_k, "top_k")
 
     # 先把期望结果转成集合，避免每条结果都和 expected 做嵌套循环。
     expected_keys: set[tuple[str, int]] = set()
@@ -147,12 +143,7 @@ def compute_metrics(
     异常：
         ValueError: top_k 不是正整数。
     """
-    if (
-        not isinstance(top_k, int)
-        or isinstance(top_k, bool)
-        or top_k <= 0
-    ):
-        raise ValueError("top_k 必须是正整数")
+    top_k = validate_positive_int(top_k, "top_k")
 
     total = len(records)
     if total == 0:
@@ -271,12 +262,7 @@ def find_parent_coverage_rank(
         只要结果对应文档的父块 pages 中包含期望 page，就认为覆盖成功。
         它比 child 精确命中更宽松，因为父块可能覆盖多个页面。
     """
-    if (
-        not isinstance(top_k, int)
-        or isinstance(top_k, bool)
-        or top_k <= 0
-    ):
-        raise ValueError("top_k 必须是正整数")
+    top_k = validate_positive_int(top_k, "top_k")
 
     expected_pages_by_doc: dict[str, set[int]] = {}
     for item in expected:

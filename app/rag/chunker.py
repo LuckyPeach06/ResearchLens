@@ -17,6 +17,7 @@ from pathlib import Path
 # 允许直接运行本文件（python app/rag/chunker.py）时也能导入 app 包。
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
+from app.common.validation import validate_positive_int
 from app.rag.pdf_parser import extract_pages
 
 # 本地演示和验证使用的年报 PDF 路径，仅 __main__ 使用。
@@ -556,14 +557,10 @@ def build_chunks(
         raise ValueError("metadata['code'] 不能为空")
     if not company_name:
         raise ValueError("metadata['company_name'] 不能为空")
-    if (
-        isinstance(report_year, bool)
-        or not isinstance(report_year, int)
-        or report_year <= 0
-    ):
-        raise ValueError(
-            f"metadata['report_year'] 必须是正整数，收到：{report_year!r}"
-        )
+    report_year = validate_positive_int(
+        report_year,
+        "metadata['report_year']",
+    )
 
     # 先按页和“第X节”拆出 segment，再在每个 segment 内切块；
     # 这样每个 chunk 只来自一页，并自然继承页码和章节信息。

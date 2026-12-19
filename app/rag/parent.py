@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from app.common.validation import validate_positive_int
 from app.rag.chunk_store import CHUNKS_DIR
 
 # 父子回填的局部窗口上限：以命中的 child 为锚点，在同章节内扩展邻近 child，
@@ -236,18 +237,14 @@ def backfill_results(
         这里以命中 child 为锚点截取局部窗口，兼顾上下文完整性和长度控制。
         窗口只选择和排除完整 child，不对单个 child 文本做字符级截断。
     """
-    if (
-        not isinstance(max_parent_chars, int)
-        or isinstance(max_parent_chars, bool)
-        or max_parent_chars <= 0
-    ):
-        raise ValueError("max_parent_chars 必须是正整数")
-    if (
-        not isinstance(max_parent_pages, int)
-        or isinstance(max_parent_pages, bool)
-        or max_parent_pages <= 0
-    ):
-        raise ValueError("max_parent_pages 必须是正整数")
+    max_parent_chars = validate_positive_int(
+        max_parent_chars,
+        "max_parent_chars",
+    )
+    max_parent_pages = validate_positive_int(
+        max_parent_pages,
+        "max_parent_pages",
+    )
 
     backfilled_results: list[dict] = []
     for item in results:

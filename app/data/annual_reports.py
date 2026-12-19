@@ -20,6 +20,8 @@ from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 
+from app.common.validation import validate_positive_int, validate_stock_code
+
 # 巨潮公告查询接口与静态文件域名。
 CNINFO_QUERY_URL = "http://www.cninfo.com.cn/new/hisAnnouncement/query"
 CNINFO_STATIC_BASE = "http://static.cninfo.com.cn/"
@@ -276,11 +278,8 @@ def find_annual_report(
         httpx.HTTPError: 查询巨潮接口失败。
         AkShare 内部异常: 公告查询失败。
     """
-    code_text = str(code).strip()
-    if not re.fullmatch(r"\d{6}", code_text):
-        raise ValueError(f"股票代码必须是 6 位数字，收到：{code_text!r}")
-    if not isinstance(year, int) or year <= 0:
-        raise ValueError(f"年度必须是正整数，收到：{year!r}")
+    code_text = validate_stock_code(str(code).strip(), field_name="股票代码")
+    year = validate_positive_int(year, "年度")
 
     # 年报在次年 1–6 月披露，例如 2025 年度报告在 2026 年上半年披露。
     start_date = f"{year + 1}0101"

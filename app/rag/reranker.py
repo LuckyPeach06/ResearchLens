@@ -19,42 +19,15 @@ import math
 
 import httpx
 
+from app.common.validation import (
+    validate_non_empty_str,
+    validate_positive_int,
+)
 from app.config import settings
 from app.rag.hybrid import hybrid_retrieve
 
 # 连接和读取分开设置：连接慢时尽快失败，读取给足模型重排时间。
 RERANK_TIMEOUT = httpx.Timeout(60.0, connect=15.0)
-
-
-def _validate_query(query: object) -> None:
-    """校验重排查询文本。
-
-    参数：
-        query: 待校验的查询文本。
-
-    异常：
-        ValueError: query 不是字符串或去除空白后为空。
-    """
-    if not isinstance(query, str) or not query.strip():
-        raise ValueError("query不能为空")
-
-
-def _validate_positive_int(value: object, name: str) -> None:
-    """校验正整数参数。
-
-    参数：
-        value: 待校验的参数值。
-        name: 参数名，用于错误信息。
-
-    异常：
-        ValueError: value 不是正整数（bool 也不允许）。
-    """
-    if (
-        not isinstance(value, int)
-        or isinstance(value, bool)
-        or value <= 0
-    ):
-        raise ValueError(f"{name}必须是正整数")
 
 
 def _build_rerank_endpoint() -> str:
@@ -271,8 +244,8 @@ def rerank(
         ValueError: query、top_k 或 candidates 不合法，或候选中存在非字典项。
         RuntimeError: 配置缺失、Rerank 请求失败或响应校验失败。
     """
-    _validate_query(query)
-    _validate_positive_int(top_k, "top_k")
+    query = validate_non_empty_str(query, "query")
+    top_k = validate_positive_int(top_k, "top_k")
     if not isinstance(candidates, list):
         raise ValueError("candidates 必须是列表")
     if not candidates:
@@ -344,9 +317,9 @@ def rerank_retrieve(
         ValueError: query、top_k 或 candidate_k 不合法。
         RuntimeError: 混合检索或 rerank 调用失败。
     """
-    _validate_query(query)
-    _validate_positive_int(top_k, "top_k")
-    _validate_positive_int(candidate_k, "candidate_k")
+    query = validate_non_empty_str(query, "query")
+    top_k = validate_positive_int(top_k, "top_k")
+    candidate_k = validate_positive_int(candidate_k, "candidate_k")
 
     # hybrid_retrieve 的 top_k 控制融合后的候选数量：
     # 这里需要拿到 candidate_k 条候选再交给 rerank 精排，而不是直接只要 top_k 条。

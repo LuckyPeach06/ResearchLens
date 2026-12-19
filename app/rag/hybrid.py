@@ -15,6 +15,10 @@ RRF 只使用名次，不直接比较 dense 的余弦分数和 BM25 分数：
 
 from __future__ import annotations
 
+from app.common.validation import (
+    validate_non_empty_str,
+    validate_positive_int,
+)
 from app.rag.bm25 import BM25Index, bm25_retrieve
 from app.rag.retriever import dense_retrieve
 
@@ -76,12 +80,7 @@ def _validate_rrf_options(
         raise ValueError("dense_weight 和 bm25_weight 不能同时为 0")
 
     if top_k is not None:
-        if (
-            not isinstance(top_k, int)
-            or isinstance(top_k, bool)
-            or top_k <= 0
-        ):
-            raise ValueError("top_k 必须是正整数或 None")
+        validate_positive_int(top_k, "top_k")
 
 
 def rrf_fuse(
@@ -219,20 +218,9 @@ def hybrid_retrieve(
         ValueError: query、top_k、candidate_k 或 RRF 参数非法。
         RuntimeError: dense / BM25 检索失败。
     """
-    if not isinstance(query, str) or not query.strip():
-        raise ValueError("query不能为空")
-    if (
-        not isinstance(top_k, int)
-        or isinstance(top_k, bool)
-        or top_k <= 0
-    ):
-        raise ValueError("top_k必须是正整数")
-    if (
-        not isinstance(candidate_k, int)
-        or isinstance(candidate_k, bool)
-        or candidate_k <= 0
-    ):
-        raise ValueError("candidate_k必须是正整数")
+    query = validate_non_empty_str(query, "query")
+    top_k = validate_positive_int(top_k, "top_k")
+    candidate_k = validate_positive_int(candidate_k, "candidate_k")
     _validate_rrf_options(k, dense_weight, bm25_weight, top_k)
 
     dense_results = dense_retrieve(
