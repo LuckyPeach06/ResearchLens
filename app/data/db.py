@@ -1,15 +1,14 @@
 """DuckDB 连接与表结构定义。
 
-四张数据表的分工：
+三张数据表的分工：
 - stock：公司静态信息（代码、名称、行业、上市日、总股本）
 - price_daily：日线行情（不复权价格）
 - financial_report：财报原始科目（报告期口径）
-- metric：由 financial_report + price_daily 计算出的衍生指标
 
 另有一张运行日志表：
 - logs.data_load_log：记录每次数据加载的批次、状态、行数、告警和耗时。
 
-事实表与衍生表分离，任何指标都能回溯到原始科目重算；
+指标不落物理 metric 表，由工具层根据财务和行情数据按需实时计算；
 日志表独立放在 logs schema，不参与数据表重置。
 """
 
@@ -97,29 +96,7 @@ COMMENT ON COLUMN financial_report.operating_cash_flow IS '经营活动产生的
 COMMENT ON COLUMN financial_report.gross_profit IS '毛利润';
 COMMENT ON COLUMN financial_report.total_shares IS '期末总股本';
 
--- 4. 财务指标表
-CREATE TABLE IF NOT EXISTS metric (
-    code VARCHAR NOT NULL,
-    period DATE NOT NULL,
-    pe DOUBLE,
-    pb DOUBLE,
-    roe DOUBLE,
-    gross_margin DOUBLE,
-    revenue_yoy DOUBLE,
-    profit_yoy DOUBLE,
-    PRIMARY KEY (code, period)
-);
-COMMENT ON TABLE metric IS '核心财务指标表';
-COMMENT ON COLUMN metric.code IS '股票代码';
-COMMENT ON COLUMN metric.period IS '报告期或交易日';
-COMMENT ON COLUMN metric.pe IS '市盈率(PE)';
-COMMENT ON COLUMN metric.pb IS '市净率(PB)';
-COMMENT ON COLUMN metric.roe IS '净资产收益率(ROE)';
-COMMENT ON COLUMN metric.gross_margin IS '毛利率';
-COMMENT ON COLUMN metric.revenue_yoy IS '营收同比增长率';
-COMMENT ON COLUMN metric.profit_yoy IS '净利润同比增长率';
-
--- 5. 数据加载运行日志表（logs schema）
+-- 4. 数据加载运行日志表（logs schema）
 -- 追加写，不设主键：同一次加载允许重跑，日志保留每次运行记录。
 CREATE SCHEMA IF NOT EXISTS logs;
 CREATE TABLE IF NOT EXISTS logs.data_load_log (
@@ -161,9 +138,9 @@ COMMENT ON COLUMN logs.data_load_log.duration_ms IS '本次加载耗时（毫秒
 COMMENT ON COLUMN logs.data_load_log.created_at IS '日志写入时间';
 """
 
-# reset_schema 只清理四张数据表；
+# reset_schema 只清理三张业务数据表；
 # logs.data_load_log 不在此列，历史运行日志会保留。
-TABLES = ("metric", "financial_report", "price_daily", "stock")
+TABLES = ("financial_report", "price_daily", "stock")
 
 def connect(db_path: str | Path | None = None) -> duckdb.DuckDBPyConnection:
     """连接 DuckDB；默认使用 data/research_lens.duckdb"""
@@ -238,10 +215,10 @@ def open_existing_db(
         conn.close()
 
 def init_schema(conn: duckdb.DuckDBPyConnection) -> None:
-    """初始化四张数据表和加载日志表（幂等建表）。
+    """初始化三张业务数据表和加载日志表（幂等建表）。
 
     创建内容：
-    - main schema 下的 stock / price_daily / financial_report / metric；
+    - main schema 下的 stock / price_daily / financial_report；
     - logs schema 下的 data_load_log。
 
     逐条执行 DDL：
@@ -255,9 +232,9 @@ def init_schema(conn: duckdb.DuckDBPyConnection) -> None:
 
 
 def reset_schema(conn: duckdb.DuckDBPyConnection) -> None:
-    """清空并重建四张数据表（危险操作，仅用于初始化/重下全量数据）。
+    """清空并重建三张业务数据表（危险操作，仅用于初始化/重下全量数据）。
 
-    只删除 TABLES 中的四张数据表；
+    只删除 TABLES 中的三张业务数据表；
     logs.data_load_log 不在 TABLES 中，历史加载日志会保留。
     """
     for table in TABLES:

@@ -83,7 +83,7 @@ python scripts/smoke_llm.py     # LLM 连通性测试，需要 LLM Key
 
 ```text
 data/
-├── research_lens.duckdb              # DuckDB：main 四表 + logs.data_load_log
+├── research_lens.duckdb              # DuckDB：main 三表 + logs.data_load_log
 ├── pdfs/
 │   ├── <code>_<publish_date>_<doc_id>.pdf
 │   └── <code>_<publish_date>_<doc_id>.json   # sidecar 元数据
@@ -98,7 +98,6 @@ DuckDB 表：
 main.stock
 main.price_daily
 main.financial_report
-main.metric
 logs.data_load_log
 ```
 

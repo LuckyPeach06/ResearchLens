@@ -15,7 +15,7 @@ LangGraph
       ├── 工具层：财务指标 / 筛选 / 公告检索 / 因子回测 / Excel 导出
       │
       └── 数据层：
-          DuckDB（行情、财务三表、指标）
+          DuckDB（行情、财务原始科目、加载日志）
           Qdrant（财报/公告 chunks）
           BM25（稀疏检索）
       │
@@ -39,8 +39,9 @@ LangGraph
 - `stock(code, name, industry, list_date, total_shares)`
 - `price_daily(code, trade_date, open, high, low, close, volume, amount)`
 - `financial_report(code, period, revenue, net_profit, total_assets, total_liabilities, equity, minority_interest, operating_cash_flow, gross_profit, total_shares, income_missing, balance_missing)`
-- `metric(code, period, pe, pb, roe, gross_margin, revenue_yoy, profit_yoy)`
 - `logs.data_load_log(...)` — 数据加载运行日志；字段、状态、重试机制见 [data-load-log.md](data-load-log.md)
+
+指标不落物理表，由工具层 `calc_metrics` / `screen_stocks` 从原始表实时计算。
 
 ## 工具接口
 

@@ -16,7 +16,7 @@ def test_init_schema_creates_tables(tmp_path):
     conn = connect(tmp_path / "test.duckdb")
     init_schema(conn)
     tables = {row[0] for row in conn.execute("SHOW TABLES").fetchall()}
-    assert tables == {"stock", "price_daily", "financial_report", "metric"}
+    assert tables == {"stock", "price_daily", "financial_report"}
     conn.close()
 
 def test_init_schema_repeat(tmp_path):
@@ -24,7 +24,7 @@ def test_init_schema_repeat(tmp_path):
     init_schema(conn)
     init_schema(conn)
     tables = {row[0] for row in conn.execute("SHOW TABLES").fetchall()}
-    assert tables == {"stock", "price_daily", "financial_report", "metric"}
+    assert tables == {"stock", "price_daily", "financial_report"}
     conn.close()
 
 

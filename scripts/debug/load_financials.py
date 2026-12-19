@@ -252,17 +252,15 @@ def main() -> int:
 
         # 自检 5：库内行数。
         # 特别关注 price_daily：它用于确认本次财务加载没有清掉已有行情。
-        # metric 在 W1.6 才生成，当前应为 0。
-        financial_count, price_count, metric_count = conn.execute(
+        financial_count, price_count = conn.execute(
             "SELECT "
             "(SELECT count(*) FROM financial_report WHERE code = ?), "
-            "(SELECT count(*) FROM price_daily WHERE code = ?), "
-            "(SELECT count(*) FROM metric WHERE code = ?)",
-            [args.code, args.code, args.code],
+            "(SELECT count(*) FROM price_daily WHERE code = ?)",
+            [args.code, args.code],
         ).fetchall()[0]
         print(
             f"库内行数：financial_report={financial_count}，"
-            f"price_daily={price_count}，metric={metric_count}"
+            f"price_daily={price_count}"
         )
         return 0
     finally:

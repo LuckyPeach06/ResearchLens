@@ -31,8 +31,8 @@ from app.common.values import to_bool_or_false, to_float_or_none, to_int_or_none
 from app.data.db import open_existing_db
 
 
-# 支持的指标名称。名称与 DuckDB metric 表字段保持一致，
-# 顺序仅用于错误提示和文档展示，实际返回顺序按调用方传入顺序。
+# 支持的指标名称。指标由工具层按需实时计算，不在数据库维护物理指标表；
+# 顺序用于错误提示和文档展示，实际返回顺序按调用方传入顺序。
 SUPPORTED_METRICS = (
     "roe",
     "gross_margin",
@@ -805,7 +805,7 @@ def calc_metrics(
 
     说明
     ----
-    - 只读查询，不写 ``metric`` 表；
+    - 只读查询，直接从财务/行情表实时计算，不写物理指标表；
     - 毛利率、ROE、同比基于 ``financial_report`` 的 YTD 累计口径；
     - PE 使用 TTM 归母净利润；PE/PB 的股价取报告期末及之前最近
       一个交易日的收盘价，股本取当期期末总股本。

@@ -6,7 +6,7 @@
 
 设计原则
 --------
-1. **不维护物理 metric 表**：当前股票池规模很小，直接通过 SQL CTE 从
+1. **不落物理指标表**：当前股票池规模很小，直接通过 SQL CTE 从
    ``financial_report``、``price_daily``、``stock`` 计算指标，避免批量
    落表任务和公式双份维护；事实表就是唯一数据源。
 2. **SQL 可审计**：指标公式集中在固定 CTE 中，指标名和比较符都通过
@@ -500,7 +500,7 @@ def screen_stocks(
 
     说明
     ----
-    - 只读查询，不写 ``metric`` 表；
+    - 只读查询，不落物理指标表；
     - 指标通过一条 SQL CTE 从 ``financial_report / price_daily / stock``
       实时计算，口径与 ``app.tools.metrics.calc_metrics`` 一致；
     - SQL 中的指标公式固定，指标名/比较符走白名单，值和 LIMIT 全部
