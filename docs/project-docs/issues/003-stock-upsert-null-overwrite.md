@@ -49,7 +49,7 @@ total_shares = COALESCE(EXCLUDED.total_shares, stock.total_shares)
 
 - `app/data/financials.py` — `insert_stock()`
 - `scripts/download_data.py` — `load_one()`
-- `tests/test_financials.py` — `test_insert_stock_preserves_existing_when_new_values_null`
+- `tests/data/test_financials.py` — `test_insert_stock_preserves_existing_when_new_values_null`
 
 ## 如何避免再次发生
 

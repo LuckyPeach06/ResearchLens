@@ -126,12 +126,12 @@ def screen_stocks(
 
 添加写文件类工具（如 `export_excel`）或访问外部服务的工具时，不要直接复用 `_READ_ONLY_ANNOTATIONS`：前者应设置 `read_only_hint=False`，后者应设置 `open_world_hint=True`，并且不要暴露 `db_path` / `output_dir` 等本地路径参数。
 
-同时补 `tests/test_mcp_server.py` 的转发与异常测试。核心工具层保持独立，不导入 `mcp`。
+同时补 `tests/adapters/test_mcp_server.py` 的转发与异常测试。核心工具层保持独立，不导入 `mcp`。
 
 ## 测试与冒烟
 
 ```bash
-python -m pytest tests/test_mcp_server.py -q
+python -m pytest tests/adapters/test_mcp_server.py -q
 python -m pytest -q
 ```
 

@@ -292,7 +292,7 @@ v3/v4 的 child-only 指标一致，v4 只改变父子回填的上下文窗口�
 - 检索核心：`app/rag/retriever.py`、`app/rag/bm25.py`、`app/rag/hybrid.py`、`app/rag/reranker.py`、`app/rag/parent.py`、`app/rag/chunk_store.py`、`app/rag/chunker.py`、`app/rag/indexer.py`
 - 元数据与下载：`app/data/annual_reports.py`、`app/data/disclosures.py`、`scripts/build_chunks.py`、`scripts/export_chunks.py`、`scripts/download_disclosure.py`
 - 评测与报告：`app/eval/retrieval_set.json`、`app/eval/runner.py`、`app/eval/retrieval_report_v1.md` ~ `app/eval/retrieval_report_v4.md`
-- 单元测试：`tests/test_rag_chunk.py`、`tests/test_retriever.py`、`tests/test_reranker.py`、`tests/test_indexer.py`、`tests/test_bm25.py`、`tests/test_hybrid.py`、`tests/test_parent.py`、`tests/test_eval_runner.py`
+- 单元测试：`tests/rag/test_rag_chunk.py`、`tests/rag/test_retriever.py`、`tests/rag/test_reranker.py`、`tests/rag/test_indexer.py`、`tests/rag/test_bm25.py`、`tests/rag/test_hybrid.py`、`tests/rag/test_parent.py`、`tests/eval/test_eval_runner.py`
 
 ### 复现命令
 

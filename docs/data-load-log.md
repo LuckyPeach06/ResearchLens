@@ -8,7 +8,7 @@
 - 写入日志：[`app/data/load_log.py`](../app/data/load_log.py)
 - 批量加载：[`scripts/download_data.py`](../scripts/download_data.py)
 - 数据质检：[`scripts/check_data.py`](../scripts/check_data.py)
-- 日志测试：[`tests/test_load_log.py`](../tests/test_load_log.py)
+- 日志测试：[`tests/data/test_load_log.py`](../tests/data/test_load_log.py)
 
 ## 1. 为什么需要日志
 

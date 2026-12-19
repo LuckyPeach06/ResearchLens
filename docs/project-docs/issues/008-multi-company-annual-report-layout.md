@@ -32,7 +32,7 @@
   - 目录页识别兼容 `目录` 和异常编码 `Ŀ¼`；
 - 收紧 `SECTION_PATTERN`，要求 `第X节` 后跟空白和实际标题内容，避免数字片段误判；
 - 批量样例中剔除不适用双语版式的 601899，换成有标准 `第X节` 结构的 600900 长江电力；
-- 在 `tests/test_rag_chunk.py` 中补充多格式页脚、目录和章节正则的回归测试；
+- 在 `tests/rag/test_rag_chunk.py` 中补充多格式页脚、目录和章节正则的回归测试；
 - 批量失败信息统一写入 `data/chunks/failures.json`，便于重跑和排查。
 
 ## 相关文件
@@ -40,7 +40,7 @@
 - `app/rag/chunker.py` — `clean_page_text()`、`split_sections()`、`SECTION_PATTERN`
 - `app/rag/pdf_parser.py`
 - `scripts/build_chunks.py`
-- `tests/test_rag_chunk.py`
+- `tests/rag/test_rag_chunk.py`
 - `docs/data-rag-operations.md`
 
 ## 如何避免再次发生

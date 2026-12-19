@@ -31,14 +31,14 @@
 验证方式：
 
 - 带 `code="600519"` 的 dense 检索能够返回结果；
-- `tests/test_retriever.py` 中覆盖 `code` 过滤条件构造；
+- `tests/rag/test_retriever.py` 中覆盖 `code` 过滤条件构造；
 - 文档在 [data-rag-operations.md](../../data-rag-operations.md) 中记录检查步骤。
 
 ## 相关文件
 
 - `app/rag/vector_store.py` — `_ensure_payload_indexes()`、`ensure_collection()`
 - `app/rag/retriever.py` — `dense_retrieve()` 构造 `code` 过滤条件
-- `tests/test_retriever.py`
+- `tests/rag/test_retriever.py`
 - `docs/data-rag-operations.md`
 
 ## 如何避免再次发生

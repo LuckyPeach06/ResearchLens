@@ -24,7 +24,7 @@ from mcp import Client
 import app.mcp_server as mcp_server
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 # ---------------------------------------------------------------------------

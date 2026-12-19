@@ -2,11 +2,11 @@
 
 各工具自己的细节测试分别在：
 
-- tests/test_tool_financials.py
-- tests/test_metrics.py
-- tests/test_screener.py
-- tests/test_search_disclosures.py
-- tests/test_guard.py
+- tests/tools/test_tool_financials.py
+- tests/tools/test_metrics.py
+- tests/tools/test_screener.py
+- tests/tools/test_search_disclosures.py
+- tests/tools/test_guard.py
 
 本文件从“四个工具作为 Agent 工具的统一契约”角度补充测试：
 

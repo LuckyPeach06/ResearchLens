@@ -359,13 +359,13 @@ export_excel(
 
 | 测试文件 | 覆盖范围 |
 |---|---|
-| `tests/test_tool_financials.py` | 财务查询结构、期数、缺失值、非法参数、数据库异常 |
-| `tests/test_metrics.py` | 六项指标公式、TTM、缺失/分母异常、输入追溯 |
-| `tests/test_screener.py` | SQL 口径、白名单、筛选边界、历史报告期、参数校验 |
-| `tests/test_search_disclosures.py` | 结果格式化、过滤参数透传、空结果、异常传播 |
-| `tests/test_guard.py` | 参数绑定、超时、异常归一、审计脱敏与容错 |
-| `tests/test_tools.py` | 四工具统一契约、跨工具口径一致、JSON 序列化、审计 |
-| `tests/test_export.py` | 三种导出结构、Excel 格式、文件名/数据校验、原子写入 |
+| `tests/tools/test_tool_financials.py` | 财务查询结构、期数、缺失值、非法参数、数据库异常 |
+| `tests/tools/test_metrics.py` | 六项指标公式、TTM、缺失/分母异常、输入追溯 |
+| `tests/tools/test_screener.py` | SQL 口径、白名单、筛选边界、历史报告期、参数校验 |
+| `tests/tools/test_search_disclosures.py` | 结果格式化、过滤参数透传、空结果、异常传播 |
+| `tests/tools/test_guard.py` | 参数绑定、超时、异常归一、审计脱敏与容错 |
+| `tests/tools/test_tools.py` | 四工具统一契约、跨工具口径一致、JSON 序列化、审计 |
+| `tests/tools/test_export.py` | 三种导出结构、Excel 格式、文件名/数据校验、原子写入 |
 
 测试约定：
 
@@ -378,11 +378,12 @@ export_excel(
 常用命令：
 
 ```bash
-python -m pytest tests/test_tool_financials.py tests/test_metrics.py \
-  tests/test_screener.py tests/test_search_disclosures.py \
-  tests/test_guard.py tests/test_tools.py tests/test_export.py -q
+python -m pytest tests/tools -q
 python -m pytest -q
 ```
+
+测试目录按模块分组：`tests/common`、`tests/data`、`tests/rag`、`tests/tools`、
+`tests/eval`、`tests/adapters`；冒烟测试位于 `tests/test_smoke.py`。
 
 ## 5. 与 MCP、LangGraph 的关系
 

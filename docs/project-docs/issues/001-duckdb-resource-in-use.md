@@ -29,7 +29,7 @@ call complete() or abort(), or fetch until a fetch returns no rows
 
 - `app/data/db.py`
 - `app/data/prices.py`
-- `tests/test_download_data.py`
+- `tests/data/test_download_data.py`
 
 ## 如何避免再次发生
 
