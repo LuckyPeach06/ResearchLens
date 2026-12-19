@@ -1,5 +1,6 @@
 # 项目依赖唯一来源。
 # pyproject.toml 只保留项目元数据和 pytest 配置。
+# 核心依赖在本文件；MCP 适配层的可选依赖见 requirements-mcp.txt，不安装也不影响主项目运行。
 
 # 编排与模型
 langgraph==1.2.24

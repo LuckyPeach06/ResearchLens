@@ -13,6 +13,7 @@
 | `demo_retrieval.py` | 5 家公司年报 dense 检索 demo，按期望页码校验 Top-K，只读不修改索引 |
 | `smoke_graph.py` | LangGraph 冒烟测试，不依赖网络 |
 | `smoke_llm.py` | LLM 连通性冒烟测试，需要 `.env` 中的 Key |
+| `run_mcp_server.py` | 可选 MCP 适配层 stdio 启动入口；普通项目运行不需要启动 MCP，需先安装 `requirements-mcp.txt` |
 
 常用命令：
 

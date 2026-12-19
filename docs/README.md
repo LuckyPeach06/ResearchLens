@@ -10,6 +10,7 @@
 | 数据层到 RAG 操作手册 | [data-rag-operations.md](data-rag-operations.md) | 从 DuckDB 数据加载到年报切块、向量索引、检索与评测的完整操作步骤 | 研发、运维、答辩 |
 | 数据源与口径 | [data-notes.md](data-notes.md) | AkShare 接口、财务字段、缺失值、东财限流与补数 | 数据开发、排查数据问题 |
 | 数据加载日志与重试 | [data-load-log.md](data-load-log.md) | `logs.data_load_log`、状态、失败查询与重跑 | 运行数据任务的人 |
+| MCP 适配层 | [mcp.md](mcp.md) | 可选 MCP 工具暴露、客户端配置与追加工具方式 | 研发、答辩 |
 | 脚本说明 | [scripts/README.md](../scripts/README.md) | 生产入口、调试脚本、一次性探测脚本索引 | 研发、运维 |
 | 项目文档索引 | [project-docs/README.md](project-docs/README.md) | ERD、PRD、企业交付文档入口 | 产品、答辩、交付 |
 | 问题记录 | [project-docs/issues/README.md](project-docs/issues/README.md) | 开发中踩过的坑与解决方案 | 所有人 |
