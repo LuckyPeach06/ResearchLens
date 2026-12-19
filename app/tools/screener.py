@@ -37,6 +37,7 @@ from app.common.validation import (
 )
 from app.common.values import to_float_or_none
 from app.data.db import open_existing_db
+from app.tools.guard import tool_guard
 from app.tools.metrics import SUPPORTED_METRICS
 
 
@@ -440,6 +441,8 @@ def _row_to_result(row: tuple) -> dict[str, Any]:
     }
 
 
+# 统一工具守卫：参数绑定校验、10 秒超时兜底、异常归一和调用审计。
+@tool_guard()
 def screen_stocks(
     filters: list[dict],
     limit: int = 20,

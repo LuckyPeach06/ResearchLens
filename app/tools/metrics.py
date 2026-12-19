@@ -29,6 +29,7 @@ from app.common import errors
 from app.common.validation import parse_date, validate_stock_code
 from app.common.values import to_bool_or_false, to_float_or_none, to_int_or_none
 from app.data.db import open_existing_db
+from app.tools.guard import tool_guard
 
 
 # 支持的指标名称。指标由工具层按需实时计算，不在数据库维护物理指标表；
@@ -740,6 +741,8 @@ def _compute_pb(
 # 对外工具接口
 # ---------------------------------------------------------------------------
 
+# 统一工具守卫：参数绑定校验、10 秒超时兜底、异常归一和调用审计。
+@tool_guard()
 def calc_metrics(
     code: str,
     metrics: list[str],

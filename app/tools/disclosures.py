@@ -26,6 +26,7 @@ from app.common.validation import (
 )
 from app.common.values import to_float_or_none
 from app.rag.reranker import rerank_retrieve as _rerank_retrieve
+from app.tools.guard import tool_guard
 
 
 # 混合检索阶段的候选数量默认值。
@@ -78,6 +79,8 @@ def _format_result(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# 统一工具守卫：参数绑定校验、30 秒超时兜底（包含外部检索服务）、异常归一和调用审计。
+@tool_guard(timeout_seconds=30.0)
 def search_disclosures(
     query: str,
     code: str | None = None,

@@ -26,6 +26,7 @@ from app.common import errors
 from app.common.validation import validate_positive_int, validate_stock_code
 from app.common.values import to_bool_or_false, to_float_or_none, to_int_or_none
 from app.data.db import open_existing_db
+from app.tools.guard import tool_guard
 
 
 # periods 允许的最大值：10 年按季度共 40 个报告期。
@@ -107,6 +108,8 @@ def _row_to_period_dict(row: tuple) -> dict:
     }
 
 
+# 统一工具守卫：参数绑定校验、10 秒超时兜底、异常归一和调用审计。
+@tool_guard()
 def get_financials(
     code: str,
     periods: int = 4,
