@@ -300,6 +300,7 @@ def rerank_retrieve(
     top_k: int = 5,
     candidate_k: int = 20,
     code: str | None = None,
+    year: int | None = None,
 ) -> list[dict]:
     """先执行混合检索召回候选，再进行 rerank 重排。
 
@@ -309,17 +310,20 @@ def rerank_retrieve(
         candidate_k: 混合检索阶段返回的候选数量，也是 dense 和 BM25
             各自召回的候选数量，默认 20。
         code: 可选股票代码，6 位数字；传入后两路召回都只检索该公司。
+        year: 可选年报年份，正整数；传入后两路召回都只检索该年度年报。
 
     返回：
         list[dict]，rerank 重排后的 Top-K 结果，字段见 rerank()。
 
     异常：
-        ValueError: query、top_k 或 candidate_k 不合法。
+        ValueError: query、top_k、candidate_k 或 year 不合法。
         RuntimeError: 混合检索或 rerank 调用失败。
     """
     query = validate_non_empty_str(query, "query")
     top_k = validate_positive_int(top_k, "top_k")
     candidate_k = validate_positive_int(candidate_k, "candidate_k")
+    if year is not None:
+        year = validate_positive_int(year, "year")
 
     # hybrid_retrieve 的 top_k 控制融合后的候选数量：
     # 这里需要拿到 candidate_k 条候选再交给 rerank 精排，而不是直接只要 top_k 条。
@@ -328,6 +332,7 @@ def rerank_retrieve(
         top_k=candidate_k,
         candidate_k=candidate_k,
         code=code,
+        year=year,
     )
     return rerank(
         query=query,

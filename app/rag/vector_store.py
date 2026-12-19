@@ -21,6 +21,14 @@ VECTOR_SIZE = 1024
 # 文本语义检索使用余弦距离。
 DISTANCE = models.Distance.COSINE
 
+# 检索过滤需要的 payload 索引字段及其类型。
+# code 用 keyword 支持 MatchValue 股票代码过滤；
+# report_year 用 integer 支持按年报年度过滤。
+REQUIRED_PAYLOAD_INDEXES = (
+    ("code", models.PayloadSchemaType.KEYWORD),
+    ("report_year", models.PayloadSchemaType.INTEGER),
+)
+
 # 单次 Qdrant 请求超时（秒）；云端偶发延迟时避免默认超时过短。
 QDRANT_TIMEOUT = 60
 
@@ -114,25 +122,27 @@ def _ensure_payload_indexes(
         RuntimeError: 创建 payload index 失败。
 
     说明：
-        当前检索会按 code 过滤股票，Qdrant 要求该字段存在 keyword 索引；
-        如果 payload_schema 里已经有 code，则直接返回，不重复创建。
+        当前检索会按 code 和 report_year 过滤；Qdrant 要求过滤字段存在
+        对应类型的 payload index。这里逐字段检查 payload_schema，缺失的
+        才创建，已有索引不重复创建。
     """
     payload_schema = getattr(info, "payload_schema", None) or {}
-    if "code" in payload_schema:
-        return
+    for field_name, field_schema in REQUIRED_PAYLOAD_INDEXES:
+        if field_name in payload_schema:
+            continue
 
-    try:
-        client.create_payload_index(
-            collection_name=collection_name,
-            field_name="code",
-            field_schema=models.PayloadSchemaType.KEYWORD,
-            wait=True,
-        )
-    except Exception as exc:
-        raise RuntimeError(
-            f"创建 Qdrant payload 索引失败："
-            f"{collection_name}.code（{exc}）"
-        ) from exc
+        try:
+            client.create_payload_index(
+                collection_name=collection_name,
+                field_name=field_name,
+                field_schema=field_schema,
+                wait=True,
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"创建 Qdrant payload 索引失败："
+                f"{collection_name}.{field_name}（{exc}）"
+            ) from exc
 
 
 def ensure_collection(recreate: bool = False) -> str:
@@ -152,7 +162,8 @@ def ensure_collection(recreate: bool = False) -> str:
 
     说明：
         默认配置为 1024 维、Cosine 距离，与 embedding 模块保持一致；
-        同时确保 code 字段存在 keyword payload index，供按股票代码过滤。
+        同时确保 code 字段存在 keyword payload index、report_year 字段
+        存在 integer payload index，供按股票代码和年报年度过滤。
     """
     collection_name = _get_collection_name()
     client = get_qdrant_client()

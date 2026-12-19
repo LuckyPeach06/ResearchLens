@@ -27,6 +27,8 @@ def make_result(
     return {
         "doc_id": doc_id,
         "code": "601088",
+        "company_name": "中国神华",
+        "report_year": 2025,
         "page": 10 + chunk_index,
         "section": "第三节 管理层讨论与分析",
         "section_index": 3,
@@ -70,6 +72,8 @@ def test_rrf_fuse_formula_and_order() -> None:
     assert by_chunk[1]["dense_score"] == 0.8
     assert by_chunk[1]["bm25_score"] == 10.0
     assert by_chunk[1]["index_text"].startswith("【中国神华 601088 2025年")
+    assert by_chunk[1]["company_name"] == "中国神华"
+    assert by_chunk[1]["report_year"] == 2025
 
 
 def test_rrf_fuse_supports_weights_k_and_top_k() -> None:
@@ -211,16 +215,57 @@ def test_hybrid_retrieve_passes_candidate_k_and_code(
         "query": "商品煤产量",
         "top_k": 20,
         "code": "601088",
+        "year": None,
     }
     assert calls["bm25"] == {
         "query": "商品煤产量",
         "top_k": 20,
         "code": "601088",
+        "year": None,
         "index": fake_bm25_index,
     }
     assert len(results) == 1
     assert results[0]["score"] == pytest.approx(2 / (DEFAULT_RRF_K + 1))
     assert results[0]["index_text"].startswith("【中国神华 601088 2025年")
+
+
+def test_hybrid_retrieve_passes_year_to_both_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """显式传入 year 时同时透传给 dense 和 BM25 两路。"""
+    calls: dict[str, dict] = {}
+
+    def fake_dense(**kwargs: object) -> list[dict]:
+        calls["dense"] = kwargs
+        return [make_result("d1", 0, score=0.9)]
+
+    def fake_bm25(**kwargs: object) -> list[dict]:
+        calls["bm25"] = kwargs
+        return [make_result("d1", 0, score=9.0)]
+
+    monkeypatch.setattr(hybrid_module, "dense_retrieve", fake_dense)
+    monkeypatch.setattr(hybrid_module, "bm25_retrieve", fake_bm25)
+
+    results = hybrid_retrieve(
+        "商品煤产量",
+        top_k=1,
+        candidate_k=20,
+        code="601088",
+        year=2025,
+    )
+
+    assert calls["dense"]["year"] == 2025
+    assert calls["bm25"]["year"] == 2025
+    assert calls["dense"]["code"] == "601088"
+    assert calls["bm25"]["code"] == "601088"
+    assert len(results) == 1
+
+
+@pytest.mark.parametrize("year", [0, -1, True, False, 1.5, "2025"])
+def test_hybrid_retrieve_rejects_invalid_year(year: object) -> None:
+    """year 传入时必须是正整数。"""
+    with pytest.raises(ValueError, match="year"):
+        hybrid_retrieve("商品煤产量", year=year)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

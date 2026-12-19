@@ -520,6 +520,7 @@ def test_rerank_retrieve_passes_candidate_k_to_hybrid_and_top_k_to_rerank(
             "top_k": 5,
             "candidate_k": 5,
             "code": "601088",
+            "year": None,
         }
     ]
     assert calls[0]["json"]["parameters"] == {"top_n": 2}
@@ -535,6 +536,45 @@ def test_rerank_retrieve_returns_empty_when_hybrid_returns_empty(
     monkeypatch.setattr(reranker_module, "hybrid_retrieve", lambda **kwargs: [])
 
     assert rerank_retrieve("无结果查询", top_k=5, candidate_k=20) == []
+
+
+def test_rerank_retrieve_passes_year_to_hybrid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """显式传入 year 时透传给 hybrid_retrieve。"""
+    hybrid_calls: list[dict] = []
+
+    def fake_hybrid_retrieve(**kwargs: object) -> list[dict]:
+        hybrid_calls.append(kwargs)
+        return []
+
+    monkeypatch.setattr(reranker_module, "hybrid_retrieve", fake_hybrid_retrieve)
+
+    results = rerank_retrieve(
+        "商品煤产量",
+        top_k=3,
+        candidate_k=10,
+        code="601088",
+        year=2025,
+    )
+
+    assert results == []
+    assert hybrid_calls == [
+        {
+            "query": "商品煤产量",
+            "top_k": 10,
+            "candidate_k": 10,
+            "code": "601088",
+            "year": 2025,
+        }
+    ]
+
+
+@pytest.mark.parametrize("year", [0, -1, True, False, 1.5, "2025"])
+def test_rerank_retrieve_rejects_invalid_year(year: object) -> None:
+    """year 传入时必须是正整数。"""
+    with pytest.raises(ValueError, match="year"):
+        rerank_retrieve("测试查询", year=year)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

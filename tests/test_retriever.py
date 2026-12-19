@@ -110,6 +110,8 @@ def test_dense_retrieve_maps_points_and_passes_query_options(
     payload = {
         "doc_id": "1225064293",
         "code": "601088",
+        "company_name": "中国神华",
+        "report_year": 2025,
         "page": 303,
         "section": "第十一节 近 5 年主要财务信息摘要",
         "section_index": 11,
@@ -149,6 +151,8 @@ def test_dense_retrieve_maps_points_and_passes_query_options(
             "score": 0.5,
             "doc_id": None,
             "code": None,
+            "company_name": None,
+            "report_year": None,
             "page": None,
             "section": None,
             "section_index": None,
@@ -175,6 +179,46 @@ def test_dense_retrieve_builds_code_filter(
     condition = query_filter.must[0]
     assert condition.key == "code"
     assert condition.match.value == "600519"
+
+
+def test_dense_retrieve_builds_year_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """指定 year 时构造 report_year == 指定年份的 Qdrant filter。"""
+    fake_client, _ = install_fake_dependencies(monkeypatch, points=[])
+
+    results = dense_retrieve("商品煤产量", top_k=5, year=2025)
+
+    assert results == []
+    query_filter = fake_client.calls[0]["query_filter"]
+    assert query_filter is not None
+    assert len(query_filter.must) == 1
+    condition = query_filter.must[0]
+    assert condition.key == "report_year"
+    assert condition.match.value == 2025
+
+
+def test_dense_retrieve_builds_code_and_year_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """同时指定 code/year 时两个条件都存在，Qdrant 按 AND 过滤。"""
+    fake_client, _ = install_fake_dependencies(monkeypatch, points=[])
+
+    results = dense_retrieve(
+        "商品煤产量",
+        top_k=5,
+        code="601088",
+        year=2025,
+    )
+
+    assert results == []
+    query_filter = fake_client.calls[0]["query_filter"]
+    assert query_filter is not None
+    assert len(query_filter.must) == 2
+    conditions = {
+        condition.key: condition.match.value for condition in query_filter.must
+    }
+    assert conditions == {"code": "601088", "report_year": 2025}
 
 
 def test_dense_retrieve_empty_response_returns_empty_list(
@@ -208,6 +252,22 @@ def test_dense_retrieve_rejects_invalid_code(code: object) -> None:
     """code 传入时必须是 6 位数字字符串。"""
     with pytest.raises(ValueError):
         dense_retrieve("测试问题", code=code)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("year", [0, -1, True, False, 1.5, "2025", None])
+def test_dense_retrieve_rejects_invalid_year_for_non_none(
+    monkeypatch: pytest.MonkeyPatch,
+    year: object,
+) -> None:
+    """year 传入时必须是正整数；None 表示不过滤，单独处理。"""
+    if year is None:
+        fake_client, _ = install_fake_dependencies(monkeypatch, points=[])
+        assert dense_retrieve("测试问题", year=None) == []
+        assert fake_client.calls[0]["query_filter"] is None
+        return
+
+    with pytest.raises(ValueError, match="year"):
+        dense_retrieve("测试问题", year=year)  # type: ignore[arg-type]
 
 
 def test_dense_retrieve_wraps_embedding_error(

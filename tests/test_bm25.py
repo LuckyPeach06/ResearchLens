@@ -31,13 +31,14 @@ def make_bm25_chunk(
     page: int,
     chunk_index: int,
     index_text: str,
+    report_year: int = 2025,
 ) -> dict:
     """构造一条满足 BM25 索引要求的最小 chunk。"""
     return {
         "doc_id": doc_id,
         "code": code,
         "company_name": "中国神华" if code == "601088" else "贵州茅台",
-        "report_year": 2025,
+        "report_year": report_year,
         "page": page,
         "section": "第四节 管理层讨论与分析",
         "section_index": 3,
@@ -131,6 +132,8 @@ def test_build_bm25_index_searches_relevant_chunk() -> None:
         "score",
         "doc_id",
         "code",
+        "company_name",
+        "report_year",
         "page",
         "section",
         "section_index",
@@ -149,6 +152,73 @@ def test_bm25_search_supports_code_filter() -> None:
 
     assert [item["doc_id"] for item in results] == ["doc2"]
     assert all(item["code"] == "600519" for item in results)
+
+
+def test_bm25_search_supports_year_filter_before_top_k() -> None:
+    """year 过滤在排序和 top_k 截断前生效，不匹配年份不占 top_k 名额。"""
+    chunks = [
+        # 2024 年 chunk 查询词词频更高，不过滤时 BM25 分数会高于 2025 chunk。
+        make_bm25_chunk(
+            "doc1",
+            "601088",
+            1,
+            0,
+            "【中国神华 601088 2024年 第四节 管理层讨论与分析】\n"
+            "商品煤产量 商品煤产量 商品煤产量",
+            report_year=2024,
+        ),
+        make_bm25_chunk(
+            "doc2",
+            "601088",
+            2,
+            1,
+            "【中国神华 601088 2025年 第四节 管理层讨论与分析】\n"
+            "商品煤产量",
+            report_year=2025,
+        ),
+        make_bm25_chunk(
+            "doc3",
+            "600519",
+            3,
+            2,
+            "【贵州茅台 600519 2025年 第三节 管理层讨论与分析】\n"
+            "白酒生产销售",
+            report_year=2025,
+        ),
+        make_bm25_chunk(
+            "doc4",
+            "600519",
+            4,
+            3,
+            "【贵州茅台 600519 2024年 第三节 管理层讨论与分析】\n"
+            "销售渠道覆盖全国",
+            report_year=2024,
+        ),
+        make_bm25_chunk(
+            "doc5",
+            "600519",
+            5,
+            4,
+            "【贵州茅台 600519 2025年 第三节 管理层讨论与分析】\n"
+            "研发投入持续增加",
+            report_year=2025,
+        ),
+    ]
+    index = build_bm25_index(chunks)
+
+    # top_k=1 时，若先截断再过滤，2024 高分会占掉唯一名额；
+    # 正确行为是在 2025 候选中取第 1 条。
+    results = index.search("商品煤产量", top_k=1, year=2025)
+
+    assert len(results) == 1
+    assert results[0]["doc_id"] == "doc2"
+    assert results[0]["report_year"] == 2025
+    assert results[0]["company_name"] == "中国神华"
+
+    # bm25_retrieve 同样透传 year。
+    retrieved = bm25_retrieve("商品煤产量", index=index, top_k=1, year=2024)
+    assert [item["doc_id"] for item in retrieved] == ["doc1"]
+    assert retrieved[0]["report_year"] == 2024
 
 
 def test_bm25_search_returns_empty_when_no_positive_score() -> None:
@@ -228,6 +298,14 @@ def test_build_bm25_index_rejects_invalid_chunks(chunks: object) -> None:
     """chunks 非法、为空或缺少有效 index_text 时抛 ValueError。"""
     with pytest.raises(ValueError):
         build_bm25_index(chunks)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("year", [0, -1, True, False, 1.5, "2025"])
+def test_bm25_search_rejects_invalid_year(year: object) -> None:
+    """year 传入时必须是正整数。"""
+    index = build_bm25_index(make_sample_chunks())
+    with pytest.raises(ValueError, match="year"):
+        index.search("商品煤产量", top_k=5, year=year)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

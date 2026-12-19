@@ -140,27 +140,31 @@ def _validate_search_params(
     query: str,
     top_k: int,
     code: str | None,
-) -> str | None:
+    year: int | None,
+) -> tuple[str | None, int | None]:
     """校验 BM25 检索参数。
 
     参数：
         query: 用户问题。
         top_k: 返回结果数量。
         code: 可选股票代码。
+        year: 可选年报年份，正整数。
 
     返回：
-        规范化后的股票代码；code 为 None 时返回 None。
-        调用方应使用返回值做过滤，避免首尾空白导致过滤条件不一致。
+        ``(规范化后的 code, 规范化后的 year)``；对应参数为 None 时返回 None。
+        调用方应使用返回值做过滤，避免首尾空白或类型差异导致条件不一致。
 
     异常：
-        ValueError: query 为空、top_k 不是正整数，
+        ValueError: query 为空、top_k 不是正整数、year 不是正整数，
             或 code 不是 6 位数字字符串。
     """
     validate_non_empty_str(query, "query")
     validate_positive_int(top_k, "top_k")
-    if code is None:
-        return None
-    return validate_stock_code(code)
+    normalized_code = validate_stock_code(code) if code is not None else None
+    normalized_year = (
+        validate_positive_int(year, "year") if year is not None else None
+    )
+    return normalized_code, normalized_year
 
 
 @dataclass
@@ -188,6 +192,7 @@ class BM25Index:
         query: str,
         top_k: int = 5,
         code: str | None = None,
+        year: int | None = None,
     ) -> list[dict]:
         """使用当前 BM25 索引执行关键词检索。
 
@@ -195,17 +200,18 @@ class BM25Index:
             query: 用户问题，必须是非空字符串。
             top_k: 返回结果数量，默认 5，必须是正整数。
             code: 可选股票代码，6 位数字；传入后只在该公司内排序。
+            year: 可选年报年份，正整数；传入后只在该年度年报 chunk 内排序。
 
         返回：
             list[dict]，按 BM25 分数从高到低排列。每项包含：
-            score、doc_id、code、page、section、section_index、
-            parent_id、text、index_text、chunk_index。
+            score、doc_id、code、company_name、report_year、page、section、
+            section_index、parent_id、text、index_text、chunk_index。
             查询词为空或没有正分候选时返回空列表。
 
         异常：
-            ValueError: query、top_k 或 code 非法。
+            ValueError: query、top_k、code 或 year 非法。
         """
-        code = _validate_search_params(query, top_k, code)
+        code, year = _validate_search_params(query, top_k, code, year)
 
         query_tokens = tokenize(query)
         if not query_tokens:
@@ -213,11 +219,14 @@ class BM25Index:
 
         scores = self.bm25.get_scores(query_tokens)
 
-        # 只保留有正分的候选；同分时按原始顺序稳定排序。
+        # 只保留正分且满足 code/year 过滤条件的候选；
+        # 过滤必须发生在 top_k 截断之前，保证 top_k 是过滤范围内的前 N 条。
         candidates: list[tuple[float, int]] = []
         for index, raw_score in enumerate(scores):
             chunk = self.chunks[index]
             if code is not None and chunk.get("code") != code:
+                continue
+            if year is not None and chunk.get("report_year") != year:
                 continue
             score = float(raw_score)
             if score <= 0:
@@ -234,6 +243,8 @@ class BM25Index:
                     "score": score,
                     "doc_id": chunk.get("doc_id"),
                     "code": chunk.get("code"),
+                    "company_name": chunk.get("company_name"),
+                    "report_year": chunk.get("report_year"),
                     "page": chunk.get("page"),
                     "section": chunk.get("section"),
                     "section_index": chunk.get("section_index"),
@@ -361,6 +372,7 @@ def bm25_retrieve(
     index: BM25Index | None = None,
     top_k: int = 5,
     code: str | None = None,
+    year: int | None = None,
 ) -> list[dict]:
     """使用 BM25 索引执行关键词检索。
 
@@ -369,21 +381,22 @@ def bm25_retrieve(
         index: 已构建的 BM25Index；为 None 时自动从 data/chunks 加载。
         top_k: 返回结果数量，默认 5，必须是正整数。
         code: 可选股票代码，6 位数字；传入后只在该公司内检索。
+        year: 可选年报年份，正整数；传入后只在该年度年报内检索。
 
     返回：
         list[dict]，字段与 dense_retrieve() 对齐：score、doc_id、
-        code、page、section、section_index、parent_id、text、index_text、chunk_index；
-        按 BM25 分数从高到低排列。
+        code、company_name、report_year、page、section、section_index、
+        parent_id、text、index_text、chunk_index；按 BM25 分数从高到低排列。
 
     异常：
-        ValueError: query、top_k、code 或 index 非法。
+        ValueError: query、top_k、code、year 或 index 非法。
         FileNotFoundError: 默认 chunk JSONL 文件不存在。
         OSError: 读取索引文件失败。
     """
-    code = _validate_search_params(query, top_k, code)
+    code, year = _validate_search_params(query, top_k, code, year)
     if index is None:
         index = load_bm25_index()
     if not isinstance(index, BM25Index):
         raise ValueError("index 必须是 BM25Index")
 
-    return index.search(query, top_k=top_k, code=code)
+    return index.search(query, top_k=top_k, code=code, year=year)

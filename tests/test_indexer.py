@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.rag.indexer import _validate_chunk_for_index
+from app.rag.indexer import _build_payload, _validate_chunk_for_index
 
 
 def make_index_chunk(**overrides: object) -> dict:
@@ -38,6 +38,16 @@ def make_index_chunk(**overrides: object) -> dict:
 def test_validate_chunk_for_index_accepts_full_header() -> None:
     """元数据与完整 Chunk Header 一致时通过校验。"""
     _validate_chunk_for_index(make_index_chunk(), 0)
+
+
+def test_build_payload_includes_company_name_and_report_year() -> None:
+    """payload 包含用于召回过滤和结果展示的公司名、年度字段。"""
+    payload = _build_payload(make_index_chunk())
+
+    assert payload["company_name"] == "中国神华"
+    assert payload["report_year"] == 2025
+    assert isinstance(payload["report_year"], int)
+    assert payload["code"] == "601088"
 
 
 def test_validate_chunk_for_index_accepts_empty_section_header() -> None:

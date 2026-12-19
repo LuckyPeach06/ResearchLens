@@ -118,11 +118,14 @@ def _build_payload(chunk: dict) -> dict:
         chunk: 已通过校验的 chunk 字典。
 
     返回：
-        dict，包含定位字段、展示正文和用于索引的 Chunk Header 文本。
+        dict，包含定位字段、展示正文、Chunk Header 文本以及用于召回过滤
+        的 company_name / report_year 元数据。
     """
     return {
         "doc_id": str(chunk["doc_id"]),
         "code": str(chunk["code"]),
+        "company_name": str(chunk["company_name"]),
+        "report_year": int(chunk["report_year"]),
         "page": chunk["page"],
         "section": chunk["section"],
         "section_index": chunk["section_index"],

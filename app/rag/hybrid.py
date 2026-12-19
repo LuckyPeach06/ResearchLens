@@ -166,6 +166,8 @@ def rrf_fuse(
             {
                 "doc_id": item.get("doc_id"),
                 "code": item.get("code"),
+                "company_name": item.get("company_name"),
+                "report_year": item.get("report_year"),
                 "page": item.get("page"),
                 "section": item.get("section"),
                 "section_index": item.get("section_index"),
@@ -198,6 +200,7 @@ def hybrid_retrieve(
     code: str | None = None,
     bm25_index: BM25Index | None = None,
     k: float = DEFAULT_RRF_K,
+    year: int | None = None,
 ) -> list[dict]:
     """先用 dense 和 BM25 各召回一批候选，再用 RRF 融合返回 Top-K。
 
@@ -208,6 +211,7 @@ def hybrid_retrieve(
         dense_weight: dense 路 RRF 权重，默认 1.0。
         bm25_weight: BM25 路 RRF 权重，默认 1.0。
         code: 可选股票代码，6 位数字；传入后两路都只在该公司内检索。
+        year: 可选年报年份，正整数；传入后两路都只在该年度年报内检索。
         bm25_index: 可选，已构建的 BM25Index；为 None 时由 bm25_retrieve 加载。
         k: RRF 平滑常数，默认 60。
 
@@ -215,23 +219,27 @@ def hybrid_retrieve(
         list[dict]，融合后的 Top-K 结果，字段见 rrf_fuse()。
 
     异常：
-        ValueError: query、top_k、candidate_k 或 RRF 参数非法。
+        ValueError: query、top_k、candidate_k、year 或 RRF 参数非法。
         RuntimeError: dense / BM25 检索失败。
     """
     query = validate_non_empty_str(query, "query")
     top_k = validate_positive_int(top_k, "top_k")
     candidate_k = validate_positive_int(candidate_k, "candidate_k")
+    if year is not None:
+        year = validate_positive_int(year, "year")
     _validate_rrf_options(k, dense_weight, bm25_weight, top_k)
 
     dense_results = dense_retrieve(
         query=query,
         top_k=candidate_k,
         code=code,
+        year=year,
     )
     bm25_results = bm25_retrieve(
         query=query,
         top_k=candidate_k,
         code=code,
+        year=year,
         index=bm25_index,
     )
 

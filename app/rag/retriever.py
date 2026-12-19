@@ -30,6 +30,7 @@ def dense_retrieve(
     query: str,
     top_k: int = 5,
     code: str | None = None,
+    year: int | None = None,
 ) -> list[dict]:
     """使用稠密向量检索与问题最相关的 child chunk。
 
@@ -37,38 +38,49 @@ def dense_retrieve(
         query: 用户问题，必须是非空字符串。
         top_k: 返回结果数量，默认 5，必须是正整数。
         code: 可选股票代码，6 位数字；传入后只在该公司范围内检索。
+        year: 可选年报年份，正整数；传入后只检索该年度年报片段。
 
     返回：
         list[dict]，按相似度分数从高到低排列。每项包含：
-        score、doc_id、code、page、section、section_index、
-        parent_id、chunk_index、text、index_text。
+        score、doc_id、code、company_name、report_year、page、section、
+        section_index、parent_id、chunk_index、text、index_text。
 
     异常：
-        ValueError: query 为空、top_k 不是正整数，
+        ValueError: query 为空、top_k 不是正整数、year 不是正整数，
             或 code 不是 6 位数字字符串。
         RuntimeError: embedding 请求失败或 Qdrant 查询失败。
 
     说明：
         当前返回命中的 child chunk，不做父子回填。
+        code/year 过滤在 Qdrant 查询阶段下推，返回的 top_k 是过滤范围内的结果。
     """
     # 1. 参数校验：在调用外部服务前先拦截非法输入。
     query = validate_non_empty_str(query, "query")
     top_k = validate_positive_int(top_k, "top_k")
     if code is not None:
         code = validate_stock_code(code)
+    if year is not None:
+        year = validate_positive_int(year, "year")
 
-    # 2. 只有指定股票代码时才加过滤条件；
-    #    Qdrant 需要 code 字段存在 keyword payload index 才能过滤。
-    query_filter = None
+    # 2. 按 code/year 构造 Qdrant 过滤条件。
+    #    Qdrant 需要 code 的 keyword 索引和 report_year 的 integer 索引；
+    #    两者同时传入时为 AND 关系，都未传时 query_filter=None。
+    must_conditions: list[models.FieldCondition] = []
     if code is not None:
-        query_filter = models.Filter(
-            must=[
-                models.FieldCondition(
-                    key="code",
-                    match=models.MatchValue(value=code),
-                )
-            ]
+        must_conditions.append(
+            models.FieldCondition(
+                key="code",
+                match=models.MatchValue(value=code),
+            )
         )
+    if year is not None:
+        must_conditions.append(
+            models.FieldCondition(
+                key="report_year",
+                match=models.MatchValue(value=year),
+            )
+        )
+    query_filter = models.Filter(must=must_conditions) if must_conditions else None
 
     # 3. 先把问题转成向量，单独捕获 embedding 异常，方便区分失败环节。
     try:
@@ -100,6 +112,8 @@ def dense_retrieve(
                 "score": item.score,
                 "doc_id": payload.get("doc_id"),
                 "code": payload.get("code"),
+                "company_name": payload.get("company_name"),
+                "report_year": payload.get("report_year"),
                 "page": payload.get("page"),
                 "section": payload.get("section"),
                 "section_index": payload.get("section_index"),
