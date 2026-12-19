@@ -5,6 +5,7 @@
 | 中文标题 | 文件 | 一句话摘要 | 适合谁看 |
 |---|---|---|---|
 | 系统架构 | [architecture.md](architecture.md) | 七层架构、LangGraph 节点、数据模型、工具接口 | 研发、答辩 |
+| 工具层 | [tools.md](tools.md) | 工具清单、口径、统一守卫、审计与 Excel 导出 | 研发、答辩 |
 | RAG 方案选型 | [rag-selection.md](rag-selection.md) | 当前 RAG 组合、17 种方案取舍、落地顺序与评测口径 | 研发、答辩 |
 | RAG 优化记录 | [rag-optimization.md](rag-optimization.md) | 评测驱动的 RAG 优化过程、前后指标对比与结论 | 研发、答辩 |
 | 数据层到 RAG 操作手册 | [data-rag-operations.md](data-rag-operations.md) | 从 DuckDB 数据加载到年报切块、向量索引、检索与评测的完整操作步骤 | 研发、运维、答辩 |
@@ -18,6 +19,7 @@
 ## 阅读路径
 
 - **新手**：`architecture.md` → `data-notes.md` → `data-load-log.md`
+- **工具层开发 / 答辩**：`architecture.md` → `tools.md` → `mcp.md`
 - **全流程操作**：`data-rag-operations.md`
 - **数据问题**：`data-notes.md` → `data-load-log.md`
 - **交付**：`project-docs/README.md`

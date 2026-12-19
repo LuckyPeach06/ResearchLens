@@ -49,7 +49,9 @@ LangGraph
 get_financials(code: str, periods: int = 4) -> dict
 calc_metrics(code: str, metrics: list[str], period: str) -> dict
 screen_stocks(filters: list[dict], limit: int = 20) -> list[dict]
-search_disclosures(query: str, code: str | None, year: int | None, top_k: int = 5) -> list[dict]
-run_factor_backtest(factor: str, start: str, end: str, top_n: int = 10) -> dict
-export_excel(data: dict, filename: str) -> str
+search_disclosures(query: str, code: str | None = None, year: int | None = None, top_k: int = 5) -> list[dict]
+export_excel(data: list[dict] | dict, filename: str, *, output_dir: str | Path | None = None) -> str
+run_factor_backtest(factor: str, start: str, end: str, top_n: int = 10) -> dict  # 规划中
 ```
+
+所有已实现工具均由 `app/tools/guard.py` 的 `tool_guard` 统一包装，提供参数绑定校验、超时兜底、异常归一和审计日志；`run_factor_backtest` 仍属于后续因子阶段计划。工具参数、口径、返回结构、导出格式和测试说明见 [tools.md](tools.md)。

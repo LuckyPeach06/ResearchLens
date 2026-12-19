@@ -12,7 +12,8 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [x] 公告/年报 PDF 接入（巨潮）与结构感知切块
 - [x] 混合检索 RAG（Embedding + Qdrant + BM25 + RRF + Rerank + 局部父块回填）
 - [x] 检索评测（10 条评测集、对比报告、父子回填对比）
-- [ ] 工具层（财务指标 / 筛选 / 因子回测 / 导出）
+- [x] 工具层（财务查询 / 指标计算 / 条件筛选 / 公告检索 / 统一守卫 / Excel 导出）
+- [ ] 因子回测工具（后续阶段）
 - [ ] 端到端评测与 LLM Judge（评测看板待做）
 - [ ] FastAPI 服务 + UI
 
@@ -28,6 +29,7 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - 向量：Qdrant Cloud
 - Embedding：阿里云 DashScope `text-embedding-v4`
 - 结构化数据：DuckDB + pandas
+- 导出：openpyxl（Excel 导出）
 - 服务：FastAPI + Uvicorn
 - 评测：pytest + 自建金标集 + LLM Judge
 
@@ -37,7 +39,7 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 ResearchLens/
 ├── app/
 │   ├── agent/          # LangGraph 状态与工作流
-│   ├── tools/          # 工具注册表与金融工具
+│   ├── tools/          # 金融工具、统一守卫与 Excel 导出
 │   ├── rag/            # 切块、embedding、混合检索、重排
 │   ├── data/           # AkShare/巨潮数据接入与 DuckDB
 │   ├── eval/           # 金标集、评测 runner、指标
@@ -72,6 +74,8 @@ python scripts/smoke_graph.py
 # 5. 冒烟测试（需要 LLM Key）
 python scripts/smoke_llm.py
 ```
+
+> MCP 是可选扩展点：普通运行不需要启动 MCP，也不需要安装 `requirements-mcp.txt`；需要让外部 MCP 客户端调用工具时再安装，见 [docs/mcp.md](docs/mcp.md)。
 
 ## 设计原则
 
