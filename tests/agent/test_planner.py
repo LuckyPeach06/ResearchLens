@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 
+import app.agent.nodes.planner as planner_module
 from app.agent.nodes.planner import (
     AVAILABLE_TOOL_NAMES,
     PLAN_STEP_TYPES,
@@ -116,3 +117,52 @@ def test_plan_returns_fresh_copies_and_does_not_mutate_state():
     assert second["plan"][0]["tool"] == "search_disclosures"
     assert len(second["plan"]) == 4
     assert state == original_state
+
+
+def test_plan_accepts_reserved_codes_and_time_scope_without_changing_output():
+    """预留的 codes / time_scope 字段不会影响当前静态计划，也不会被修改。"""
+    state = {
+        "intent": "compare",
+        "codes": ["601088", "600519"],
+        "time_scope": {
+            "mode": "explicit",
+            "years": [2025],
+            "periods": ["2025-12-31"],
+            "assumption": "",
+        },
+    }
+    original_state = {
+        **state,
+        "codes": list(state["codes"]),
+        "time_scope": {**state["time_scope"]},
+    }
+
+    result = plan(state)
+
+    assert result == plan({"intent": "compare"})
+    assert state == original_state
+
+
+def test_plan_clone_preserves_optional_step_args(monkeypatch):
+    """复制计划时保留并深拷贝步骤的可选 args，避免共享嵌套结构。"""
+    original_step = {
+        "step": "act",
+        "tool": "calc_metrics",
+        "reason": "预留参数测试",
+        "args": {
+            "codes": ["601088", "600519"],
+            "periods": ["2025-12-31"],
+        },
+    }
+    monkeypatch.setitem(
+        planner_module._INTENT_PLANS,
+        "fact",
+        (original_step,),
+    )
+
+    result = plan({"intent": "fact"})
+    returned_args = result["plan"][0]["args"]
+    assert returned_args == original_step["args"]
+
+    returned_args["codes"].append("600900")
+    assert original_step["args"]["codes"] == ["601088", "600519"]

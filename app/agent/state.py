@@ -14,10 +14,8 @@
    其余字段由各节点逐步写入，不要求调用方一开始提供所有键。
 """
 
-from __future__ import annotations
-
 from collections.abc import Mapping
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, NotRequired, TypedDict
 
 from langgraph.graph.message import add_messages
 
@@ -93,6 +91,68 @@ def merge_usage(
     return result
 
 
+class TimeScope(TypedDict, total=False):
+    """工作流统一的时间范围上下文。
+
+    多年度趋势扩展启用前，各节点不会强制写入该字段；先预留统一结构，
+    避免后续把年份/报告期信息散落在多个临时字段中。
+
+    属性
+    ----
+    mode:
+        时间范围解析模式，例如 explicit / latest_annual / latest /
+        range / open。
+    years:
+        用于公告检索的年度列表，与 search_disclosures 的 year 过滤对应。
+    periods:
+        用于财务指标计算的报告期列表（YYYY-MM-DD），与 calc_metrics /
+        screen_stocks 的 period 对应。
+    assumption:
+        使用默认时间口径时的说明文案，供 compose 在答案中显式告知用户。
+    """
+
+    mode: str
+    years: list[int]
+    periods: list[str]
+    assumption: str
+
+
+class ToolResult(TypedDict, total=False):
+    """单条工具调用结果的结构约定。
+
+    记录在 ResearchState.tool_results 中，供 verify 回查数字、compose
+    引用结果以及后续多公司/多年度扩展使用。
+
+    属性
+    ----
+    tool:
+        工具函数名，例如 get_financials / calc_metrics / screen_stocks。
+    code:
+        本次调用针对的股票代码；非单公司工具可以为 None。
+    period:
+        本次调用针对的报告期（YYYY-MM-DD）；非报告期工具可以为 None。
+    args:
+        规范化后的工具调用参数，便于审计和问题排查。
+    result:
+        工具返回结果；失败时可为 None。
+    status:
+        调用状态，约定为 ok / error。
+    error:
+        调用失败时的错误信息；成功时为 None。
+    duration_ms:
+        工具调用耗时（毫秒）。
+    """
+
+    tool: str
+    code: str | None
+    period: str | None
+    args: dict[str, Any]
+    result: Any
+    status: str
+    error: str | None
+    duration_ms: float
+
+
 class PlanStep(TypedDict):
     """Planner 输出的单个计划步骤。
 
@@ -105,11 +165,15 @@ class PlanStep(TypedDict):
         工具名应与 ``app/tools`` 中真实函数名保持一致。
     reason:
         选择该步骤/工具的理由，用于解释计划并方便后续评测。
+    args:
+        可选工具调用参数，为后续多公司/多年度动态计划预留；当前静态
+        计划暂不填充该字段。
     """
 
     step: str
     tool: str | None
     reason: str
+    args: NotRequired[dict[str, Any]]
 
 
 class ResearchState(TypedDict, total=False):
@@ -133,6 +197,17 @@ class ResearchState(TypedDict, total=False):
     # 可选股票代码，用于把检索和工具查询限定在指定公司。
     code: str
 
+    # 写：入口/API 或后续实体解析节点
+    # 读：retrieve、act、compose
+    # 多公司对比时的股票代码列表；当前单公司流程继续使用 code，
+    # 多公司扩展优先读取 codes，避免后续单值改列表导致全链路改动。
+    codes: list[str]
+
+    # 写：入口/API 或后续时间范围解析节点
+    # 读：retrieve、act、verify、compose
+    # 统一承载年度、报告期和默认时间口径说明；当前流程暂不强制填充。
+    time_scope: TimeScope
+
     # 写：router
     # 读：planner
     # 意图分类结果：fact / compare / analyze / screen / backtest。
@@ -150,8 +225,9 @@ class ResearchState(TypedDict, total=False):
 
     # 写：act
     # 读：compose、verify、前端、评测
-    # 工具调用记录与结果，包含工具名、参数、结果/错误、耗时等字段。
-    tool_results: Annotated[list[dict[str, Any]], append_list]
+    # 工具调用记录与结果，按 ToolResult 结构记录工具名、公司代码、
+    # 报告期、参数、结果/错误和耗时等字段。
+    tool_results: Annotated[list[ToolResult], append_list]
 
     # 写：retrieve（compose/verify 可按需补充或校验）
     # 读：verify、compose、前端
@@ -177,6 +253,8 @@ class ResearchState(TypedDict, total=False):
 __all__ = [
     "PlanStep",
     "ResearchState",
+    "TimeScope",
+    "ToolResult",
     "append_list",
     "merge_usage",
 ]

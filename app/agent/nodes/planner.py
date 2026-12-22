@@ -12,6 +12,7 @@ Planner 接收 router 写入的 ``intent``，输出结构化计划 ``plan``：
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
 from app.agent.nodes.router import DEFAULT_INTENT, INTENT_LABELS
@@ -161,15 +162,21 @@ def _clone_plan(intent: str) -> list[PlanStep]:
     ----
     list[PlanStep]
         新列表；其中每个元素都是新 dict，调用方修改不会影响模块常量。
+        如果步骤携带可选的 ``args`` 字典，会一并做浅拷贝保留下来，
+        供后续多公司/多年度的动态计划使用。
     """
-    return [
-        {
+    cloned: list[PlanStep] = []
+    for item in _INTENT_PLANS[intent]:
+        step: PlanStep = {
             "step": item["step"],
             "tool": item["tool"],
             "reason": item["reason"],
         }
-        for item in _INTENT_PLANS[intent]
-    ]
+        args = item.get("args")
+        if args is not None:
+            step["args"] = deepcopy(args)
+        cloned.append(step)
+    return cloned
 
 
 def plan(state: ResearchState) -> dict[str, Any]:
@@ -192,7 +199,7 @@ def plan(state: ResearchState) -> dict[str, Any]:
     - 不修改传入的 state；
     - 每次调用都返回全新的列表和字典，避免共享常量被污染；
     - 当前计划只依赖意图，不解析问题实体；后续可在保持计划结构
-      兼容的前提下扩展为动态规划。
+      兼容的前提下，读取 state.time_scope / state.codes 扩展为动态规划。
     """
     raw_intent = state.get("intent")
     intent = (

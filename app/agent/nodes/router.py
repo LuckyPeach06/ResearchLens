@@ -93,7 +93,15 @@ _ANALYZE_KEYWORDS = (
     "财务状况",
     "投资价值",
     "质量",
+    "趋势",
+    "走势",
+    "历年",
+    "近年",
+    "变化",
 )
+
+# 相对年份区间表达（如“近 3 年”“近5年”），归类为 analyze。
+_TREND_PATTERN = re.compile(r"近\s*\d+\s*年")
 
 # 事实查询类关键词（具体数字、时间、是否存在等）。
 _FACT_KEYWORDS = (
@@ -183,6 +191,9 @@ def _by_rule(question: str) -> str | None:
         return "screen"
 
     if any(keyword in lowered for keyword in _ANALYZE_KEYWORDS):
+        return "analyze"
+
+    if _TREND_PATTERN.search(question):
         return "analyze"
 
     if any(keyword in lowered for keyword in _FACT_KEYWORDS):

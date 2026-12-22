@@ -19,6 +19,8 @@ from langgraph.graph import END, START, StateGraph
 from app.agent.state import (
     PlanStep,
     ResearchState,
+    TimeScope,
+    ToolResult,
     append_list,
     merge_usage,
 )
@@ -36,12 +38,39 @@ REQUIRED_STATE_FIELDS = {
 
 
 def test_research_state_declares_required_fields():
-    """ResearchState 和 PlanStep 的字段定义完整。"""
+    """ResearchState 和预留类型字段定义完整。"""
     assert REQUIRED_STATE_FIELDS <= set(ResearchState.__annotations__)
-    assert {"intent", "code", "trace_id", "usage"} <= set(
-        ResearchState.__annotations__
-    )
-    assert set(PlanStep.__annotations__) == {"step", "tool", "reason"}
+    assert {
+        "intent",
+        "code",
+        "codes",
+        "time_scope",
+        "trace_id",
+        "usage",
+    } <= set(ResearchState.__annotations__)
+    assert set(PlanStep.__annotations__) == {
+        "step",
+        "tool",
+        "reason",
+        "args",
+    }
+    assert "args" in PlanStep.__optional_keys__
+    assert set(TimeScope.__annotations__) == {
+        "mode",
+        "years",
+        "periods",
+        "assumption",
+    }
+    assert {
+        "tool",
+        "code",
+        "period",
+        "args",
+        "result",
+        "status",
+        "error",
+        "duration_ms",
+    } <= set(ToolResult.__annotations__)
 
 
 def test_append_list_merges_without_mutating_inputs():
@@ -90,6 +119,50 @@ def test_merge_usage_accumulates_numeric_values_without_mutation():
     assert old["model"] == "model-a"
     assert merge_usage(None, {"a": 1}) == {"a": 1}
     assert merge_usage({"a": 1}, None) == {"a": 1}
+
+
+def test_structural_reservation_fields_can_be_written_and_read():
+    """codes / time_scope / ToolResult 预留字段可被节点读写并合并。"""
+    time_scope: TimeScope = {
+        "mode": "explicit",
+        "years": [2025],
+        "periods": ["2025-12-31"],
+        "assumption": "",
+    }
+
+    def write_node(state: ResearchState) -> dict[str, Any]:
+        assert state["question"] == "对比两家公司 2025 年盈利能力"
+        return {
+            "codes": ["601088", "600519"],
+            "time_scope": time_scope,
+            "tool_results": [
+                {
+                    "tool": "calc_metrics",
+                    "code": "601088",
+                    "period": "2025-12-31",
+                    "args": {"metrics": ["roe"]},
+                    "result": {"roe": {"value": 0.2}},
+                    "status": "ok",
+                    "error": None,
+                    "duration_ms": 12.5,
+                }
+            ],
+        }
+
+    graph = StateGraph(ResearchState)
+    graph.add_node("write", write_node)
+    graph.add_edge(START, "write")
+    graph.add_edge("write", END)
+
+    result = graph.compile().invoke(
+        {"question": "对比两家公司 2025 年盈利能力"}
+    )
+
+    assert result["codes"] == ["601088", "600519"]
+    assert result["time_scope"] == time_scope
+    assert result["tool_results"][0]["code"] == "601088"
+    assert result["tool_results"][0]["period"] == "2025-12-31"
+    assert result["tool_results"][0]["status"] == "ok"
 
 
 def test_state_fields_can_be_read_and_written_by_graph_nodes():
