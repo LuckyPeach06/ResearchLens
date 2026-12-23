@@ -1,0 +1,113 @@
+"""工作流图短期记忆（checkpointer）测试。
+
+不调用 LLM、数据库或外部检索服务，全部使用 mock 节点。覆盖：
+
+1. 同一 thread_id 多轮调用保留 messages 历史，并重置本轮临时字段；
+2. 不同 thread_id 的状态互相隔离；
+3. 默认使用 InMemorySaver，且支持从外部注入 checkpointer；
+4. 缺少 thread_id 时调用报错。
+"""
+
+from __future__ import annotations
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.agent.graph import build_graph
+
+
+def _thread_config(thread_id: str) -> dict:
+    """构造带 thread_id 的 LangGraph 调用配置。"""
+    return {"configurable": {"thread_id": thread_id}}
+
+
+def test_same_thread_keeps_messages_and_resets_turn_fields():
+    """同一 thread 连续两轮保留消息历史，本轮 docs/citations 不跨轮累积。"""
+    graph = build_graph()
+    config = _thread_config("thread-multi-turn")
+
+    graph.invoke({"question": "第一轮问题"}, config=config)
+    graph.invoke({"question": "第二轮问题"}, config=config)
+
+    state = graph.get_state(config).values
+
+    messages = state["messages"]
+    assert [type(message) for message in messages] == [
+        HumanMessage,
+        AIMessage,
+        HumanMessage,
+        AIMessage,
+    ]
+    assert messages[0].content == "第一轮问题"
+    assert "第一轮问题" in messages[1].content
+    assert messages[2].content == "第二轮问题"
+    assert "第二轮问题" in messages[3].content
+
+    # prepare_turn 使用 Overwrite 清空本轮临时字段，第二轮只保留本轮结果。
+    assert len(state["docs"]) == 1
+    assert len(state["citations"]) == 1
+    assert state["tool_results"] == []
+    assert state["notices"] == []
+    assert state["question"] == "第二轮问题"
+    assert "第二轮问题" in state["answer"]
+
+
+def test_different_threads_are_isolated():
+    """不同 thread_id 的状态、消息历史和本轮结果互相隔离。"""
+    graph = build_graph()
+    first_config = _thread_config("thread-a")
+    second_config = _thread_config("thread-b")
+
+    graph.invoke({"question": "A 的第一轮"}, config=first_config)
+    graph.invoke({"question": "A 的第二轮"}, config=first_config)
+    graph.invoke({"question": "B 的第一轮"}, config=second_config)
+
+    first_state = graph.get_state(first_config).values
+    second_state = graph.get_state(second_config).values
+
+    assert len(first_state["messages"]) == 4
+    assert [message.content for message in first_state["messages"][::2]] == [
+        "A 的第一轮",
+        "A 的第二轮",
+    ]
+    assert first_state["question"] == "A 的第二轮"
+    assert len(first_state["docs"]) == 1
+
+    assert len(second_state["messages"]) == 2
+    assert second_state["messages"][0].content == "B 的第一轮"
+    assert second_state["messages"][1].content.startswith("[mock answer]")
+    assert second_state["question"] == "B 的第一轮"
+    assert len(second_state["docs"]) == 1
+    assert "B 的第一轮" in second_state["answer"]
+    assert "A 的第一轮" not in second_state["answer"]
+
+
+def test_build_graph_uses_in_memory_saver_by_default():
+    """默认创建的图使用 InMemorySaver 作为 checkpointer。"""
+    graph = build_graph()
+
+    assert isinstance(graph.checkpointer, InMemorySaver)
+
+
+def test_build_graph_accepts_injected_checkpointer():
+    """传入自定义 checkpointer 时直接使用该实例。"""
+    saver = InMemorySaver()
+    graph = build_graph(checkpointer=saver)
+
+    assert graph.checkpointer is saver
+
+    config = _thread_config("thread-injected")
+    result = graph.invoke({"question": "注入 saver 的测试问题"}, config=config)
+
+    assert result["docs"]
+    assert result["citations"]
+    assert result["answer"]
+
+
+def test_invoke_without_thread_id_raises_value_error():
+    """带 checkpointer 的图调用时必须提供 thread_id。"""
+    graph = build_graph()
+
+    with pytest.raises(ValueError, match="thread_id"):
+        graph.invoke({"question": "缺少 thread_id 的调用"})
