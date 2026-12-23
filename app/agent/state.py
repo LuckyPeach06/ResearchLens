@@ -249,6 +249,11 @@ class ResearchState(TypedDict, total=False):
     # 记录 token 用量、耗时等数值统计，使用 merge_usage 累加。
     usage: Annotated[dict[str, Any], merge_usage]
 
+    # 写：retrieve（后续 act 降级、verify 不通过等节点也可追加）
+    # 读：compose、前端、评测
+    # 面向用户的提示信息，例如检索为空或问题缺少有效文本；使用 append_list
+    # 追加，避免覆盖其他节点写入的提示。
+    notices: Annotated[list[str], append_list]
 
 __all__ = [
     "PlanStep",

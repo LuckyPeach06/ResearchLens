@@ -4,7 +4,7 @@
 
 1. 节点可以读取初始 ``question`` 并写入其他状态字段；
 2. ``messages`` 通过 ``add_messages`` 累积而不是覆盖；
-3. ``docs / tool_results / citations`` 通过 ``append_list`` 跨节点累积；
+3. ``docs / tool_results / citations / notices`` 通过 ``append_list`` 跨节点累积；
 4. ``usage`` 通过 ``merge_usage`` 对数值统计项求和；
 5. 只传 ``question`` 即可启动图（``total=False`` 的可选字段语义）。
 """
@@ -33,6 +33,7 @@ REQUIRED_STATE_FIELDS = {
     "docs",
     "tool_results",
     "citations",
+    "notices",
     "answer",
 }
 
@@ -182,6 +183,7 @@ def test_state_fields_can_be_read_and_written_by_graph_nodes():
             "docs": [{"doc_id": "doc-1", "page": 3, "text": "营业收入..."}],
             "tool_results": [{"tool": "get_financials", "status": "ok"}],
             "citations": [{"doc_id": "doc-1", "page": 3}],
+            "notices": ["检索到 1 条相关公告片段"],
             "answer": "根据年报，营业收入为……",
             "trace_id": "trace-001",
             "usage": {"prompt_tokens": 10, "completion_tokens": 5},
@@ -207,6 +209,7 @@ def test_state_fields_can_be_read_and_written_by_graph_nodes():
         {"tool": "get_financials", "status": "ok"}
     ]
     assert result["citations"] == [{"doc_id": "doc-1", "page": 3}]
+    assert result["notices"] == ["检索到 1 条相关公告片段"]
     assert result["answer"] == "根据年报，营业收入为……"
     assert result["trace_id"] == "trace-001"
     assert result["usage"] == {"prompt_tokens": 10, "completion_tokens": 5}
@@ -244,7 +247,7 @@ def test_messages_accumulate_with_add_messages_reducer():
 
 
 def test_append_and_usage_reducers_merge_across_graph_nodes():
-    """docs/citations/usage 等累积字段能跨节点合并，且初始状态可从 question 开始。"""
+    """docs/citations/notices/usage 等累积字段能跨节点合并，且初始状态可从 question 开始。"""
 
     def first_node(state: ResearchState) -> dict[str, Any]:
         assert state.get("docs", []) == []
@@ -252,15 +255,18 @@ def test_append_and_usage_reducers_merge_across_graph_nodes():
             "docs": [{"doc_id": "doc-1"}],
             "tool_results": [{"tool": "calc_metrics", "status": "ok"}],
             "citations": [{"doc_id": "doc-1", "page": 1}],
+            "notices": ["第一条提示"],
             "usage": {"prompt_tokens": 10, "completion_tokens": 2},
         }
 
     def second_node(state: ResearchState) -> dict[str, Any]:
         assert state["docs"] == [{"doc_id": "doc-1"}]
+        assert state["notices"] == ["第一条提示"]
         return {
             "docs": [{"doc_id": "doc-2"}],
             "tool_results": [{"tool": "get_financials", "status": "ok"}],
             "citations": [{"doc_id": "doc-2", "page": 2}],
+            "notices": ["第二条提示"],
             "usage": {"prompt_tokens": 5, "completion_tokens": 3},
         }
 
@@ -282,6 +288,7 @@ def test_append_and_usage_reducers_merge_across_graph_nodes():
         {"doc_id": "doc-1", "page": 1},
         {"doc_id": "doc-2", "page": 2},
     ]
+    assert result["notices"] == ["第一条提示", "第二条提示"]
     assert result["usage"] == {
         "prompt_tokens": 15,
         "completion_tokens": 5,
