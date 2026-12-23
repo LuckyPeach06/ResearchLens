@@ -48,6 +48,10 @@ def test_research_state_declares_required_fields():
         "time_scope",
         "trace_id",
         "usage",
+        "retry_count",
+        "verify_passed",
+        "verify_errors",
+        "retry_target",
     } <= set(ResearchState.__annotations__)
     assert set(PlanStep.__annotations__) == {
         "step",
@@ -185,6 +189,10 @@ def test_state_fields_can_be_read_and_written_by_graph_nodes():
             "citations": [{"doc_id": "doc-1", "page": 3}],
             "notices": ["检索到 1 条相关公告片段"],
             "answer": "根据年报，营业收入为……",
+            "retry_count": 1,
+            "verify_passed": True,
+            "verify_errors": [],
+            "retry_target": "",
             "trace_id": "trace-001",
             "usage": {"prompt_tokens": 10, "completion_tokens": 5},
         }
@@ -211,6 +219,10 @@ def test_state_fields_can_be_read_and_written_by_graph_nodes():
     assert result["citations"] == [{"doc_id": "doc-1", "page": 3}]
     assert result["notices"] == ["检索到 1 条相关公告片段"]
     assert result["answer"] == "根据年报，营业收入为……"
+    assert result["retry_count"] == 1
+    assert result["verify_passed"] is True
+    assert result["verify_errors"] == []
+    assert result["retry_target"] == ""
     assert result["trace_id"] == "trace-001"
     assert result["usage"] == {"prompt_tokens": 10, "completion_tokens": 5}
 

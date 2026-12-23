@@ -255,6 +255,26 @@ class ResearchState(TypedDict, total=False):
     # 追加，避免覆盖其他节点写入的提示。
     notices: Annotated[list[str], append_list]
 
+    # 写：prepare_turn 每轮重置为 0，prepare_retry 每次重试 +1
+    # 读：路由函数（判断是否还有重试次数）、compose/评测
+    # 本轮已经重试的次数；达到上限后不再回环，直接结束。
+    retry_count: int
+
+    # 写：verify
+    # 读：路由函数、compose/前端
+    # 最近一次校验是否通过。
+    verify_passed: bool
+
+    # 写：verify
+    # 读：路由函数、后续重试与调试
+    # 最近一次校验未通过的原因列表；每次校验覆盖为最新结果，不做跨轮累积。
+    verify_errors: list[str]
+
+    # 写：verify
+    # 读：路由函数、prepare_retry
+    # 校验失败后应回到的阶段："retrieve" 或 "act"；校验通过时为空字符串。
+    retry_target: str
+
 __all__ = [
     "PlanStep",
     "ResearchState",

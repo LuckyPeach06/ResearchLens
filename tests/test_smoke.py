@@ -1,7 +1,40 @@
+import app.agent.graph as graph_module
 from app.agent.graph import build_graph
 
 
-def test_graph_runs():
+def test_graph_runs(monkeypatch):
+    monkeypatch.setattr(graph_module, "router", lambda state: {"intent": "fact"})
+    monkeypatch.setattr(
+        graph_module,
+        "plan_node",
+        lambda state: {
+            "plan": [
+                {
+                    "step": "retrieve",
+                    "tool": "search_disclosures",
+                    "reason": "smoke 检索",
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(graph_module, "parse_params", lambda state: {})
+
+    def fake_retrieve(state):
+        question = state.get("question", "")
+        return {
+            "docs": [
+                {
+                    "doc_id": "mock-001",
+                    "text": f"（mock 检索结果）与「{question}」相关的财报片段。",
+                    "score": 0.9,
+                }
+            ],
+            "citations": [{"doc_id": "mock-001", "page": 1}],
+        }
+
+    monkeypatch.setattr(graph_module, "retrieve_node", fake_retrieve)
+    monkeypatch.setattr(graph_module, "act_node", lambda state: {"tool_results": []})
+
     result = build_graph().invoke(
         {"question": "测试问题"},
         config={"configurable": {"thread_id": "smoke-1"}},

@@ -14,7 +14,44 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
+import app.agent.graph as graph_module
 from app.agent.graph import build_graph
+
+
+@pytest.fixture(autouse=True)
+def _stub_graph_nodes(monkeypatch):
+    """为图测试提供离线节点 stub，避免访问 LLM、检索服务与真实数据库。"""
+    monkeypatch.setattr(graph_module, "router", lambda state: {"intent": "fact"})
+    monkeypatch.setattr(
+        graph_module,
+        "plan_node",
+        lambda state: {
+            "plan": [
+                {
+                    "step": "retrieve",
+                    "tool": "search_disclosures",
+                    "reason": "mock 检索",
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(graph_module, "parse_params", lambda state: {})
+
+    def fake_retrieve(state):
+        question = state.get("question", "")
+        return {
+            "docs": [
+                {
+                    "doc_id": "mock-001",
+                    "text": f"（mock 检索结果）与「{question}」相关的财报片段。",
+                    "score": 0.9,
+                }
+            ],
+            "citations": [{"doc_id": "mock-001", "page": 1}],
+        }
+
+    monkeypatch.setattr(graph_module, "retrieve_node", fake_retrieve)
+    monkeypatch.setattr(graph_module, "act_node", lambda state: {"tool_results": []})
 
 
 def _thread_config(thread_id: str) -> dict:
