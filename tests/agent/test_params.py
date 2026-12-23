@@ -1,0 +1,579 @@
+"""参数解析节点测试。
+
+参数解析使用确定性规则，不调用 LLM；默认最新年报期通过 monkeypatch
+替换 ``_load_latest_annual_period``，测试不访问真实 DuckDB。覆盖：
+
+1. 公司名称/股票代码识别与多家公司场景；
+2. 显式年份、报告类型、默认最新年报期、筛选类不设默认期、近 N 年不展开；
+3. 指标别名、去重顺序与默认全部指标；
+4. 筛选条件的比较词、百分数换算与 limit；
+5. 各工具 args 填充、已有 args 优先、非 act 步骤与未知工具保持不变；
+6. 不修改入参 state；空问题返回空增量；
+7. 在 LangGraph 最小图中 planner → parse_params → 下游可读到带参计划。
+"""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from typing import Any
+
+import pytest
+from langgraph.graph import END, START, StateGraph
+
+import app.agent.nodes.params as params_module
+from app.agent.nodes.params import parse_params
+from app.agent.nodes.planner import plan as plan_node
+from app.agent.state import ResearchState
+from app.tools.metrics import SUPPORTED_METRICS
+
+
+@pytest.fixture(autouse=True)
+def _stub_latest_annual_period(monkeypatch):
+    """默认把最新年报期固定为 2025-12-31，避免测试访问真实数据库。"""
+    monkeypatch.setattr(
+        params_module,
+        "_load_latest_annual_period",
+        lambda: "2025-12-31",
+    )
+
+
+def _fact_plan() -> list[dict[str, Any]]:
+    """构造最小的 fact 计划，包含 retrieve / act / compose 步骤。"""
+    return [
+        {
+            "step": "retrieve",
+            "tool": "search_disclosures",
+            "reason": "检索公告/年报原文",
+        },
+        {
+            "step": "act",
+            "tool": "get_financials",
+            "reason": "查询财务原始科目",
+        },
+        {
+            "step": "act",
+            "tool": "calc_metrics",
+            "reason": "计算财务指标",
+        },
+        {
+            "step": "compose",
+            "tool": None,
+            "reason": "生成带引用答案",
+        },
+    ]
+
+
+def _screen_plan() -> list[dict[str, Any]]:
+    """构造最小的 screen 计划。"""
+    return [
+        {
+            "step": "act",
+            "tool": "screen_stocks",
+            "reason": "按条件筛选股票",
+        },
+        {
+            "step": "compose",
+            "tool": None,
+            "reason": "整理筛选结果",
+        },
+    ]
+
+
+def _step_args(result: dict[str, Any], tool: str) -> dict[str, Any]:
+    """从解析结果的新计划中取出指定 act 工具的 args。"""
+    for step in result["plan"]:
+        if step.get("step") == "act" and step.get("tool") == tool:
+            return step.get("args", {})
+    raise AssertionError(f"计划中未找到 act 工具：{tool}")
+
+
+# ---------------------------------------------------------------------------
+# 公司代码解析
+# ---------------------------------------------------------------------------
+
+def test_parse_company_name_to_single_code():
+    """问题中出现股票池公司全称时解析出单一代码并写入 code/codes。"""
+    result = parse_params(
+        {
+            "question": "中国神华 2025 年 ROE 是多少？",
+            "intent": "fact",
+            "plan": _fact_plan(),
+        }
+    )
+
+    assert result["code"] == "601088"
+    assert result["codes"] == ["601088"]
+
+
+def test_parse_explicit_stock_code():
+    """问题中直接出现 6 位股票代码时优先识别为代码。"""
+    result = parse_params(
+        {
+            "question": "600519 2025 年 ROE 是多少？",
+            "intent": "fact",
+            "plan": _fact_plan(),
+        }
+    )
+
+    assert result["code"] == "600519"
+    assert result["codes"] == ["600519"]
+
+
+def test_parse_name_and_code_of_same_company_is_deduplicated():
+    """公司名称与对应代码同时出现时只保留一个代码。"""
+    result = parse_params(
+        {
+            "question": "中国神华（601088）2025 年 ROE 是多少？",
+            "intent": "fact",
+            "plan": _fact_plan(),
+        }
+    )
+
+    assert result["code"] == "601088"
+    assert result["codes"] == ["601088"]
+
+
+def test_parse_multiple_companies_populates_codes_without_code():
+    """多家公司按出现顺序写入 codes，不写单一 code，也不给工具填 code。"""
+    result = parse_params(
+        {
+            "question": "对比中国神华和贵州茅台的毛利率",
+            "intent": "compare",
+            "plan": _fact_plan(),
+        }
+    )
+
+    assert result["codes"] == ["601088", "600519"]
+    assert "code" not in result
+
+    calc_args = _step_args(result, "calc_metrics")
+    assert "code" not in calc_args
+    assert calc_args["metrics"] == ["gross_margin"]
+    assert calc_args["period"] == "2025-12-31"
+    assert _step_args(result, "get_financials") == {}
+
+
+def test_parse_falls_back_to_state_code_when_question_has_no_company():
+    """问题中没有公司时沿用调用方传入的 state.code。"""
+    result = parse_params(
+        {
+            "question": "2025 年 ROE 是多少？",
+            "code": " 600519 ",
+            "intent": "fact",
+            "plan": _fact_plan(),
+        }
+    )
+
+    assert result["code"] == "600519"
+    assert result["codes"] == ["600519"]
+    assert _step_args(result, "calc_metrics")["code"] == "600519"
+
+
+def test_parse_without_company_does_not_write_code_fields():
+    """问题和 state 都没有公司时，不写 code/codes，工具参数也不填 code。"""
+    result = parse_params(
+        {
+            "question": "找出 ROE 大于 10% 的股票",
+            "intent": "screen",
+            "plan": _screen_plan(),
+        }
+    )
+
+    assert "code" not in result
+    assert "codes" not in result
+    screen_args = _step_args(result, "screen_stocks")
+    assert "code" not in screen_args
+
+
+# ---------------------------------------------------------------------------
+# 时间范围解析
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("question", "expected_period"),
+    [
+        ("中国神华 2025 年 ROE 是多少？", "2025-12-31"),
+        ("中国神华 2025 年度 ROE 是多少？", "2025-12-31"),
+        ("中国神华 2025 年一季报 ROE 是多少？", "2025-03-31"),
+        ("中国神华 2025 年半年报 ROE 是多少？", "2025-06-30"),
+        ("中国神华 2025 年中报 ROE 是多少？", "2025-06-30"),
+        ("中国神华 2025 年三季报 ROE 是多少？", "2025-09-30"),
+    ],
+)
+def test_parse_explicit_year_and_report_type(question, expected_period):
+    """显式年份按报告类型映射到对应报告期，默认按年报 12-31。"""
+    result = parse_params({"question": question, "intent": "fact"})
+
+    assert result["time_scope"] == {
+        "mode": "explicit",
+        "years": [2025],
+        "periods": [expected_period],
+        "assumption": "",
+    }
+
+
+def test_parse_default_latest_annual_period_with_assumption():
+    """非筛选问题未指定时间时默认使用最新年报期，并记录口径说明。"""
+    result = parse_params(
+        {
+            "question": "中国神华的盈利能力怎么样？",
+            "intent": "analyze",
+            "plan": _fact_plan(),
+        }
+    )
+
+    assert result["time_scope"] == {
+        "mode": "latest_annual",
+        "years": [2025],
+        "periods": ["2025-12-31"],
+        "assumption": "未指定时间范围，默认使用最新年报期 2025-12-31",
+    }
+    assert _step_args(result, "calc_metrics")["period"] == "2025-12-31"
+
+
+def test_parse_default_latest_annual_skipped_when_db_unavailable(monkeypatch):
+    """无法取得最新年报期时不写 time_scope，不中断参数解析。"""
+    monkeypatch.setattr(
+        params_module,
+        "_load_latest_annual_period",
+        lambda: None,
+    )
+
+    result = parse_params(
+        {
+            "question": "中国神华的盈利能力怎么样？",
+            "intent": "analyze",
+            "plan": _fact_plan(),
+        }
+    )
+
+    assert "time_scope" not in result
+    assert "period" not in _step_args(result, "calc_metrics")
+
+
+def test_parse_screen_without_year_uses_tool_default_period():
+    """筛选类问题未指定年份时不设默认时间范围，也不给工具传 period。"""
+    result = parse_params(
+        {
+            "question": "找出 ROE 大于 10% 的股票",
+            "intent": "screen",
+            "plan": _screen_plan(),
+        }
+    )
+
+    assert "time_scope" not in result
+    assert "period" not in _step_args(result, "screen_stocks")
+
+
+def test_parse_screen_with_explicit_year_sets_period():
+    """筛选类问题显式给出年份时，按对应年报期筛选。"""
+    result = parse_params(
+        {
+            "question": "找出 2025 年 ROE 大于 10% 的股票",
+            "intent": "screen",
+            "plan": _screen_plan(),
+        }
+    )
+
+    assert result["time_scope"]["mode"] == "explicit"
+    assert result["time_scope"]["periods"] == ["2025-12-31"]
+    assert _step_args(result, "screen_stocks")["period"] == "2025-12-31"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "分析中国神华近 5 年 ROE 走势",
+        "对比中国神华 2021-2025 年 ROE",
+        "中国神华 2023 年和 2024 年 ROE 分别是多少？",
+    ],
+    ids=["recent-years", "year-range", "multiple-years"],
+)
+def test_parse_multiple_or_range_years_is_not_expanded(question):
+    """多年份/区间/“近 N 年”当前不展开，不写 time_scope。"""
+    result = parse_params({"question": question, "intent": "analyze"})
+
+    assert "time_scope" not in result
+
+
+# ---------------------------------------------------------------------------
+# 指标解析
+# ---------------------------------------------------------------------------
+
+def test_parse_metric_aliases_in_first_seen_order_and_deduplicated():
+    """指标别名映射为标准名，按首次出现顺序去重。"""
+    result = parse_params(
+        {
+            "question": "分析中国神华 2025 年毛利率、ROE 和 ROE 变化",
+            "intent": "analyze",
+            "plan": _fact_plan(),
+        }
+    )
+
+    assert _step_args(result, "calc_metrics")["metrics"] == [
+        "gross_margin",
+        "roe",
+    ]
+
+
+def test_parse_defaults_to_all_supported_metrics_when_none_mentioned():
+    """问题未提到指标时，calc_metrics 默认使用全部支持指标。"""
+    result = parse_params(
+        {
+            "question": "中国神华 2025 年营收多少？",
+            "intent": "fact",
+            "plan": _fact_plan(),
+        }
+    )
+
+    assert _step_args(result, "calc_metrics")["metrics"] == list(
+        SUPPORTED_METRICS
+    )
+
+
+# ---------------------------------------------------------------------------
+# 筛选条件解析
+# ---------------------------------------------------------------------------
+
+def test_parse_screen_filters_and_limit():
+    """解析多个筛选条件、百分数换算以及前 N 只限制。"""
+    result = parse_params(
+        {
+            "question": "找出 ROE 大于 10%、PE 小于 20 的股票，前 5 只",
+            "intent": "screen",
+            "plan": _screen_plan(),
+        }
+    )
+
+    assert _step_args(result, "screen_stocks") == {
+        "filters": [
+            {"metric": "roe", "op": ">", "value": 0.1},
+            {"metric": "pe", "op": "<", "value": 20.0},
+        ],
+        "limit": 5,
+    }
+
+
+@pytest.mark.parametrize(
+    ("condition", "expected_filter"),
+    [
+        ("ROE 大于 10%", {"metric": "roe", "op": ">", "value": 0.1}),
+        ("ROE 不低于 10%", {"metric": "roe", "op": ">=", "value": 0.1}),
+        ("ROE 10% 以上", {"metric": "roe", "op": ">=", "value": 0.1}),
+        ("毛利率 30% 以上", {"metric": "gross_margin", "op": ">=", "value": 0.3}),
+        ("PE 低于 20", {"metric": "pe", "op": "<", "value": 20.0}),
+        ("PE 不超过 20", {"metric": "pe", "op": "<=", "value": 20.0}),
+        ("PE 20 以下", {"metric": "pe", "op": "<=", "value": 20.0}),
+        ("PB 等于 2", {"metric": "pb", "op": "==", "value": 2.0}),
+        ("PB 不等于 2", {"metric": "pb", "op": "!=", "value": 2.0}),
+    ],
+)
+def test_parse_filter_operators(condition, expected_filter):
+    """常见比较词和后缀写法映射为工具层比较符，比率类指标 % 换算为小数。"""
+    result = parse_params(
+        {
+            "question": f"筛选 {condition} 的股票",
+            "intent": "screen",
+            "plan": _screen_plan(),
+        }
+    )
+
+    assert _step_args(result, "screen_stocks")["filters"] == [expected_filter]
+
+
+def test_parse_screen_without_filters_leaves_args_empty():
+    """未识别到筛选条件时不造参数，由工具校验失败后降级。"""
+    result = parse_params(
+        {
+            "question": "帮我筛选一下股票",
+            "intent": "screen",
+            "plan": _screen_plan(),
+        }
+    )
+
+    assert "args" not in result["plan"][0]
+
+
+@pytest.mark.parametrize(
+    ("question", "expected_limit"),
+    [
+        ("找出 ROE 大于 10% 的股票，前 10 只", 10),
+        ("找出 ROE 大于 10% 的股票 top 8", 8),
+        ("找出 ROE 大于 10% 的股票 limit=6", 6),
+    ],
+)
+def test_parse_screen_limit_variants(question, expected_limit):
+    """支持“前 N 只 / top N / limit=N”三种数量写法。"""
+    result = parse_params(
+        {
+            "question": question,
+            "intent": "screen",
+            "plan": _screen_plan(),
+        }
+    )
+
+    assert _step_args(result, "screen_stocks")["limit"] == expected_limit
+
+
+# ---------------------------------------------------------------------------
+# 计划 args 填充与状态保护
+# ---------------------------------------------------------------------------
+
+def test_parse_fills_get_financials_periods_when_mentioned():
+    """问题提到“最近 N 期”时填充 get_financials 的 periods 参数。"""
+    result = parse_params(
+        {
+            "question": "查询中国神华最近 6 期财务数据",
+            "intent": "fact",
+            "plan": _fact_plan(),
+        }
+    )
+
+    assert _step_args(result, "get_financials") == {
+        "code": "601088",
+        "periods": 6,
+    }
+
+
+def test_parse_get_financials_omits_periods_by_default():
+    """未提到期数时不传 periods，使用 get_financials 默认值。"""
+    result = parse_params(
+        {
+            "question": "中国神华 2025 年营收多少？",
+            "intent": "fact",
+            "plan": _fact_plan(),
+        }
+    )
+
+    assert _step_args(result, "get_financials") == {"code": "601088"}
+
+
+def test_parse_existing_step_args_take_precedence():
+    """计划步骤已有 args 时优先保留，解析结果只补充缺失字段。"""
+    plan = [
+        {
+            "step": "act",
+            "tool": "calc_metrics",
+            "reason": "指标计算",
+            "args": {"metrics": ["pe"], "period": "2023-12-31"},
+        }
+    ]
+
+    result = parse_params(
+        {
+            "question": "中国神华 2025 年 ROE 是多少？",
+            "intent": "fact",
+            "plan": plan,
+        }
+    )
+
+    assert result["plan"][0]["args"] == {
+        "code": "601088",
+        "metrics": ["pe"],
+        "period": "2023-12-31",
+    }
+
+
+def test_parse_keeps_non_act_and_unknown_tool_steps_unchanged():
+    """非 act 步骤与未知工具步骤保持原样，不添加 args。"""
+    plan = [
+        {
+            "step": "retrieve",
+            "tool": "search_disclosures",
+            "reason": "检索",
+        },
+        {
+            "step": "act",
+            "tool": "run_factor_backtest",
+            "reason": "回测工具尚未接入",
+        },
+        {
+            "step": "compose",
+            "tool": None,
+            "reason": "生成答案",
+        },
+    ]
+
+    result = parse_params(
+        {
+            "question": "中国神华 2025 年 ROE 是多少？",
+            "intent": "analyze",
+            "plan": plan,
+        }
+    )
+
+    assert result["plan"] == plan
+    assert all("args" not in step for step in result["plan"])
+
+
+def test_parse_does_not_mutate_input_state_or_plan():
+    """解析过程不修改传入的 state 和计划步骤。"""
+    plan = _fact_plan()
+    state = {
+        "question": "中国神华 2025 年 ROE 和毛利率是多少？",
+        "intent": "fact",
+        "plan": plan,
+        "code": "601088",
+    }
+    original_state = deepcopy(state)
+
+    parse_params(state)
+
+    assert state == original_state
+
+
+@pytest.mark.parametrize(
+    "state",
+    [{}, {"question": None}, {"question": ""}, {"question": "   "}],
+    ids=["missing", "none", "empty", "whitespace"],
+)
+def test_parse_returns_empty_update_for_missing_or_blank_question(state):
+    """问题缺失或空白时返回空增量，不改动状态。"""
+    assert parse_params(state) == {}
+
+
+# ---------------------------------------------------------------------------
+# LangGraph 集成
+# ---------------------------------------------------------------------------
+
+def test_parse_params_node_in_graph_after_planner():
+    """planner → parse_params → 下游节点可读取带 args 的计划与时间范围。"""
+    captured: dict[str, Any] = {}
+
+    def downstream(state: ResearchState) -> dict[str, Any]:
+        captured["plan"] = state["plan"]
+        captured["code"] = state["code"]
+        captured["time_scope"] = state["time_scope"]
+        return {"answer": "下游节点已读取参数"}
+
+    graph = StateGraph(ResearchState)
+    graph.add_node("planner", plan_node)
+    graph.add_node("parse_params", parse_params)
+    graph.add_node("downstream", downstream)
+    graph.add_edge(START, "planner")
+    graph.add_edge("planner", "parse_params")
+    graph.add_edge("parse_params", "downstream")
+    graph.add_edge("downstream", END)
+
+    result = graph.compile().invoke(
+        {
+            "question": "中国神华 2025 年 ROE 和毛利率是多少？",
+            "intent": "fact",
+        }
+    )
+
+    calc_step = next(
+        step for step in captured["plan"] if step.get("tool") == "calc_metrics"
+    )
+    financials_step = next(
+        step for step in captured["plan"] if step.get("tool") == "get_financials"
+    )
+    assert calc_step["args"] == {
+        "code": "601088",
+        "metrics": ["roe", "gross_margin"],
+        "period": "2025-12-31",
+    }
+    assert financials_step["args"] == {"code": "601088"}
+    assert captured["code"] == "601088"
+    assert captured["time_scope"]["periods"] == ["2025-12-31"]
+    assert result["answer"] == "下游节点已读取参数"
