@@ -11,7 +11,10 @@
    ``state.citations`` 的下标 + 1，避免模型伪造引用元数据；
 3. **多轮消息**：同一轮内 compose 被重试时，通过 ``RemoveMessage`` 移除
    上一份草稿 ``AIMessage`` 后再追加最终消息，保证每轮只有一条
-   ``AIMessage`` 进入对话历史。
+   ``AIMessage`` 进入对话历史；
+4. **会话历史**：会话内滚动摘要与最近对话经 ``app.agent.memory`` 格式化
+   后注入 Prompt，仅用于理解指代、用户偏好和时间口径；Prompt 明确约束
+   历史不能作为本轮数字或事实依据，verify 的校验范围仍只认本轮证据。
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 
+from app.agent.memory import format_memory_context, previous_turn_messages
 from app.agent.prompts import render_prompt
 from app.agent.state import ResearchState
 from app.llm import invoke_llm
@@ -254,6 +258,36 @@ def _format_notices(notices: list[str] | None) -> str:
     return "\n".join(lines) if lines else "无"
 
 
+def _build_memory_context(state: ResearchState) -> str:
+    """构造注入 Compose Prompt 的会话历史上下文。
+
+    参数
+    ----
+    state:
+        LangGraph 共享状态；读取 ``memory_summary`` 和 ``messages``。
+
+    返回
+    ----
+    str
+        由 ``app.agent.memory.format_memory_context`` 生成的记忆上下文：
+        有滚动摘要时包含“历史摘要”段，有更早轮次消息时包含“最近对话”
+        段；两者都为空时返回 ``"无"``。最终长度受历史 token 预算硬截断。
+
+    说明
+    ----
+    - 通过 ``previous_turn_messages`` 跳过本轮 ``HumanMessage`` 及其后的
+      重试草稿 ``AIMessage``，只把此前轮次作为历史，避免当前问题与草稿
+      被重复当作上下文；
+    - 历史内容只用于理解指代、用户偏好和时间口径，不作为本轮数字/引用
+      证据；该约束由 compose Prompt 模板声明，verify 仍只校验本轮证据。
+    """
+    summary = state.get("memory_summary")
+    raw_messages = state.get("messages")
+    messages = raw_messages if isinstance(raw_messages, (list, tuple)) else []
+    history_messages = previous_turn_messages(messages)
+    return format_memory_context(summary, history_messages)
+
+
 def _build_prompt(state: ResearchState) -> str:
     """根据共享状态构造发送给 LLM 的 Compose Prompt。
 
@@ -261,24 +295,27 @@ def _build_prompt(state: ResearchState) -> str:
     ----
     state:
         LangGraph 共享状态；读取 ``question``、``time_scope.assumption``、
-        ``docs``、``citations``、``tool_results`` 和 ``notices``。
+        ``docs``、``citations``、``tool_results``、``notices``、
+        ``memory_summary`` 和 ``messages``。
 
     返回
     ----
     str
         由注册表中 ``compose`` 模板（默认版本）填充后的完整 Prompt，
-        包含角色规则、用户问题、时间口径、带引用编号的公告片段、
-        工具结果和系统提示。
+        包含角色规则、用户问题、时间口径、会话历史上下文、带引用编号
+        的公告片段、工具结果和系统提示。
 
     说明
     ----
     - Prompt 文本由 ``app.agent.prompts`` 统一管理，节点只负责准备
       模板变量并调用注册表渲染；
+    - 会话历史上下文复用 ``_build_memory_context``，只包含更早轮次与
+      滚动摘要；
     - 公告片段上下文复用 ``_build_docs_context``，确保片段编号与
       ``citations`` 下标 + 1 一致；
     - 工具结果复用 ``_format_tool_results``，只包含成功的工具返回值；
-    - 缺失的问题、口径说明和提示使用明确的占位文案，避免模板出现
-      空白或未替换的占位符。
+    - 缺失的问题、口径说明、历史上下文和提示使用明确的占位文案，
+      避免模板出现空白或未替换的占位符。
     """
     raw_question = state.get("question")
     question = (
@@ -287,6 +324,7 @@ def _build_prompt(state: ResearchState) -> str:
         else "（无）"
     )
     assumption = _extract_assumption(state) or "无特殊说明"
+    memory_context = _build_memory_context(state)
     docs_context = _build_docs_context(
         state.get("docs"),
         state.get("citations"),
@@ -298,6 +336,7 @@ def _build_prompt(state: ResearchState) -> str:
         "compose",
         question=question,
         assumption=assumption,
+        memory_context=memory_context,
         docs_context=docs_context,
         tool_results=tool_results,
         notices=notices,
@@ -418,7 +457,8 @@ def compose(state: ResearchState) -> dict[str, Any]:
     ----
     state:
         LangGraph 共享状态；读取 ``question``、``docs``、``citations``、
-        ``tool_results``、``notices``、``time_scope`` 和 ``messages``。
+        ``tool_results``、``notices``、``time_scope``、``memory_summary``
+        和 ``messages``。
 
     返回
     ----

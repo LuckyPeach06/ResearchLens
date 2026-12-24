@@ -17,6 +17,8 @@ from app.agent.nodes.compose import compose
 from app.agent.nodes.router import router
 from app.agent.prompts import (
     COMPOSE_V1,
+    COMPOSE_V2,
+    MEMORY_SUMMARY_V1,
     ROUTER_V1,
     default_registry,
     diff_prompt,
@@ -42,15 +44,19 @@ def _response(content: str, usage: dict | None = None) -> LLMResponse:
 # 默认注册表与内置模板
 # ---------------------------------------------------------------------------
 
-def test_default_registry_contains_router_and_compose_v1():
-    """默认注册表装配 router、compose 两个内置模板的 v1 版本。"""
-    assert list_prompt_names() == ("router", "compose")
+def test_default_registry_contains_builtin_templates():
+    """默认注册表装配 router、compose（v1/v2）与 memory_summary 模板。"""
+    assert list_prompt_names() == ("router", "compose", "memory_summary")
     assert list_prompt_versions("router") == ("v1",)
-    assert list_prompt_versions("compose") == ("v1",)
+    assert list_prompt_versions("compose") == ("v1", "v2")
+    assert list_prompt_versions("memory_summary") == ("v1",)
     assert default_registry.default_version("router") == "v1"
-    assert default_registry.default_version("compose") == "v1"
+    assert default_registry.default_version("compose") == "v2"
+    assert default_registry.default_version("memory_summary") == "v1"
     assert get_template("router") is ROUTER_V1
-    assert get_template("compose") is COMPOSE_V1
+    assert get_template("compose") is COMPOSE_V2
+    assert get_template("compose", "v1") is COMPOSE_V1
+    assert get_template("memory_summary") is MEMORY_SUMMARY_V1
 
 
 def test_router_v1_template_matches_original_text():
@@ -116,6 +122,78 @@ def test_compose_v1_template_matches_original_text():
     )
 
 
+def test_compose_v2_template_matches_expected_text():
+    """compose:v2 在 v1 基础上增加历史对话变量与约束。"""
+    expected = (
+        "你是 A 股投研分析助手。请严格根据下方提供的本轮公告片段和工具结果"
+        "回答用户问题。\n"
+        "\n"
+        "要求：\n"
+        "1. 只能使用本轮公告片段和工具结果中的信息，不得编造数字或事实；\n"
+        "2. 历史对话仅用于理解指代、用户偏好和时间口径，"
+        "不得把其中的数字或旧结论当作本轮证据；\n"
+        "3. 引用公告片段时在相关句末标注对应编号，例如 [1]；"
+        "只能使用下方公告片段给出的编号；\n"
+        "4. 财务数字使用阿拉伯数字并带单位或百分号，"
+        "与工具结果和公告原文口径一致；\n"
+        "5. 信息不足、工具调用失败或检索为空时，明确说明限制，不要猜测；\n"
+        "6. 不要输出免责声明、参考引用列表、口径说明或“提示”章节，"
+        "这些由系统统一追加；\n"
+        "7. 直接输出结论正文，不要重复用户问题。\n"
+        "\n"
+        "用户问题：\n"
+        "{question}\n"
+        "\n"
+        "时间口径：\n"
+        "{assumption}\n"
+        "\n"
+        "历史对话（仅用于理解上下文和指代）：\n"
+        "{memory_context}\n"
+        "\n"
+        "可用公告片段：\n"
+        "{docs_context}\n"
+        "\n"
+        "工具结果：\n"
+        "{tool_results}\n"
+        "\n"
+        "系统提示：\n"
+        "{notices}"
+    )
+
+    assert COMPOSE_V2.template == expected
+    assert COMPOSE_V2.variables == (
+        "question",
+        "assumption",
+        "memory_context",
+        "docs_context",
+        "tool_results",
+        "notices",
+    )
+    diff = diff_prompt("compose", "v1", "v2")
+    assert diff.startswith("--- compose:v1\n+++ compose:v2\n")
+    assert "+历史对话（仅用于理解上下文和指代）：" in diff
+    assert "+{memory_context}" in diff
+
+
+def test_memory_summary_v1_template_renders_existing_summary_and_messages():
+    """memory_summary:v1 变量齐全，可渲染已有摘要和新增历史对话。"""
+    assert MEMORY_SUMMARY_V1.variables == (
+        "existing_summary",
+        "messages_text",
+    )
+
+    prompt = render_prompt(
+        "memory_summary",
+        existing_summary="用户偏好年报口径",
+        messages_text="用户：中国神华营收多少？",
+    )
+
+    assert "用户偏好年报口径" in prompt
+    assert "用户：中国神华营收多少？" in prompt
+    assert "{existing_summary}" not in prompt
+    assert "{messages_text}" not in prompt
+
+
 def test_router_prompt_renders_question_and_labels():
     """通过默认注册表渲染 router Prompt，包含问题与五类标签。"""
     prompt = render_prompt("router", question="聊聊贵州茅台和五粮液")
@@ -127,11 +205,12 @@ def test_router_prompt_renders_question_and_labels():
 
 
 def test_compose_prompt_renders_all_variables():
-    """通过默认注册表渲染 compose Prompt，替换全部五个变量。"""
+    """通过默认注册表渲染 compose v2 Prompt，替换全部六个变量。"""
     prompt = render_prompt(
         "compose",
         question="中国神华 ROE 多少？",
         assumption="按最新年报",
+        memory_context="最近对话：\n用户：它的毛利率呢？",
         docs_context="[1] 中国神华 2025年 第42页\n<原文>",
         tool_results='{"calc_metrics": {"roe": 0.12}}',
         notices="- 检索结果有限",
@@ -139,12 +218,14 @@ def test_compose_prompt_renders_all_variables():
 
     assert "中国神华 ROE 多少？" in prompt
     assert "按最新年报" in prompt
+    assert "最近对话：\n用户：它的毛利率呢？" in prompt
     assert "[1] 中国神华 2025年 第42页" in prompt
     assert '{"calc_metrics": {"roe": 0.12}}' in prompt
     assert "- 检索结果有限" in prompt
     for placeholder in (
         "{question}",
         "{assumption}",
+        "{memory_context}",
         "{docs_context}",
         "{tool_results}",
         "{notices}",
@@ -228,6 +309,7 @@ def test_compose_node_renders_prompt_through_registry(monkeypatch):
         "values": {
             "question": "中国神华 ROE 多少？",
             "assumption": "按最新年报",
+            "memory_context": "无",
             "docs_context": "无可用公告片段",
             "tool_results": "无",
             "notices": "- 检索结果有限",

@@ -7,7 +7,9 @@
 默认注册表内容
 --------------
 - ``router:v1``：Router 节点 LLM 兜底意图分类；
-- ``compose:v1``：Compose 节点答案生成。
+- ``compose:v1`` / ``compose:v2``：Compose 节点答案生成，v2 增加历史
+  对话上下文变量；
+- ``memory_summary:v1``：会话内历史对话滚动摘要。
 
 后续新增版本时，只需在本包对应模块注册新版本并显式切换默认版本，
 节点代码无需改动。
@@ -15,7 +17,8 @@
 
 from __future__ import annotations
 
-from app.agent.prompts.compose import COMPOSE_V1
+from app.agent.prompts.compose import COMPOSE_V1, COMPOSE_V2
+from app.agent.prompts.memory import MEMORY_SUMMARY_V1
 from app.agent.prompts.registry import PromptRegistry
 from app.agent.prompts.router import ROUTER_V1
 from app.agent.prompts.template import PromptTemplate
@@ -27,6 +30,10 @@ from app.agent.prompts.template import PromptTemplate
 default_registry = PromptRegistry()
 default_registry.register(ROUTER_V1)
 default_registry.register(COMPOSE_V1)
+default_registry.register(COMPOSE_V2)
+default_registry.register(MEMORY_SUMMARY_V1)
+# compose v2 注入会话历史上下文，显式切换为默认版本。
+default_registry.set_default("compose", "v2")
 
 
 def get_template(name: str, version: str | None = None) -> PromptTemplate:
@@ -138,6 +145,8 @@ def list_prompt_versions(name: str) -> tuple[str, ...]:
 
 __all__ = [
     "COMPOSE_V1",
+    "COMPOSE_V2",
+    "MEMORY_SUMMARY_V1",
     "ROUTER_V1",
     "PromptRegistry",
     "PromptTemplate",

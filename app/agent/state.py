@@ -187,6 +187,12 @@ class ResearchState(TypedDict, total=False):
     # 用 add_messages 累加多轮消息，是短期记忆和上下文的基础。
     messages: Annotated[list[Any], add_messages]
 
+    # 写：prepare_turn（历史超出预算时由混合压缩更新）
+    # 读：compose（注入历史摘要，与最近对话一起组成记忆上下文）
+    # 跨轮保留的会话内滚动摘要；短对话未触发压缩时为空字符串，
+    # 只在当前 thread 内有效，不做跨会话持久化。
+    memory_summary: str
+
     # 写：入口/API
     # 读：router、planner、retrieve、compose
     # 当前要处理的用户问题；单独保留便于节点直接读取，不必解析消息列表。

@@ -27,20 +27,25 @@ answer（compose）→ verify（数字回查 + 引用校验）。所有节点均
 4. 每轮开始时 ``prepare_turn`` 用 ``Overwrite`` 清空只属于本轮的证据与
    结果字段（docs / citations / tool_results / notices / answer），并重置
    重试与校验状态，避免上一轮内容污染本轮回答，同时保留 messages 等
-   会话级上下文。
+   会话级上下文；
+5. 会话内记忆压缩：``prepare_turn`` 在追加本轮用户消息前检查上一轮结束时
+   的历史消息与 ``memory_summary``，超出历史 token 预算时保留最近轮原文、
+   把更早消息压缩进滚动摘要，并移除已被摘要的旧消息；摘要 LLM 失败时由
+   ``app.agent.memory`` 内部退回确定性截断兜底，不中断主流程。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, RemoveMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Overwrite
 
+from .memory import HISTORY_TOKEN_BUDGET, compress_history
 from .nodes.act import act as act_node
 from .nodes.compose import compose as answer_node
 from .nodes.params import parse_params
@@ -72,13 +77,13 @@ __all__ = [
 
 
 def prepare_turn(state: ResearchState) -> dict[str, Any]:
-    """每轮开始前重置本轮字段，并把用户问题追加到消息历史。
+    """每轮开始前压缩历史、重置本轮字段，并把用户问题追加到消息历史。
 
     参数
     ----
     state:
         LangGraph 当前共享状态；读取 ``question`` 用于写入本轮用户消息，
-        其余字段不读取。
+        读取 ``messages`` 与 ``memory_summary`` 判断是否需要压缩历史。
 
     返回
     ----
@@ -87,6 +92,10 @@ def prepare_turn(state: ResearchState) -> dict[str, Any]:
 
         - ``messages``：问题非空时追加一条 ``HumanMessage``。重试只回到
           retrieve/act，不会重新经过本节点，因此每轮用户问题只记录一次；
+          若本轮开始前触发了历史压缩，列表中先包含针对被摘要旧消息的
+          ``RemoveMessage``，由 ``add_messages`` reducer 从历史中移除；
+        - ``memory_summary``：仅在历史超出预算触发压缩时写入新的滚动摘要，
+          未触发压缩时保持原值不变；
         - ``docs / citations / tool_results / notices`` 使用
           ``Overwrite([])`` 覆盖为空列表。这些字段的 reducer 是
           ``append_list``，普通返回 ``[]`` 不会清除旧值，必须通过
@@ -97,10 +106,40 @@ def prepare_turn(state: ResearchState) -> dict[str, Any]:
 
     说明
     ----
-    - 不重置 ``messages`` 中的历史消息：对话历史需要跨轮保留；
+    - 在追加本轮 ``HumanMessage`` 之前压缩上一轮结束时的历史，当前问题不会
+      被写入摘要，也不会在压缩时被移除；
+    - 历史压缩复用 ``app.agent.memory.compress_history``：预算内零 LLM 调用，
+      超预算时保留最近轮原文、把更早消息滚入摘要；摘要失败在内部兜底，
+      本节点不会因摘要 LLM 异常而中断；
+    - 不重置 ``messages`` 中未被压缩的历史消息：对话历史需要跨轮保留；
     - 不重置 ``code / codes / time_scope``：它们可能由本轮入口传入，
       也暂作为最小的跨轮实体/时间上下文保留。
     """
+    raw_messages = state.get("messages")
+    previous_messages = (
+        raw_messages if isinstance(raw_messages, (list, tuple)) else []
+    )
+    raw_summary = state.get("memory_summary")
+    existing_summary = raw_summary if isinstance(raw_summary, str) else ""
+    compression = compress_history(
+        previous_messages,
+        summary=existing_summary,
+        max_tokens=HISTORY_TOKEN_BUDGET,
+    )
+
+    message_updates: list[Any] = []
+    if compression.compressed:
+        # 被摘要的旧消息通过 RemoveMessage 从 checkpoint 消息历史中移除；
+        # 缺少 id 的消息无法被 reducer 定位，保留在历史中由预算格式化兜底。
+        for message in compression.removed_messages:
+            message_id = getattr(message, "id", None)
+            if message_id:
+                message_updates.append(RemoveMessage(id=message_id))
+
+    question = state.get("question")
+    if isinstance(question, str) and question:
+        message_updates.append(HumanMessage(content=question))
+
     update: dict[str, Any] = {
         "docs": Overwrite([]),
         "citations": Overwrite([]),
@@ -112,9 +151,10 @@ def prepare_turn(state: ResearchState) -> dict[str, Any]:
         "verify_errors": [],
         "retry_target": "",
     }
-    question = state.get("question")
-    if isinstance(question, str) and question:
-        update["messages"] = [HumanMessage(content=question)]
+    if message_updates:
+        update["messages"] = message_updates
+    if compression.compressed:
+        update["memory_summary"] = compression.summary
     return update
 
 

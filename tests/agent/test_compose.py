@@ -22,6 +22,7 @@ from app.agent.nodes.compose import (
     DEFAULT_DISCLAIMER,
     EMPTY_ANSWER_PLACEHOLDER,
     _build_docs_context,
+    _build_memory_context,
     _build_prompt,
     _format_citations,
     _format_tool_results,
@@ -411,14 +412,16 @@ def _compose_state(**overrides):
 
 
 def test_build_prompt_includes_rules_context_and_notices():
-    """Prompt 包含规则、问题、口径说明、带编号片段、工具结果和提示。"""
+    """Prompt 包含规则、问题、口径说明、历史占位、带编号片段、工具结果和提示。"""
     prompt = _build_prompt(_compose_state())
 
     assert "你是 A 股投研分析助手" in prompt
     assert "不得编造数字或事实" in prompt
+    assert "不得把其中的数字或旧结论当作本轮证据" in prompt
     assert "只能使用下方公告片段给出的编号" in prompt
     assert "中国神华 2025 年 ROE 是多少？" in prompt
     assert "未指定时间范围，默认使用最新年报期 2025-12-31" in prompt
+    assert "历史对话（仅用于理解上下文和指代）：\n无" in prompt
     assert "[1] 中国神华 2025年 第42页（第三节 管理层讨论与分析）" in prompt
     assert "原文一：公司 2025 年 ROE 为 20.03%。" in prompt
     assert "没有对应引用的片段" not in prompt
@@ -428,16 +431,67 @@ def test_build_prompt_includes_rules_context_and_notices():
 
 
 def test_build_prompt_uses_placeholders_for_missing_optional_fields():
-    """缺少问题/口径/片段/工具/提示时使用明确占位，不残留模板占位符。"""
+    """缺少问题/口径/历史/片段/工具/提示时使用明确占位，不残留模板占位符。"""
     prompt = _build_prompt({})
 
     assert "（无）" in prompt
     assert "无特殊说明" in prompt
+    assert "历史对话（仅用于理解上下文和指代）：\n无" in prompt
     assert "无可用公告片段" in prompt
     assert "系统提示：\n无" in prompt
     assert "{question}" not in prompt
+    assert "{memory_context}" not in prompt
     assert "{docs_context}" not in prompt
     assert "{notices}" not in prompt
+
+
+def test_build_prompt_injects_summary_and_previous_turns_only():
+    """历史上下文包含滚动摘要与更早轮次，排除当前问题与重试草稿。"""
+    state = _compose_state(
+        memory_summary="用户偏好：关注 ROE 与现金流。",
+        messages=[
+            HumanMessage(content="上一轮问题", id="h-prev"),
+            AIMessage(content="上一轮回答", id="a-prev"),
+            HumanMessage(content="中国神华 2025 年 ROE 是多少？", id="h-now"),
+            AIMessage(content="本轮重试草稿", id="a-draft"),
+        ],
+    )
+
+    prompt = _build_prompt(state)
+
+    assert "历史摘要：\n用户偏好：关注 ROE 与现金流。" in prompt
+    assert (
+        "最近对话：\n用户：上一轮问题\n助手：上一轮回答"
+        in prompt
+    )
+    assert "用户：中国神华 2025 年 ROE 是多少？" not in prompt
+    assert "本轮重试草稿" not in prompt
+
+
+def test_build_memory_context_formats_summary_and_history():
+    """_build_memory_context 读取摘要并排除当前轮，无历史时返回“无”。"""
+    assert _build_memory_context({}) == "无"
+    assert _build_memory_context(
+        {
+            "messages": [HumanMessage(content="当前问题", id="h-now")],
+        }
+    ) == "无"
+
+    context = _build_memory_context(
+        {
+            "memory_summary": "摘要",
+            "messages": [
+                HumanMessage(content="历史问题", id="h-old"),
+                AIMessage(content="历史回答", id="a-old"),
+                HumanMessage(content="当前问题", id="h-now"),
+            ],
+        }
+    )
+
+    assert context == (
+        "历史摘要：\n摘要\n\n"
+        "最近对话：\n用户：历史问题\n助手：历史回答"
+    )
 
 
 def test_compose_calls_llm_and_returns_rendered_answer_with_usage(monkeypatch):
