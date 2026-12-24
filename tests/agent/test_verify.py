@@ -19,7 +19,11 @@ import pytest
 import app.agent.graph as graph_module
 from app.agent.graph import build_graph
 from app.agent.nodes.verify import (
+    CITATION_INVALID_METADATA_TEMPLATE,
+    CITATION_NOT_IN_DOCS_TEMPLATE,
+    CITATION_OUT_OF_RANGE_TEMPLATE,
     NUMBER_ERROR_TEMPLATE,
+    _check_citations,
     _check_numbers,
     _collect_allowed_numbers,
     _collect_docs_numbers,
@@ -27,6 +31,7 @@ from app.agent.nodes.verify import (
     _collect_text_numbers,
     _collect_tool_numbers,
     _detect_direction_sign,
+    _extract_citation_indices,
     _extract_raw_claims,
     _mask_non_financial_text,
     _matches_allowed,
@@ -773,7 +778,7 @@ def _install_verify_graph_stubs(
     def fake_retrieve(state):
         counts["retrieve"] += 1
         return {
-            "docs": [{"doc_id": "doc-1", "text": "年报原文片段"}],
+            "docs": [{"doc_id": "doc-1", "page": 1, "text": "年报原文片段"}],
             "citations": [{"doc_id": "doc-1", "page": 1}],
         }
 
@@ -800,10 +805,10 @@ def _install_verify_graph_stubs(
 
 
 def test_graph_verify_passes_with_grounded_number(monkeypatch):
-    """答案数字与工具结果匹配时，图一次通过且不触发重试。"""
+    """答案数字与工具结果匹配且引用有效时，图一次通过且不触发重试。"""
     counts = _install_verify_graph_stubs(
         monkeypatch,
-        answer_text="ROE 为 20.03%。",
+        answer_text="ROE 为 20.03% [1]。",
         tool_result_value=0.2003,
     )
     graph = build_graph()
@@ -843,4 +848,254 @@ def test_graph_verify_failure_retries_act_and_terminates(monkeypatch):
     assert state["retry_count"] == 2
     # prepare_retry 清空上一轮 tool_results，最终只保留最后一次 act 的结果。
     assert len(state["tool_results"]) == 1
+    assert not snapshot.next
+
+
+# ---------------------------------------------------------------------------
+# 引用校验
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("ROE 为 20% [1]", [1]),
+        ("营收增长 [1][3]，毛利率 [1]", [1, 3]),
+        ("见 [2, 4]", [2, 4]),
+        ("见 [2，4]", [2, 4]),
+        ("无引用", []),
+        ("[说明]", []),
+        ("区间 [1-3]", []),
+        ("", []),
+        (None, []),
+    ],
+    ids=[
+        "single",
+        "multiple-and-dedup",
+        "comma",
+        "chinese-comma",
+        "no-citation",
+        "non-numeric-bracket",
+        "range-not-supported",
+        "empty",
+        "none",
+    ],
+)
+def test_extract_citation_indices(answer, expected):
+    """提取引用编号：支持单编号/多编号/逗号写法并去重，忽略非引用方括号。"""
+    assert _extract_citation_indices(answer) == expected
+
+
+def _citation_state(
+    *,
+    answer: str,
+    citations=None,
+    docs=None,
+) -> dict:
+    """构造带答案、引用列表与检索片段的测试状态。"""
+    return {
+        "question": "中国神华 2025 年营收多少？",
+        "answer": answer,
+        "citations": citations if citations is not None else [],
+        "docs": docs if docs is not None else [],
+    }
+
+
+def test_check_citations_passes_when_citation_locations_exist_in_docs():
+    """引用编号在范围内且 doc_id/page 真实存在于 docs 时通过。"""
+    docs = [
+        {"doc_id": "doc-1", "page": 1, "text": "片段1"},
+        {"doc_id": "doc-1", "page": 2, "text": "片段2"},
+    ]
+    citations = [
+        {"doc_id": "doc-1", "page": 1},
+        {"doc_id": "doc-1", "page": 2},
+    ]
+    state = _citation_state(
+        answer="结论一 [1]，结论二 [1][2]。",
+        citations=citations,
+        docs=docs,
+    )
+
+    assert _check_citations(state) == []
+
+
+def test_check_citations_rejects_out_of_range_index():
+    """引用编号超出 citations 数量时返回越界错误。"""
+    state = _citation_state(
+        answer="结论 [3]。",
+        citations=[{"doc_id": "doc-1", "page": 1}],
+        docs=[{"doc_id": "doc-1", "page": 1, "text": "片段"}],
+    )
+
+    assert _check_citations(state) == [
+        CITATION_OUT_OF_RANGE_TEMPLATE.format(index=3, total=1)
+    ]
+
+
+def test_check_citations_rejects_citation_not_in_retrieved_docs():
+    """引用存在但对应 (doc_id, page) 不在本次 docs 中时拦截。"""
+    state = _citation_state(
+        answer="结论 [1]。",
+        citations=[{"doc_id": "doc-1", "page": 9}],
+        docs=[{"doc_id": "doc-1", "page": 1, "text": "片段"}],
+    )
+
+    assert _check_citations(state) == [
+        CITATION_NOT_IN_DOCS_TEMPLATE.format(
+            index=1,
+            doc_id="doc-1",
+            page=9,
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "citation",
+    [
+        {"doc_id": None, "page": 1},
+        {"doc_id": "", "page": 1},
+        {"doc_id": "doc-1", "page": None},
+        {"doc_id": "doc-1", "page": ""},
+        {"doc_id": "doc-1"},
+        "not-a-dict",
+    ],
+    ids=[
+        "doc-id-none",
+        "doc-id-empty",
+        "page-none",
+        "page-empty",
+        "page-missing",
+        "not-dict",
+    ],
+)
+def test_check_citations_rejects_invalid_citation_metadata(citation):
+    """引用记录缺少有效 doc_id/page 时返回元数据错误。"""
+    state = _citation_state(
+        answer="结论 [1]。",
+        citations=[citation],
+        docs=[{"doc_id": "doc-1", "page": 1, "text": "片段"}],
+    )
+
+    assert _check_citations(state) == [
+        CITATION_INVALID_METADATA_TEMPLATE.format(index=1)
+    ]
+
+
+def test_check_citations_deduplicates_repeated_invalid_index_and_keeps_order():
+    """重复无效引用只报一次，多个不同无效引用按出现顺序报告。"""
+    state = _citation_state(
+        answer="先看 [5]，再看 [5]，最后 [0]。",
+        citations=[{"doc_id": "doc-1", "page": 1}],
+        docs=[{"doc_id": "doc-1", "page": 1, "text": "片段"}],
+    )
+
+    assert _check_citations(state) == [
+        CITATION_OUT_OF_RANGE_TEMPLATE.format(index=5, total=1),
+        CITATION_OUT_OF_RANGE_TEMPLATE.format(index=0, total=1),
+    ]
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {},
+        {"answer": ""},
+        {"answer": "没有引用标记的结论。"},
+        {"answer": "[说明] 不是引用。"},
+        {"answer": None},
+    ],
+    ids=["missing", "empty", "no-marker", "non-numeric-bracket", "none-answer"],
+)
+def test_check_citations_returns_empty_without_citation_markers(state):
+    """答案缺失/为空/没有数字引用标记时引用校验通过。"""
+    assert _check_citations(state) == []
+
+
+def test_check_citations_handles_empty_citations_with_marker():
+    """答案有引用标记但 citations 为空时按越界拦截。"""
+    state = _citation_state(answer="结论 [1]。", citations=[], docs=[])
+
+    assert _check_citations(state) == [
+        CITATION_OUT_OF_RANGE_TEMPLATE.format(index=1, total=0)
+    ]
+
+
+def test_verify_entry_citation_failure_targets_retrieve():
+    """引用失败时 verify 返回失败并指定重试目标为 retrieve。"""
+    state = {
+        "question": "ROE 是多少？",
+        "answer": "ROE 为 20.03% [3]。",
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"roe": 0.2003},
+            }
+        ],
+        "citations": [{"doc_id": "doc-1", "page": 1}],
+        "docs": [{"doc_id": "doc-1", "page": 1, "text": "年报原文"}],
+    }
+
+    assert verify(state) == {
+        "verify_passed": False,
+        "verify_errors": [
+            CITATION_OUT_OF_RANGE_TEMPLATE.format(index=3, total=1)
+        ],
+        "retry_target": "retrieve",
+    }
+
+
+def test_verify_entry_prefers_retrieve_when_number_and_citation_both_fail():
+    """数字错误与引用错误同时存在时优先回 retrieve（后续仍会经过 act）。"""
+    state = {
+        "question": "ROE 是多少？",
+        "answer": "ROE 为 12.3% [3]。",
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"roe": 0.2003},
+            }
+        ],
+        "citations": [{"doc_id": "doc-1", "page": 1}],
+        "docs": [{"doc_id": "doc-1", "page": 1, "text": "年报原文"}],
+    }
+
+    assert verify(state) == {
+        "verify_passed": False,
+        "verify_errors": [
+            NUMBER_ERROR_TEMPLATE.format(raw="12.3%"),
+            CITATION_OUT_OF_RANGE_TEMPLATE.format(index=3, total=1),
+        ],
+        "retry_target": "retrieve",
+    }
+
+
+def test_graph_verify_citation_failure_retries_retrieve_and_terminates(
+    monkeypatch,
+):
+    """答案引用无效时触发回到 retrieve 重试，2 次后终止。"""
+    counts = _install_verify_graph_stubs(
+        monkeypatch,
+        answer_text="ROE 为 20.03% [5]。",
+        tool_result_value=0.2003,
+    )
+    graph = build_graph()
+    config = {"configurable": {"thread_id": "verify-graph-citation"}}
+
+    graph.invoke({"question": "ROE 是多少？"}, config=config)
+
+    snapshot = graph.get_state(config)
+    state = snapshot.values
+    # 每次 retrieve 之后都会继续经过 act / answer，共 3 轮尝试。
+    assert counts == {"retrieve": 3, "act": 3, "answer": 3}
+    assert state["verify_passed"] is False
+    assert state["verify_errors"] == [
+        CITATION_OUT_OF_RANGE_TEMPLATE.format(index=5, total=1)
+    ]
+    assert state["retry_target"] == "retrieve"
+    assert state["retry_count"] == 2
+    # prepare_retry 回到 retrieve 时会清空上一轮 docs/citations。
+    assert len(state["docs"]) == 1
+    assert len(state["citations"]) == 1
     assert not snapshot.next
