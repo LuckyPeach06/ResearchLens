@@ -30,6 +30,7 @@ import app.agent.nodes.compose as compose_module
 import app.agent.nodes.retrieve as retrieve_module
 import app.agent.nodes.router as router_module
 import app.data.db as db_module
+import scripts.demo_chat as demo_chat_module
 from app.agent.graph import build_graph
 from app.agent.nodes.compose import DEFAULT_DISCLAIMER
 from app.data.db import connect, init_schema
@@ -354,3 +355,134 @@ def test_single_financial_question_runs_through_full_graph(
         ensure_ascii=False,
         allow_nan=False,
     )
+
+
+def test_demo_chat_three_turn_follow_up_keeps_context_and_citations(
+    monkeypatch,
+    e2e_db_path,
+):
+    """离线 3 轮连续追问：实体/时间延续、历史注入、引用与校验保持一致。
+
+    使用真实图节点与临时 DuckDB，仅 mock 外部检索与 compose LLM，并通过
+    ``scripts.demo_chat.run_questions`` 在同一 thread 中顺序执行默认 3 轮
+    剧本，验证：
+
+    - 第 2、3 轮问题省略公司名，仍沿用上一轮 ``code=601088`` 与 2025 年报期；
+    - compose Prompt 的历史对话段逐轮包含前序问答，且不包含本轮问题；
+    - 每轮答案带引用、真实 verify 校验通过且无重试；
+    - 3 轮结束后 messages 为 3 组 Human/AI 交替，状态未被压缩（短对话）。
+    """
+    monkeypatch.setattr(db_module, "DEFAULT_DB_PATH", e2e_db_path)
+
+    def fail_llm(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("3 轮剧本问题都应由规则命中 fact，不应调用 LLM")
+
+    monkeypatch.setattr(router_module, "invoke_llm", fail_llm)
+
+    retrieval_calls: list[dict[str, Any]] = []
+    disclosure_docs = [
+        _make_disclosure(
+            page=42,
+            chunk_index=7,
+            text="2025年公司实现营业收入294,916百万元，同比增长约1.2%。",
+        ),
+        _make_disclosure(
+            page=43,
+            chunk_index=8,
+            text="2025年商品煤产量3.321亿吨，销量4.15亿吨。",
+        ),
+    ]
+
+    def fake_search_disclosures(**kwargs: Any) -> list[dict[str, Any]]:
+        retrieval_calls.append(kwargs)
+        return disclosure_docs
+
+    monkeypatch.setattr(
+        retrieve_module,
+        "search_disclosures",
+        fake_search_disclosures,
+    )
+
+    llm_body = (
+        f"{disclosure_docs[0]['text']}"
+        f"{disclosure_docs[1]['text']} [1][2]"
+    )
+    compose_prompts: list[str] = []
+
+    def fake_compose_invoke_llm(prompt: str) -> LLMResponse:
+        compose_prompts.append(prompt)
+        return LLMResponse(
+            content=llm_body,
+            model="e2e-fake-model",
+            usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            latency_ms=10.0,
+        )
+
+    monkeypatch.setattr(compose_module, "invoke_llm", fake_compose_invoke_llm)
+
+    questions = demo_chat_module.DEFAULT_QUESTIONS
+    graph = build_graph()
+    outputs: list[str] = []
+    results = demo_chat_module.run_questions(
+        graph,
+        questions,
+        THREAD_ID,
+        printer=outputs.append,
+    )
+
+    # 每轮结果：沿用公司代码与 2025 年报期，答案/引用/校验一致。
+    assert len(results) == 3
+    assert len(outputs) == 3
+    for index, question in enumerate(questions, start=1):
+        result = results[index - 1]
+        assert result["code"] == "601088"
+        assert result["time_scope"]["periods"] == ["2025-12-31"]
+        assert llm_body in result["answer"]
+        assert result["answer"].endswith(DEFAULT_DISCLAIMER)
+        assert result["verify_passed"] is True
+        assert result["retry_count"] == 0
+        assert result["verify_errors"] == []
+        assert len(result["citations"]) == 2
+        assert all(
+            item["status"] == "ok" for item in result["tool_results"]
+        )
+        assert f"第 {index} 轮" in outputs[index - 1]
+        assert f"用户：{question}" in outputs[index - 1]
+        assert "校验：通过" in outputs[index - 1]
+
+    # 检索参数：每轮都使用延续后的 code=601088、year=2025。
+    assert len(retrieval_calls) == 3
+    assert [call["query"] for call in retrieval_calls] == list(questions)
+    assert all(call["code"] == "601088" for call in retrieval_calls)
+    assert all(call["year"] == 2025 for call in retrieval_calls)
+
+    # compose Prompt：历史对话逐轮累积，且排除本轮问题。
+    assert len(compose_prompts) == 3
+    assert "历史对话（仅用于理解上下文和指代）：\n无" in compose_prompts[0]
+
+    assert "用户：中国神华 2025 年营业收入是多少？" in compose_prompts[1]
+    assert f"助手：{results[0]['answer']}" in compose_prompts[1]
+    assert "用户：那它的净利润是多少？" not in compose_prompts[1]
+
+    assert "用户：中国神华 2025 年营业收入是多少？" in compose_prompts[2]
+    assert "用户：那它的净利润是多少？" in compose_prompts[2]
+    assert f"助手：{results[1]['answer']}" in compose_prompts[2]
+    assert "用户：它的毛利率和 ROE 是多少？" not in compose_prompts[2]
+
+    # 消息历史：3 组 Human/AI 交替；短对话未触发压缩，摘要为空。
+    config = {"configurable": {"thread_id": THREAD_ID}}
+    state = graph.get_state(config).values
+    assert [type(message) for message in state["messages"]] == [
+        HumanMessage,
+        AIMessage,
+        HumanMessage,
+        AIMessage,
+        HumanMessage,
+        AIMessage,
+    ]
+    assert [message.content for message in state["messages"][::2]] == list(
+        questions
+    )
+    assert state["messages"][-1].content == results[-1]["answer"]
+    assert state.get("memory_summary", "") == ""
+    assert not graph.get_state(config).next
