@@ -34,6 +34,11 @@ def test_graph_runs(monkeypatch):
 
     monkeypatch.setattr(graph_module, "retrieve_node", fake_retrieve)
     monkeypatch.setattr(graph_module, "act_node", lambda state: {"tool_results": []})
+    monkeypatch.setattr(
+        graph_module,
+        "answer_node",
+        lambda state: {"answer": "mock answer"},
+    )
 
     result = build_graph().invoke(
         {"question": "测试问题"},

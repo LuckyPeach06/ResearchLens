@@ -88,6 +88,16 @@ def test_masks_citation_markers_and_stock_codes():
     assert "[1]" not in masked
 
 
+def test_masks_doc_id_metadata_in_compose_reference_lines():
+    """compose 参考引用里的 [1]/年份/页码/doc_id 都不算财务数字。"""
+    text = (
+        "[1] 中国神华《2025年年度报告》第 42 页"
+        "（doc_id: 1225064293）"
+    )
+
+    assert _extract_raw_claims(text) == []
+
+
 def test_normalizes_fullwidth_percent_sign():
     """全角百分号 ％ 规范化为半角 %，并按百分数换算为小数。"""
     claims = _extract_raw_claims("毛利率提升至 35.08％")

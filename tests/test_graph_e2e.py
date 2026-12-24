@@ -1,17 +1,20 @@
 """端到端 1 个财报问题测试（离线可重复）。
 
-使用真实图节点（router / planner / parse_params / retrieve / act）和真实
-DuckDB 工具，只 mock 外部检索服务并禁止 LLM 兜底调用：
+使用真实图节点（router / planner / parse_params / retrieve / act / compose /
+verify）和真实 DuckDB 工具，只 mock 外部检索服务与 compose 的 LLM 调用，
+并禁止 router 的 LLM 兜底：
 
 - 临时 DuckDB（tmp_path）提供 601088 的 2024/2025 两期财务数据与 2025 年末
   收盘价，不读取也不修改 data/research_lens.duckdb；
 - 把 retrieve 节点使用的 search_disclosures 替换为返回合法公告片段结构的
   fake，验证检索参数透传、docs 透传与 citations 去重派生；
-- 把 router 的 LLM 分类函数替换为报错函数，确保问题由规则命中 fact。
+- 把 router 的 LLM 分类函数替换为报错函数，确保问题由规则命中 fact；
+- 替换 compose 的 invoke_llm 为确定性的假 LLM 响应，验证 Prompt 内容、
+  答案固定结构、引用与免责声明、usage，并让真实 verify 校验通过。
 
 覆盖链路：prepare_turn → router → plan → parse_params → retrieve → act →
-answer（mock compose）→ verify（mock 校验），最终断言有答案、有引用、有
-工具调用记录，且结果可 JSON 序列化。
+compose → verify，最终断言有答案、有引用、有工具调用记录，且结果可 JSON
+序列化。
 """
 
 from __future__ import annotations
@@ -23,11 +26,14 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
+import app.agent.nodes.compose as compose_module
 import app.agent.nodes.retrieve as retrieve_module
 import app.agent.nodes.router as router_module
 import app.data.db as db_module
 from app.agent.graph import build_graph
+from app.agent.nodes.compose import DEFAULT_DISCLAIMER
 from app.data.db import connect, init_schema
+from app.llm import LLMResponse
 from app.tools.metrics import SUPPORTED_METRICS
 
 
@@ -191,7 +197,34 @@ def test_single_financial_question_runs_through_full_graph(
         fake_search_disclosures,
     )
 
-    # 4. 跑完整图。
+    # 4. mock compose 的 LLM 调用：返回引用公告片段正文的确定性回答。
+    llm_body = (
+        f"{disclosure_docs[0]['text']}"
+        f"{disclosure_docs[1]['text']} [1][2]"
+    )
+    compose_prompts: list[str] = []
+    llm_usage = {
+        "prompt_tokens": 120,
+        "completion_tokens": 30,
+        "total_tokens": 150,
+    }
+
+    def fake_compose_invoke_llm(prompt: str) -> LLMResponse:
+        compose_prompts.append(prompt)
+        return LLMResponse(
+            content=llm_body,
+            model="e2e-fake-model",
+            usage=dict(llm_usage),
+            latency_ms=10.0,
+        )
+
+    monkeypatch.setattr(
+        compose_module,
+        "invoke_llm",
+        fake_compose_invoke_llm,
+    )
+
+    # 5. 跑完整图。
     graph = build_graph()
     config = {"configurable": {"thread_id": THREAD_ID}}
     result = graph.invoke({"question": QUESTION}, config=config)
@@ -270,17 +303,37 @@ def test_single_financial_question_runs_through_full_graph(
     assert metric_values["pe"] == pytest.approx(5.0)
     assert metric_values["pb"] == pytest.approx(1.0)
 
-    # 答案与校验：mock compose 生成答案，mock verify 通过并终止。
+    # compose Prompt：包含问题、带编号的公告片段与工具结果 JSON。
+    assert len(compose_prompts) == 1
+    prompt = compose_prompts[0]
+    assert QUESTION in prompt
+    assert "[1] 中国神华 2025年 第42页" in prompt
+    assert "[2] 中国神华 2025年 第43页" in prompt
+    assert "get_financials：" in prompt
+    assert "calc_metrics：" in prompt
+    assert '"revenue": 20000000.0' in prompt
+
+    # 答案与校验：compose 拼装固定结构，真实 verify 校验通过并终止。
     answer = state["answer"]
-    assert QUESTION in answer
-    assert disclosure_docs[0]["text"] in answer
-    assert "get_financials" in answer
-    assert "calc_metrics" in answer
+    assert llm_body in answer
+    assert "**参考引用**" in answer
+    assert (
+        "[1] 中国神华《2025年年度报告》第 42 页"
+        "（doc_id: 1225064293）"
+    ) in answer
+    assert (
+        "[2] 中国神华《2025年年度报告》第 43 页"
+        "（doc_id: 1225064293）"
+    ) in answer
+    assert answer.endswith(DEFAULT_DISCLAIMER)
+    assert "**口径说明**" not in answer
+    assert "**提示**" not in answer
     assert state["verify_passed"] is True
     assert state["retry_count"] == 0
     assert state["verify_errors"] == []
     assert not state.get("notices")
     assert not snapshot.next
+    assert state["usage"] == llm_usage
 
     # 消息历史：本轮一条 HumanMessage + 一条 AIMessage。
     assert [type(message) for message in state["messages"]] == [

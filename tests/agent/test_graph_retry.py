@@ -56,6 +56,11 @@ def _stub_graph_dependencies(monkeypatch):
 
     monkeypatch.setattr(graph_module, "retrieve_node", fake_retrieve)
     monkeypatch.setattr(graph_module, "act_node", lambda state: {"tool_results": []})
+    monkeypatch.setattr(
+        graph_module,
+        "answer_node",
+        lambda state: {"answer": "mock answer"},
+    )
 
 
 def test_verify_pass_ends_without_retry():

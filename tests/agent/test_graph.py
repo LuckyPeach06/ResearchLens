@@ -53,6 +53,16 @@ def _stub_graph_nodes(monkeypatch):
     monkeypatch.setattr(graph_module, "retrieve_node", fake_retrieve)
     monkeypatch.setattr(graph_module, "act_node", lambda state: {"tool_results": []})
 
+    def fake_answer(state):
+        question = state.get("question", "")
+        answer = f"[mock answer]\n问题：{question}"
+        return {
+            "answer": answer,
+            "messages": [AIMessage(content=answer)],
+        }
+
+    monkeypatch.setattr(graph_module, "answer_node", fake_answer)
+
 
 def _thread_config(thread_id: str) -> dict:
     """构造带 thread_id 的 LangGraph 调用配置。"""

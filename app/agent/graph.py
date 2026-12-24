@@ -1,9 +1,9 @@
 """LangGraph 工作流图：真实节点链路、checkpointer 短期记忆与重试闭环。
 
 当前流程：prepare_turn → router → plan → parse_params → retrieve → act →
-answer（mock）→ verify（数字回查）。其中 router / planner / parse_params /
-retrieve / act / verify 为真实节点；`answer_node` 仍是占位实现，后续由
-真实 compose（带引用答案）替换；verify 的引用校验后续补充。
+answer（compose）→ verify（数字回查 + 引用校验）。所有节点均为真实节点：
+``answer`` 由 compose 调用 LLM 生成正文并统一拼装口径说明、参考引用和
+免责声明；``verify`` 对答案数字和引用进行确定性校验并触发重试闭环。
 
 重试闭环
 --------
@@ -34,7 +34,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -42,6 +42,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Overwrite
 
 from .nodes.act import act as act_node
+from .nodes.compose import compose as answer_node
 from .nodes.params import parse_params
 from .nodes.planner import plan as plan_node
 from .nodes.retrieve import retrieve as retrieve_node
@@ -115,49 +116,6 @@ def prepare_turn(state: ResearchState) -> dict[str, Any]:
     if isinstance(question, str) and question:
         update["messages"] = [HumanMessage(content=question)]
     return update
-
-
-def answer_node(state: ResearchState) -> dict[str, Any]:
-    """mock 回答节点：基于检索证据与工具结果生成占位答案。
-
-    参数
-    ----
-    state:
-        工作流共享状态，读取 ``question``、``docs`` 和 ``tool_results``。
-
-    返回
-    ----
-    dict[str, Any]
-        增量状态：``answer`` 占位答案（包含问题、首条证据摘要与成功工具
-        名称），以及包含本轮 ``AIMessage`` 的 ``messages`` 列表（由
-        ``add_messages`` reducer 追加到历史）。
-
-    说明
-    ----
-    后续替换为真实 compose 节点：接入 ChatOpenAI/DeepSeek，生成带引用编号
-    和免责声明的最终答案。
-    """
-    question = state.get("question", "")
-    docs = state.get("docs") or []
-    evidence = docs[0].get("text", "无") if docs else "无"
-
-    tool_names: list[str] = []
-    for item in state.get("tool_results") or []:
-        if item.get("status") != "ok":
-            continue
-        tool_name = item.get("tool")
-        if isinstance(tool_name, str) and tool_name not in tool_names:
-            tool_names.append(tool_name)
-    tools_text = "、".join(tool_names) if tool_names else "无"
-
-    answer = (
-        f"[mock answer]\n问题：{question}\n依据：{evidence}\n"
-        f"工具：{tools_text}\n"
-    )
-    return {
-        "answer": answer,
-        "messages": [AIMessage(content=answer)],
-    }
 
 
 def prepare_retry(state: ResearchState) -> dict[str, Any]:
