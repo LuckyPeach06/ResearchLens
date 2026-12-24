@@ -30,7 +30,7 @@ import app.agent.nodes.compose as compose_module
 import app.agent.nodes.retrieve as retrieve_module
 import app.agent.nodes.router as router_module
 import app.data.db as db_module
-import scripts.demo_chat as demo_chat_module
+import scripts.demo.demo_chat as demo_chat_module
 from app.agent.graph import build_graph
 from app.agent.nodes.compose import DEFAULT_DISCLAIMER
 from app.data.db import connect, init_schema
@@ -364,7 +364,7 @@ def test_demo_chat_three_turn_follow_up_keeps_context_and_citations(
     """离线 3 轮连续追问：实体/时间延续、历史注入、引用与校验保持一致。
 
     使用真实图节点与临时 DuckDB，仅 mock 外部检索与 compose LLM，并通过
-    ``scripts.demo_chat.run_questions`` 在同一 thread 中顺序执行默认 3 轮
+    ``scripts.demo.demo_chat.run_questions`` 在同一 thread 中顺序执行默认 3 轮
     剧本，验证：
 
     - 第 2、3 轮问题省略公司名，仍沿用上一轮 ``code=601088`` 与 2025 年报期；

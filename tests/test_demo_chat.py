@@ -16,8 +16,8 @@ import json
 
 import pytest
 
-import scripts.demo_chat as demo_chat
-from scripts.demo_chat import (
+import scripts.demo.demo_chat as demo_chat
+from scripts.demo.demo_chat import (
     DEFAULT_QUESTIONS,
     DEFAULT_THREAD_ID,
     format_citations,

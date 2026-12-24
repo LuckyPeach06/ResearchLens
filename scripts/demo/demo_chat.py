@@ -3,17 +3,17 @@
 用法::
 
     # 默认：内置 3 轮连续追问剧本
-    python scripts/demo_chat.py
+    python scripts/demo/demo_chat.py
 
     # 交互模式：手动连续提问
-    python scripts/demo_chat.py --interactive
+    python scripts/demo/demo_chat.py --interactive
 
     # 自定义问题序列（可重复 --question，按顺序执行后退出）
-    python scripts/demo_chat.py --question "中国神华 2025 年营业收入是多少？" \
+    python scripts/demo/demo_chat.py --question "中国神华 2025 年营业收入是多少？" \
         --question "那它的净利润是多少？"
 
     # 额外输出调试信息（意图、计划工具、检索/工具统计、历史摘要、token 用量等）
-    python scripts/demo_chat.py --verbose
+    python scripts/demo/demo_chat.py --verbose
 
 说明
 ----
@@ -37,8 +37,8 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-# 允许直接运行 "python scripts/demo_chat.py" 时从项目根目录导入 app 包。
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# 允许直接运行 "python scripts/demo/demo_chat.py" 时从项目根目录导入 app 包。
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 if hasattr(sys.stdout, "reconfigure"):
     try:

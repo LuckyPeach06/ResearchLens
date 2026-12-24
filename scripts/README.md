@@ -10,11 +10,7 @@
 | `download_disclosure.py` | 下载单份公告 PDF，校验文件并写同名 JSON 元数据；支持补充公司简称、年报年度 |
 | `build_chunks.py` | 批量查询巨潮年报、下载 PDF、结构感知切块，输出 `data/chunks/*.jsonl`；失败隔离写入 `failures.json` |
 | `export_chunks.py` | 从单份 PDF 和 sidecar 元数据重新导出 chunk JSONL |
-| `demo_retrieval.py` | 5 家公司年报 dense 检索 demo，按期望页码校验 Top-K，只读不修改索引 |
-| `demo_chat.py` | 多轮对话 demo：默认 3 轮连续追问剧本、`--interactive` 交互模式或 `--question` 自定义序列；依赖 `.env`、DuckDB、Qdrant/Embedding 与 LLM |
 | `backfill_qdrant_payload.py` | 为已有 Qdrant point 回填 `company_name` / `report_year` payload（不重算向量）；支持 `--dry-run` |
-| `smoke_graph.py` | LangGraph 真实图流程冒烟（检索与 compose LLM 由 `.env` 决定，需要对应外部服务）；离线验证请用 `pytest tests/test_graph_e2e.py -q` |
-| `smoke_llm.py` | LLM 连通性冒烟测试，需要 `.env` 中的 Key |
 | `run_mcp_server.py` | 可选 MCP 适配层 stdio 启动入口；普通项目运行不需要启动 MCP，需先安装 `requirements-mcp.txt` |
 
 常用命令：
@@ -24,9 +20,28 @@ python scripts/download_data.py --skip-eastmoney
 python scripts/check_data.py
 python scripts/backfill_stock_info.py --all
 python scripts/build_chunks.py
-python scripts/demo_retrieval.py --top-k 5
-python scripts/demo_chat.py --verbose
 ```
+
+## 演示脚本
+
+| 脚本 | 用途 |
+|---|---|
+| `demo/demo_retrieval.py` | 5 家公司年报 dense 检索 demo，按期望页码校验 Top-K，只读不修改索引 |
+| `demo/demo_chat.py` | 多轮对话 demo：默认 3 轮连续追问剧本、`--interactive` 交互模式或 `--question` 自定义序列；依赖 `.env`、DuckDB、Qdrant/Embedding 与 LLM |
+
+常用演示命令：
+
+```bash
+python scripts/demo/demo_retrieval.py --top-k 5
+python scripts/demo/demo_chat.py --verbose
+```
+
+## 冒烟脚本
+
+| 脚本 | 用途 |
+|---|---|
+| `smoke/smoke_graph.py` | LangGraph 真实图流程冒烟（检索与 compose LLM 由 `.env` 决定，需要对应外部服务）；离线验证请用 `pytest tests/test_graph_e2e.py -q` |
+| `smoke/smoke_llm.py` | LLM 连通性冒烟测试，需要 `.env` 中的 Key |
 
 ## 主要参数
 
@@ -70,11 +85,11 @@ python scripts/demo_chat.py --verbose
 - 必填：`--pdf`；
 - 可选：`--metadata`（默认 PDF 同 stem 的 sidecar）、`--output-dir`、`--max-chars`。
 
-### demo_retrieval.py
+### demo/demo_retrieval.py
 
 - `--top-k`：返回条数，默认 5。
 
-### demo_chat.py
+### demo/demo_chat.py
 
 - 默认：执行内置 3 轮连续追问剧本（中国神华 2025 年营业收入 → 净利润 → 毛利率和 ROE），全部校验通过返回退出码 0；
 - `--interactive`：交互模式，支持 `/exit`、`/quit`、`/new`（切换新 `thread_id`）、`/state`（上一轮调试信息）、`/help`；
@@ -103,5 +118,7 @@ python scripts/demo_chat.py --verbose
 ## 维护约定
 
 - 新增生产脚本放在 `scripts/` 顶层，并在本页登记。
+- 演示脚本放 `scripts/demo/`。
+- 冒烟脚本放 `scripts/smoke/`。
 - 单公司调试脚本放 `scripts/debug/`。
 - 一次性数据源探测脚本放 `scripts/probes/`。

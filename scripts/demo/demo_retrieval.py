@@ -1,8 +1,8 @@
 """5 家公司年报 dense 检索 demo。
 
 用法：
-    python scripts/demo_retrieval.py
-    python scripts/demo_retrieval.py --top-k 3
+    python scripts/demo/demo_retrieval.py
+    python scripts/demo/demo_retrieval.py --top-k 3
 
 说明：
     - 使用 app.rag.retriever.dense_retrieve() 查询 Qdrant 中已建好的索引；
@@ -17,9 +17,9 @@ import argparse
 import sys
 from pathlib import Path
 
-# 允许直接运行 "python scripts/demo_retrieval.py" 时，
+# 允许直接运行 "python scripts/demo/demo_retrieval.py" 时，
 # 能从项目根目录导入 app 包。
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
