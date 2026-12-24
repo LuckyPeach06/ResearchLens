@@ -14,9 +14,11 @@ from pathlib import Path
 
 import pytest
 
-import app.eval.runner as runner_module
-from app.eval.runner import (
+import app.eval.retrieval.runner as runner_module
+from app.eval.retrieval.runner import (
+    GOLD_SET_PATH,
     METHODS,
+    REPORTS_DIR,
     compute_metrics,
     evaluate_all,
     find_first_hit_rank,
@@ -123,17 +125,33 @@ def test_find_parent_coverage_rank_uses_parent_pages() -> None:
     assert find_parent_coverage_rank(backfilled, [], top_k=5) is None
 
 
+def test_default_paths_point_to_retrieval_subpackage():
+    """评测集与默认报告目录位于 app/eval/retrieval 子包下。"""
+    assert Path(runner_module.__file__).resolve().parent == runner_module.EVAL_DIR
+    assert GOLD_SET_PATH == runner_module.EVAL_DIR / "retrieval_set.json"
+    assert REPORTS_DIR == runner_module.EVAL_DIR / "reports"
+    assert GOLD_SET_PATH.exists()
+    assert REPORTS_DIR.is_dir()
+
+
 def test_get_next_report_path_increments_version(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """扫描已有版本报告并返回最大版本号 + 1。"""
-    monkeypatch.setattr(runner_module, "EVAL_DIR", tmp_path)
-    (tmp_path / "retrieval_report_firsteval.md").write_text("old", encoding="utf-8")
-    (tmp_path / "retrieval_report_v1.md").write_text("old", encoding="utf-8")
-    (tmp_path / "retrieval_report_v3.md").write_text("old", encoding="utf-8")
+    """扫描 reports 目录下已有版本报告并返回最大版本号 + 1。"""
+    reports_dir = tmp_path / "reports"
+    reports_dir.mkdir()
+    monkeypatch.setattr(runner_module, "REPORTS_DIR", reports_dir)
+    (reports_dir / "retrieval_report_firsteval.md").write_text(
+        "old",
+        encoding="utf-8",
+    )
+    (reports_dir / "retrieval_report_v1.md").write_text("old", encoding="utf-8")
+    (reports_dir / "retrieval_report_v3.md").write_text("old", encoding="utf-8")
 
-    assert get_next_report_path().name == "retrieval_report_v4.md"
+    next_path = get_next_report_path()
+    assert next_path.name == "retrieval_report_v4.md"
+    assert next_path.parent == reports_dir
 
 
 def make_fake_eval_result() -> dict:
@@ -195,22 +213,24 @@ def test_write_report_creates_versioned_file_and_refuses_overwrite(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """write_report 生成新版本文件，且不会覆盖已存在的路径。"""
-    monkeypatch.setattr(runner_module, "EVAL_DIR", tmp_path)
+    """write_report 在 reports 目录生成新版本文件，且不会覆盖已存在路径。"""
+    reports_dir = tmp_path / "reports"
+    monkeypatch.setattr(runner_module, "REPORTS_DIR", reports_dir)
     result = make_fake_eval_result()
 
     first_path = write_report(result)
-    assert first_path.name == "retrieval_report_v1.md"
+    assert first_path == reports_dir / "retrieval_report_v1.md"
     assert first_path.exists()
     content = first_path.read_text(encoding="utf-8")
     assert "检索评测报告" in content
+    assert "app/eval/retrieval/retrieval_set.json" in content
     assert "| rerank |" in content
 
     with pytest.raises(FileExistsError):
         write_report(result, first_path)
 
     second_path = write_report(result)
-    assert second_path.name == "retrieval_report_v2.md"
+    assert second_path == reports_dir / "retrieval_report_v2.md"
     assert second_path.exists()
 
 

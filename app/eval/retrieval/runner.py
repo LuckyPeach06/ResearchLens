@@ -1,5 +1,8 @@
 """检索评测 runner：评测 dense / BM25 / hybrid / rerank 与父子回填效果。
 
+目录约定：评测集位于 ``app/eval/retrieval/retrieval_set.json``，版本化报告写入
+``app/eval/retrieval/reports/retrieval_report_v{N}.md``。
+
 整体流程：
     1. 读取 retrieval_set.json：每条数据包含 query、code 和 expected(doc_id/page 列表)；
     2. 读取 data/chunks/*.jsonl，按 parent_id 构建父块映射，用于父子回填；
@@ -32,6 +35,8 @@ from app.rag.parent import (
 
 EVAL_DIR = Path(__file__).resolve().parent
 GOLD_SET_PATH = EVAL_DIR / "retrieval_set.json"
+# 版本化报告统一放在 retrieval/reports/，与代码、评测集分层。
+REPORTS_DIR = EVAL_DIR / "reports"
 
 # 版本化报告命名：retrieval_report_v1.md、retrieval_report_v2.md ...
 # 每次评测生成新版本文件，不覆盖历史报告。
@@ -51,7 +56,7 @@ def load_set(path: Path = GOLD_SET_PATH) -> list[dict]:
     """读取检索评测集 JSON。
 
     参数：
-        path: 评测集文件路径，默认 app/eval/retrieval_set.json。
+        path: 评测集文件路径，默认 app/eval/retrieval/retrieval_set.json。
 
     返回：
         list[dict]，每条包含 id、query、code、expected、category、note。
@@ -540,22 +545,22 @@ def _format_delta(new_value: object, old_value: object) -> str:
 def get_next_report_path() -> Path:
     """返回下一个可用的版本化报告路径。
 
-    扫描 app/eval 目录下已有的 `retrieval_report_v{N}.md` 文件，
-    取最大版本号加 1；不会修改或覆盖任何已有报告。
+    扫描 app/eval/retrieval/reports 目录下已有的 `retrieval_report_v{N}.md`
+    文件，取最大版本号加 1；不会修改或覆盖任何已有报告。
 
     返回：
-        Path，例如 app/eval/retrieval_report_v1.md。
+        Path，例如 app/eval/retrieval/reports/retrieval_report_v1.md。
     """
     version_pattern = re.compile(
         rf"^{re.escape(REPORT_PREFIX)}(\d+){re.escape(REPORT_SUFFIX)}$"
     )
     max_version = 0
-    for existing_path in EVAL_DIR.glob(f"{REPORT_PREFIX}*{REPORT_SUFFIX}"):
+    for existing_path in REPORTS_DIR.glob(f"{REPORT_PREFIX}*{REPORT_SUFFIX}"):
         match = version_pattern.match(existing_path.name)
         if match:
             max_version = max(max_version, int(match.group(1)))
 
-    return EVAL_DIR / f"{REPORT_PREFIX}{max_version + 1}{REPORT_SUFFIX}"
+    return REPORTS_DIR / f"{REPORT_PREFIX}{max_version + 1}{REPORT_SUFFIX}"
 
 
 def write_report(eval_result: dict, path: Path | None = None) -> Path:
@@ -564,7 +569,7 @@ def write_report(eval_result: dict, path: Path | None = None) -> Path:
     参数：
         eval_result: evaluate_all() 的返回结果。
         path: 可选，报告输出路径；为 None 时自动生成下一个版本文件
-            app/eval/retrieval_report_v{N}.md。传入的路径已存在时拒绝覆盖。
+            app/eval/retrieval/reports/retrieval_report_v{N}.md。传入的路径已存在时拒绝覆盖。
 
     返回：
         实际写入的 Path。
@@ -597,7 +602,7 @@ def write_report(eval_result: dict, path: Path | None = None) -> Path:
     lines.append("## 1. 评测说明")
     lines.append("")
     lines.append(
-        f"- 评测集：`app/eval/retrieval_set.json`，共 {eval_result.get('query_count', 0)} 条查询；"
+        f"- 评测集：`app/eval/retrieval/retrieval_set.json`，共 {eval_result.get('query_count', 0)} 条查询；"
     )
     lines.append(
         f"- 检索范围：`code=None`（全库检索，覆盖 5 家公司的年报 chunk）；"

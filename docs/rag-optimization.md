@@ -34,11 +34,11 @@ PDF 结构感知切块
 
 ### 1.2 评测集与参数
 
-- 评测集：`app/eval/retrieval_set.json`，共 10 条查询，覆盖 5 家公司、经营数据/财务指标/业务介绍/研发投入/分红/专利等类别；
+- 评测集：`app/eval/retrieval/retrieval_set.json`，共 10 条查询，覆盖 5 家公司、经营数据/财务指标/业务介绍/研发投入/分红/专利等类别；
 - 每条查询标注期望的 `doc_id + page` 列表，同一答案在年报多页重复出现时全部列入 `expected`；
 - 评测参数：`top_k=5`、`candidate_k=20`、`code=None`（全库检索，测试跨公司干扰）；
 - 对比方法：dense、BM25、hybrid、rerank；
-- 评测报告由 `app/eval/runner.py` 生成，按版本增量写入 `app/eval/retrieval_report_vN.md`，不覆盖历史版本。
+- 评测报告由 `app/eval/retrieval/runner.py` 生成，按版本增量写入 `app/eval/retrieval/reports/retrieval_report_vN.md`，不覆盖历史版本。
 
 ### 1.3 指标口径
 
@@ -148,7 +148,7 @@ q03 就是典型：dense 第 1 名命中 page 8，BM25 未召回，hybrid 未命
 - `app/data/disclosures.py`、`scripts/build_chunks.py`、`scripts/download_disclosure.py`：下载流程和 sidecar JSON 注入 `company_name`、`report_year`；
 - `app/rag/indexer.py`：`_validate_chunk_for_index()` 严格校验 `index_text` 首行必须与 `build_chunk_header(chunk)` 完全一致，不允许缺公司名、代码、年份或章节；
 - 现有 1625 个 chunk 和 5 个 PDF sidecar 已同步补齐字段；重新用新的 `index_text` 生成 embedding 并 upsert 覆盖 Qdrant（沿用 UUID5 point id，不需要清空集合），BM25 从新的 JSONL 重新构建；
-- `app/eval/runner.py`：评测报告改为版本化输出 `retrieval_report_v1.md`、`v2`...，不再覆盖历史报告。
+- `app/eval/retrieval/runner.py`：评测报告改为版本化输出 `retrieval_report_v1.md`、`v2`...，不再覆盖历史报告。
 
 #### 效果（v2）
 
@@ -214,7 +214,7 @@ v3 中 10 条查询全部在前 5 条命中，其中 8 条第 1 名，2 条第 2
 - `build_parent_map()` 保留每个 `parent_id` 下按 `chunk_index` 排序的 child 列表；
 - 新增 `_select_parent_window()`，从命中 child 开始交替尝试向左右扩展，满足字符数和页数上限才加入；
 - `backfill_results()` 返回局部窗口的 `parent_text`、`parent_pages`、`parent_chunk_count`、`parent_chunk_indices`；找不到父块或命中 child 时用 child 自身兜底；
-- 父子回填纯逻辑已从 `app/eval/runner.py` 下沉到 `app/rag/parent.py`，供后续 Agent 检索工具复用。
+- 父子回填纯逻辑已从 `app/eval/retrieval/runner.py` 下沉到 `app/rag/parent.py`，供后续 Agent 检索工具复用。
 
 #### 父子回填对比（v4）
 
@@ -291,7 +291,7 @@ v3/v4 的 child-only 指标一致，v4 只改变父子回填的上下文窗口�
 
 - 检索核心：`app/rag/retriever.py`、`app/rag/bm25.py`、`app/rag/hybrid.py`、`app/rag/reranker.py`、`app/rag/parent.py`、`app/rag/chunk_store.py`、`app/rag/chunker.py`、`app/rag/indexer.py`
 - 元数据与下载：`app/data/annual_reports.py`、`app/data/disclosures.py`、`scripts/build_chunks.py`、`scripts/export_chunks.py`、`scripts/download_disclosure.py`
-- 评测与报告：`app/eval/retrieval_set.json`、`app/eval/runner.py`、`app/eval/retrieval_report_v1.md` ~ `app/eval/retrieval_report_v4.md`
+- 评测与报告：`app/eval/retrieval/retrieval_set.json`、`app/eval/retrieval/runner.py`、`app/eval/retrieval/reports/retrieval_report_v1.md` ~ `app/eval/retrieval/reports/retrieval_report_v4.md`
 - 单元测试：`tests/rag/test_rag_chunk.py`、`tests/rag/test_retriever.py`、`tests/rag/test_reranker.py`、`tests/rag/test_indexer.py`、`tests/rag/test_bm25.py`、`tests/rag/test_hybrid.py`、`tests/rag/test_parent.py`、`tests/eval/test_eval_runner.py`
 
 ### 复现命令
@@ -299,7 +299,7 @@ v3/v4 的 child-only 指标一致，v4 只改变父子回填的上下文窗口�
 运行完整检索评测（会调用 DashScope embedding / rerank 并生成下一个版本报告，不覆盖旧报告）：
 
 ```bash
-python -m app.eval.runner
+python -m app.eval.retrieval.runner
 ```
 
 运行单元测试：

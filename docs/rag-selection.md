@@ -168,7 +168,7 @@ chunk.index_text
 - 检索集：10 条 query + 期望 `doc/page`；
 - 指标：Top1、Top3、MRR、Hit@5；父子回填另有父块覆盖口径；
 - 对比：dense / BM25 / hybrid / rerank / 父子回填；
-- 评测报告：`app/eval/retrieval_report_vN.md`（按版本增量生成，不覆盖历史版本）；
+- 评测报告：`app/eval/retrieval/reports/retrieval_report_vN.md`（按版本增量生成，不覆盖历史版本）；
 - Query Transformation 后续单独对比“改写前/改写后”；
 - 详细评测口径和当前结论见 [rag-optimization.md](rag-optimization.md)，操作步骤见 [data-rag-operations.md](data-rag-operations.md)。
 
