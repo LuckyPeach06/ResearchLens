@@ -4,7 +4,8 @@
 
 | 中文标题 | 文件 | 一句话摘要 | 适合谁看 |
 |---|---|---|---|
-| 系统架构 | [architecture.md](architecture.md) | 七层架构、LangGraph 节点、数据模型、工具接口 | 研发、答辩 |
+| 系统架构 | [architecture.md](architecture.md) | 总体分层、当前工作流、节点职责、数据模型、工具接口与计划边界 | 研发、答辩 |
+| 编排层说明 | [agent-orchestration.md](agent-orchestration.md) | LangGraph 状态流、节点职责、重试闭环、Prompt 版本化、会话内记忆与多轮 demo | 研发、答辩 |
 | 工具层 | [tools.md](tools.md) | 工具清单、口径、统一守卫、审计与 Excel 导出 | 研发、答辩 |
 | RAG 方案选型 | [rag-selection.md](rag-selection.md) | 当前 RAG 组合、17 种方案取舍、落地顺序与评测口径 | 研发、答辩 |
 | RAG 优化记录 | [rag-optimization.md](rag-optimization.md) | 评测驱动的 RAG 优化过程、前后指标对比与结论 | 研发、答辩 |
@@ -19,6 +20,7 @@
 ## 阅读路径
 
 - **新手**：`architecture.md` → `data-notes.md` → `data-load-log.md`
+- **编排层开发 / 答辩**：`architecture.md` → `agent-orchestration.md` → `tools.md`
 - **工具层开发 / 答辩**：`architecture.md` → `tools.md` → `mcp.md`
 - **全流程操作**：`data-rag-operations.md`
 - **数据问题**：`data-notes.md` → `data-load-log.md`

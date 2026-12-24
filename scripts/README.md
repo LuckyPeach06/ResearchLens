@@ -11,8 +11,9 @@
 | `build_chunks.py` | 批量查询巨潮年报、下载 PDF、结构感知切块，输出 `data/chunks/*.jsonl`；失败隔离写入 `failures.json` |
 | `export_chunks.py` | 从单份 PDF 和 sidecar 元数据重新导出 chunk JSONL |
 | `demo_retrieval.py` | 5 家公司年报 dense 检索 demo，按期望页码校验 Top-K，只读不修改索引 |
+| `demo_chat.py` | 多轮对话 demo：默认 3 轮连续追问剧本、`--interactive` 交互模式或 `--question` 自定义序列；依赖 `.env`、DuckDB、Qdrant/Embedding 与 LLM |
 | `backfill_qdrant_payload.py` | 为已有 Qdrant point 回填 `company_name` / `report_year` payload（不重算向量）；支持 `--dry-run` |
-| `smoke_graph.py` | LangGraph 冒烟测试，不依赖网络 |
+| `smoke_graph.py` | LangGraph 真实图流程冒烟（检索与 compose LLM 由 `.env` 决定，需要对应外部服务）；离线验证请用 `pytest tests/test_graph_e2e.py -q` |
 | `smoke_llm.py` | LLM 连通性冒烟测试，需要 `.env` 中的 Key |
 | `run_mcp_server.py` | 可选 MCP 适配层 stdio 启动入口；普通项目运行不需要启动 MCP，需先安装 `requirements-mcp.txt` |
 
@@ -24,6 +25,7 @@ python scripts/check_data.py
 python scripts/backfill_stock_info.py --all
 python scripts/build_chunks.py
 python scripts/demo_retrieval.py --top-k 5
+python scripts/demo_chat.py --verbose
 ```
 
 ## 主要参数
@@ -72,7 +74,15 @@ python scripts/demo_retrieval.py --top-k 5
 
 - `--top-k`：返回条数，默认 5。
 
-完整的端到端操作步骤见 [docs/data-rag-operations.md](../docs/data-rag-operations.md)。
+### demo_chat.py
+
+- 默认：执行内置 3 轮连续追问剧本（中国神华 2025 年营业收入 → 净利润 → 毛利率和 ROE），全部校验通过返回退出码 0；
+- `--interactive`：交互模式，支持 `/exit`、`/quit`、`/new`（切换新 `thread_id`）、`/state`（上一轮调试信息）、`/help`；
+- `--question TEXT`：可重复指定自定义问题序列，按顺序执行后退出；与 `--interactive` 互斥；
+- `--thread-id`：会话 ID，默认 `demo-chat`；同一 ID 共享上下文与消息历史；
+- `--verbose`：输出每轮调试信息（意图、计划工具、检索/工具统计、校验错误、历史摘要、消息数、usage）。
+
+完整的端到端操作步骤见 [docs/data-rag-operations.md](../docs/data-rag-operations.md)，编排层细节见 [docs/agent-orchestration.md](../docs/agent-orchestration.md)。
 
 ## 调试脚本
 

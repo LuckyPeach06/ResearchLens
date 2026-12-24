@@ -1,38 +1,62 @@
 # 架构
 
+> 当前 W7 阶段已落地数据层、RAG、工具层、LangGraph 编排层（含 checkpointer 短期记忆、重试闭环、
+> Prompt 模板版本化与会话内记忆压缩）与多轮对话 demo；FastAPI/SSE、端到端评测、Trace 持久化
+> 属于后续阶段计划。编排层细节见 [agent-orchestration.md](agent-orchestration.md)。
+
 ```text
-UI / FastAPI docs
+UI / API（计划中：FastAPI + SSE 流式 + 限流/超时重试）
       │
       ▼
-FastAPI（SSE 流式）+ 缓存 / 限流 / 超时重试
+LangGraph 工作流（当前已实现）
+  START
+    → prepare_turn（历史压缩、重置本轮字段、追加 HumanMessage）
+    → router（规则优先 + LLM 兜底）
+    → plan（意图 → 静态工具计划）
+    → parse_params（公司/时间/指标/筛选 → plan.args）
+    → retrieve（search_disclosures：dense + BM25 + RRF + Rerank）
+    → act（工具执行：get_financials / calc_metrics / screen_stocks）
+    → compose（Prompt v2 + LLM 正文 + 代码拼装答案结构）
+    → verify（数字回查 + 引用校验）
+         ├─ pass / give_up → END
+         └─ retry → prepare_retry → retrieve | act（最多 2 次重试）
       │
-      ▼
-LangGraph
-  router → planner → retrieve → act → verify → compose
-                 ↑          │
-                 └─ retry ──┘（最多 2 次）
-      │
-      ├── 工具层：财务指标 / 筛选 / 公告检索 / 因子回测 / Excel 导出
+      ├── 工具层：财务查询 / 指标计算 / 条件筛选 / 公告检索 / Excel 导出
+      │            （统一 tool_guard：参数校验、超时、异常归一、审计）
       │
       └── 数据层：
           DuckDB（行情、财务原始科目、加载日志）
-          Qdrant（财报/公告 chunks）
-          BM25（稀疏检索）
+          Qdrant（财报/公告 chunks 向量）
+          BM25（jieba 分词稀疏检索）
       │
       ▼
-评测与可观测：金标集 / LLM Judge / Trace / Token / P95
+评测与可观测（计划中）：金标集 / LLM Judge / Trace / Token / P95
 ```
 
-## 节点职责
+## 编排层组成
+
+- **状态**：`app/agent/state.py` 定义 `ResearchState` 与 reducer（`add_messages`、`append_list`、
+  `merge_usage`）；节点只返回增量字段。
+- **图**：`app/agent/graph.py` 定义 `build_graph()`、`prepare_turn`、`prepare_retry` 与路由纯函数；
+  默认接入 `InMemorySaver`，调用方以 `thread_id` 区分会话。
+- **节点**：`app/agent/nodes/` 下包含 `router / planner / params / retrieve / act / compose / verify`。
+- **Prompt**：`app/agent/prompts/` 集中管理模板，支持版本注册、默认版本切换与版本 diff。
+- **记忆**：`app/agent/memory.py` 实现会话内滚动摘要与混合上下文压缩。
+
+## 节点职责（当前实现）
 
 | 节点 | 职责 | 失败处理 |
 |---|---|---|
-| router | 意图分类：事实 / 对比 / 分析 / 筛选 / 回测 | 默认 analyze |
-| planner | 拆解任务，选择工具 | 只用检索 |
-| retrieve | BM25 + 向量 + RRF + Rerank | 返回空则提示 |
-| act | 执行工具，参数校验、超时、审计 | 记录错误并降级 |
-| verify | 数字回查、引用校验 | 不通过则 retry |
-| compose | 生成带引用的答案，流式输出 | —— |
+| `prepare_turn` | 压缩超预算历史、重置本轮临时字段、追加本轮 `HumanMessage` | 摘要失败由 memory 层确定性兜底 |
+| `router` | 意图分类：事实 / 对比 / 分析 / 筛选 / 回测 | 规则优先；LLM 异常或非法标签回退 `analyze` |
+| `plan` | 意图 → 固定计划，选择真实工具名 | 当前为确定性映射，不调用 LLM |
+| `parse_params` | 解析公司、年份/报告期、指标、筛选条件并补齐 `plan.args` | 缺失字段保持缺失，由后续工具校验/降级 |
+| `retrieve` | 混合检索公告/年报，派生去重引用 | 空结果不伪造文档，写 `notices` 提示；异常上抛 |
+| `act` | 顺序执行计划中的工具步骤，记录 `tool_results` | 单步失败记 `error` 并继续独立步骤，汇总提示 |
+| `compose` | 渲染 Prompt、LLM 生成正文、拼装口径/提示/引用/免责声明 | LLM 异常向上抛出；正文不依赖工具/引用由 Prompt 约束 |
+| `verify` | 数字回查 + 引用校验，写入校验结果与重试目标 | 不通过按 `retry_target` 重试，最多 2 次 |
+
+详细字段读写关系、Prompt 版本化、记忆压缩与演示脚本见 [agent-orchestration.md](agent-orchestration.md)。
 
 ## 数据模型（DuckDB）
 
@@ -48,10 +72,24 @@ LangGraph
 ```python
 get_financials(code: str, periods: int = 4) -> dict
 calc_metrics(code: str, metrics: list[str], period: str) -> dict
-screen_stocks(filters: list[dict], limit: int = 20) -> list[dict]
+screen_stocks(filters: list[dict], limit: int = 20, *, period: str | None = None) -> list[dict]
 search_disclosures(query: str, code: str | None = None, year: int | None = None, top_k: int = 5) -> list[dict]
 export_excel(data: list[dict] | dict, filename: str, *, output_dir: str | Path | None = None) -> str
 run_factor_backtest(factor: str, start: str, end: str, top_n: int = 10) -> dict  # 规划中
 ```
 
-所有已实现工具均由 `app/tools/guard.py` 的 `tool_guard` 统一包装，提供参数绑定校验、超时兜底、异常归一和审计日志；`run_factor_backtest` 仍属于后续因子阶段计划。工具参数、口径、返回结构、导出格式和测试说明见 [tools.md](tools.md)。
+所有已实现工具均由 `app/tools/guard.py` 的 `tool_guard` 统一包装，提供参数绑定校验、超时兜底、
+异常归一和审计日志；`run_factor_backtest` 仍属于后续因子阶段计划。工具参数、口径、返回结构、
+导出格式和测试说明见 [tools.md](tools.md)。
+
+## 当前实现与计划边界
+
+| 能力 | 状态 |
+|---|---|
+| 数据层、年报 PDF 接入、混合 RAG、工具层 | 已实现 |
+| LangGraph 节点链路、checkpointer、重试闭环、Prompt 版本化、会话内记忆压缩 | 已实现 |
+| 多轮对话演示 `scripts/demo_chat.py` | 已实现 |
+| 端到端金标评测 / LLM Judge（W8） | 计划中；当前 `app/eval/` 为检索评测 |
+| Trace / Token 持久化（W9） | 计划中；当前工具审计仅 logging |
+| FastAPI + SSE + 前端（W10） | 计划中；`app/main.py` 当前仅有 `/health` 占位 |
+| 因子回测、工具依赖级联跳过、多公司/多年度趋势展开 | 后续扩展 |

@@ -44,7 +44,7 @@ copy .env.example .env
 
 | 变量 | 用途 | 是否必填 |
 |---|---|---|
-| `LLM_API_KEY` | DeepSeek 或其他 OpenAI 兼容 LLM Key | 后续编排层需要 |
+| `LLM_API_KEY` | DeepSeek 或其他 OpenAI 兼容 LLM Key | 编排层需要（router 兜底、compose 答案生成、memory 摘要；运行完整图或 `demo_chat.py` 时必须） |
 | `LLM_BASE_URL` | LLM 接口地址，默认 DeepSeek | 否 |
 | `LLM_MODEL_ID` | 默认模型 | 否 |
 | `EMBED_API_KEY` | DashScope Embedding Key | RAG 向量化/检索需要 |
@@ -70,13 +70,14 @@ copy .env.example .env
 python -m pytest -q
 ```
 
-当前预期全部通过（目前 293 项测试）。
+当前预期全部通过（具体数量以 pytest 输出为准）。
 
-冒烟脚本：
+冒烟与演示脚本：
 
 ```bash
-python scripts/smoke_graph.py   # LangGraph 最小工作流，不需要网络
+python scripts/smoke_graph.py   # LangGraph 真实图流程，需要 .env、DuckDB、Qdrant/Embedding 与 LLM
 python scripts/smoke_llm.py     # LLM 连通性测试，需要 LLM Key
+python scripts/demo_chat.py --verbose  # 3 轮连续追问 demo，依赖同类外部服务
 ```
 
 ## 2. 目录与数据产物

@@ -20,6 +20,9 @@
 | [006](006-cninfo-annual-report-title.md) | 巨潮年报标题是“YYYY年度报告”，不是“YYYY年年度报告” | 巨潮, 年报, 公告标题 | 已解决 |
 | [007](007-qdrant-code-payload-index-missing.md) | Qdrant 按 code 过滤时报 payload index 缺失 | Qdrant, payload index, code filter | 已解决 |
 | [008](008-multi-company-annual-report-layout.md) | 多公司年报版式差异导致页眉页脚/目录/章节识别不兼容 | PDF, 页眉页脚, 目录, 双语年报 | 已解决 |
+| [009](009-langgraph-append-list-reset.md) | LangGraph append_list 字段返回空列表无法清空旧值 | LangGraph, append_list, Overwrite, reducer | 已解决 |
+| [010](010-verify-number-false-positive.md) | verify 数字回查把 doc_id 与量词片段误判为无依据数字 | verify, 数字回查, doc_id, 百分点, 屏蔽规则 | 已解决 |
+| [011](011-retry-draft-message-duplicate.md) | compose 重试时草稿 AIMessage 重复写入多轮消息历史 | LangGraph, RemoveMessage, 重试, AIMessage, 草稿 | 已解决 |
 
 > `000-template.md` 为模板，不列入索引。
 

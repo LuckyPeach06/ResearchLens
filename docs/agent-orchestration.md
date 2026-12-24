@@ -1,0 +1,259 @@
+# 编排层说明：LangGraph 工作流、Prompt 与多轮记忆
+
+本文说明 W6/W7 阶段落地的 Agent 编排层：状态流转、节点职责、Prompt 版本化管理、重试闭环、会话内记忆压缩与多轮对话演示。
+
+总体分层、数据模型与工具接口见 [architecture.md](architecture.md)；工具口径见 [tools.md](tools.md)；RAG 与数据操作见 [data-rag-operations.md](data-rag-operations.md)。
+
+## 1. 工作流总览
+
+当前 `build_graph()` 编译出的真实链路：
+
+```text
+START
+  │
+  ▼
+prepare_turn ── 压缩历史/重置本轮字段/追加 HumanMessage
+  ▼
+router ── 规则优先 + LLM 兜底意图分类
+  ▼
+plan ── 意图 → 静态工具计划
+  ▼
+parse_params ── 解析公司/时间/指标/筛选并补齐 plan.args
+  ▼
+retrieve ── search_disclosures 检索公告/年报片段与引用
+  ▼
+act ── 执行计划中的工具步骤，记录 tool_results
+  ▼
+compose ── Prompt 渲染 + LLM 正文 + 代码拼装答案结构
+  ▼
+verify ── 数字回查 + 引用校验
+  ├─ pass    → END
+  ├─ give_up → END（retry_count >= MAX_RETRIES = 2）
+  └─ retry   → prepare_retry
+                  ├─ retrieve（引用错误优先）
+                  └─ act（数字错误）
+```
+
+要点：
+
+- **每个节点只返回增量 dict**，由 LangGraph 按字段 reducer 合并进 `ResearchState`；
+- **短期记忆**：`build_graph()` 默认接入 `InMemorySaver`，调用时必须提供
+  `config={"configurable": {"thread_id": "..."}}`；同一 `thread_id` 恢复上一轮状态并累积
+  `messages`，不同 `thread_id` 完全隔离；
+- **重试上限**：`MAX_RETRIES = 2`，即首次执行 + 最多 2 次重试（最多 3 次 verify）；
+- **重试目标**：`verify` 仅出现数字错误时 `retry_target="act"`；出现引用错误时
+  `retry_target="retrieve"`（两者同时存在优先 retrieve）；
+- **异常边界**：`retrieve` / `act` 的单个工具失败按各自策略降级或记录；`compose` 的
+  LLM 配置缺失或调用失败会向上抛出；摘要 LLM 失败由记忆层确定性兜底，不中断主流程。
+
+## 2. ResearchState 字段
+
+`app/agent/state.py` 使用 `TypedDict(total=False)`，入口可以从只含 `question` 的最小状态启动。
+
+| 字段 | 写入方 | 读取方 | 说明 |
+|---|---|---|---|
+| `question` | 入口/API | 各节点 | 当前轮用户问题 |
+| `code` / `codes` | `parse_params`（沿用已有 `code`） | retrieve/act/compose | 单公司代码与多公司列表；追问省略公司时沿用上一轮 `code` |
+| `time_scope` | `parse_params` | retrieve/act/verify/compose | `mode / years / periods / assumption` 时间口径 |
+| `intent` | `router` | `planner`、`parse_params` | `fact / compare / analyze / screen / backtest` |
+| `plan` | `planner`、`parse_params` | `act`、前端 | 计划步骤；`parse_params` 补齐 `PlanStep.args` |
+| `messages` | `prepare_turn`、`compose` | checkpointer、`compose` | `add_messages` reducer，跨轮累积 Human/AI 消息 |
+| `memory_summary` | `prepare_turn`（历史超预算时） | `compose` | 会话内滚动摘要，仅当前 thread 有效 |
+| `docs` | `retrieve` | compose/verify | 公告片段；`append_list` reducer |
+| `citations` | `retrieve` | compose/verify | 按 `(doc_id, page)` 去重的引用定位；`append_list` |
+| `tool_results` | `act` | compose/verify/评测 | 工具调用记录；`append_list` |
+| `notices` | `retrieve` / `act` | compose/前端 | 面向用户的降级提示；`append_list` |
+| `answer` | `compose` | API/前端/评测 | 最终答案文本 |
+| `usage` | `router` / `compose` | 评测/可观测 | token 用量；`merge_usage` 累加 |
+| `trace_id` | 入口/API | 日志/可观测 | 链路追踪 ID，当前仅预留 |
+| `retry_count` / `verify_passed` / `verify_errors` / `retry_target` | `prepare_turn`、`verify`、`prepare_retry` | 路由函数/前端 | 本轮校验与重试状态 |
+
+**每轮重置约定**：
+
+- `prepare_turn` 用 `Overwrite([])` 清空 `docs / citations / tool_results / notices`（`append_list`
+  字段普通返回 `[]` 不会清除旧值），`answer` 置空，重试与校验字段重置为初值；
+- `docs / citations / tool_results / notices` 跨轮不保留，`messages / memory_summary / code /
+  time_scope / usage` 等会话级字段跨轮延续；
+- `prepare_retry` 按 `retry_target` 清理本次重试即将重新产生的产物：回到 retrieve 清
+  `docs / citations`，回到 act 清 `tool_results`。
+
+## 3. 节点职责
+
+### 3.1 `prepare_turn`
+
+- 读取上一轮结束时的 `messages` 与 `memory_summary`，调用 `app.agent.memory.compress_history`；
+- 历史超预算时保留最近轮原文、把更早消息压入滚动摘要，并通过 `RemoveMessage` 移除已被摘要的旧消息；
+- 重置本轮临时字段（`Overwrite`）和重试状态；
+- 追加本轮 `HumanMessage`（问题为空时不追加）。
+
+### 3.2 `router`
+
+- 五类意图：`fact / compare / analyze / screen / backtest`；
+- **规则优先**：优先级 `backtest → compare → screen → analyze → fact`，规则命中不调用 LLM；
+- 规则无法判断时渲染 `router:v1` 模板调用 `app.llm.invoke_llm`；
+- LLM 返回非法标签、调用异常或空问题时回退默认 `analyze`，不中断工作流；使用 LLM 时记录 `usage`。
+
+### 3.3 `planner`
+
+- 当前采用确定性“意图 → 固定计划”映射，不调用 LLM；
+- 计划只引用真实存在的工具：`search_disclosures / get_financials / calc_metrics / screen_stocks`；
+- `backtest` 意图当前只生成 compose 步骤，用于说明能力边界与替代建议（因子回测工具尚未接入）；
+- `_clone_plan` 每次返回全新列表，保留可选 `args` 字段供后续动态 planner 扩展。
+
+### 3.4 `parse_params`
+
+- 确定性规则解析，不调用 LLM、不访问 LLM/检索，只读 DuckDB 必要时查询最新年报期；
+- 公司：6 位股票代码或股票池公司名称；问题未出现公司时沿用已有 `code`（支持追问）；
+- 时间：显式年份/报告期 → `mode="explicit"`；非 screen 意图未指定时间 → 查 DuckDB 最新年报期，
+  `mode="latest_annual"` 并写 `assumption`；screen 未指定时间不设默认；
+- 指标：别名映射到 `roe / gross_margin / revenue_yoy / profit_yoy / pe / pb`，未提到指标时
+  `calc_metrics` 默认使用全部支持指标；
+- 筛选：解析中缀/后缀比较条件、数值与百分号、`limit`/`top N` 等；
+- 把解析结果填入 `plan` 中 `get_financials / calc_metrics / screen_stocks` 步骤的 `args`；
+- **当前边界**：不解析中文数字，多年度区间/“近 N 年”不展开（交由后续多年度扩展）。
+
+### 3.5 `retrieve`
+
+- 调用工具层 `search_disclosures(query, code, year, top_k=5)`（内部为 dense + BM25 + RRF + Rerank）；
+- 仅当 `time_scope.years` 是单一明确年份时，把年份下推为公告检索过滤条件；
+- `docs` 原样透传工具返回片段；`citations` 按 `(doc_id, page)` 去重并保留首次出现顺序，只保留
+  `doc_id / code / company_name / report_year / page` 定位字段；
+- 问题缺失或检索为空时不伪造文档，返回空 `docs / citations` 并写入 `notices`；
+- 工具层异常原样向上传递。
+
+### 3.6 `act`
+
+- 只执行 `plan` 中 `step == "act"` 且工具名非空的步骤，按顺序通过工具注册表分发；
+- 每次调用生成一条 `ToolResult`：`tool / code / period / args / result / status / error / duration_ms`；
+- 单个步骤失败（参数错误、运行期异常、超时、未知工具）记录为 `status="error"`、`result=None`
+  并继续后续独立步骤；
+- 所有 act 步骤结束后若有失败，在 `notices` 写入面向用户的汇总提示；完整错误只保留在
+  `tool_results.error` 中；
+- 当前假设工具步骤相互独立，步骤间数据依赖与失败级联跳过尚未实现。
+
+### 3.7 `compose`
+
+- 通过注册表渲染默认 `compose:v2` 模板，变量为：
+  `question / assumption / memory_context / docs_context / tool_results / notices`；
+- `memory_context` 由 `memory_summary` + 更早轮次消息组成（`previous_turn_messages` 排除当前问题与
+  重试草稿）；Prompt 明确约束“历史对话仅用于理解指代、用户偏好和时间口径，不得作为本轮数字或事实依据”；
+- LLM 只生成结论正文；答案结构由代码按固定顺序拼装：
+  `正文 → 口径说明（有 assumption 时）→ 提示（有 notices 时）→ 参考引用 → 免责声明`；
+- 引用编号严格等于 `citations` 下标 + 1，与 `docs_context` 标注、verify 引用校验一致；
+- 同一轮因 verify 失败重新进入 compose 时，`_replace_draft_messages` 从 `messages` 末尾向前扫描到
+  本轮 `HumanMessage`，对已有的本轮草稿 `AIMessage` 生成 `RemoveMessage` 后再追加新的最终
+  `AIMessage`，保证每轮只保留一条 AI 消息；
+- `LLMResponse.usage` 非空时返回 `usage` 增量；LLM 异常向上透传。
+
+### 3.8 `verify`
+
+确定性校验，不访问数据库、检索、网络或 LLM：
+
+1. **非财务数字屏蔽**：提取前把引用编号 `[1]`/`[1][2]`/`[1,2]`、日期、年份、页码、6 位股票代码、
+   行首列表序号、量词计数（含 `个百分点` 边界）和 `doc_id: ...` 元数据替换为等长空格；
+2. **数字回查**：提取带符号、千分位、小数、单位和百分号/百分点/倍的候选数字，按单位归一
+   （金额到元、数量到基础单位、比率到小数、倍不变），无显式符号时结合“下降/增长”等方向词推断符号；
+3. **允许来源**：成功工具结果的 `result` 递归数值 ∪ 本次 `docs[*].text` 中的数字 ∪ 用户问题中的数字；
+4. **容差匹配**：`|a - s| <= max(1e-4, 0.01 * |s|)`；拒绝 NaN/Inf；错误按归一值去重；
+5. **引用校验**：`[n]` 编号须在 `1..len(citations)` 内，citation 元数据须包含有效 `doc_id`/`page`，
+   且 `(doc_id, page)` 必须出现在本次 `docs` 中；只校验答案中出现的引用，不强制答案必须带引用；
+6. **结果写入**：`verify_passed / verify_errors / retry_target`；数字错误 → `act`，引用错误 → `retrieve`，
+   两者同时存在优先 `retrieve`。
+
+### 3.9 `prepare_retry` 与路由函数
+
+- `route_after_verify`（纯函数）：`verify_passed` → `pass`；否则 `retry_count >= MAX_RETRIES` →
+  `give_up`；否则 `retry`；
+- `prepare_retry`：`retry_count + 1`，归一化 `retry_target`，按目标清理旧产物；
+- `route_retry_target`（纯函数）：`retry_target == "act"` → `act`，其他 → `retrieve`。
+
+## 4. Prompt 模板与版本化
+
+目录：`app/agent/prompts/`
+
+| 文件 | 作用 |
+|---|---|
+| `template.py` | `PromptTemplate`（frozen dataclass）：元数据校验、自动解析 `{变量名}`、严格校验缺失/多余变量、渲染 |
+| `registry.py` | `PromptRegistry`：多版本注册、默认版本（首版自动默认，新版本不自动切换）、`set_default`、`render`、`diff` |
+| `router.py` | `ROUTER_V1`（name=`router`，version=`v1`） |
+| `compose.py` | `COMPOSE_V1` 与 `COMPOSE_V2`（v2 增加 `{memory_context}` 与历史使用约束，当前默认版本） |
+| `memory.py` | `MEMORY_SUMMARY_V1`（name=`memory_summary`，version=`v1`） |
+| `__init__.py` | `default_registry` 装配、`render_prompt / get_template / diff_prompt / list_prompt_*` 便捷函数 |
+| `__main__.py` | 命令行：`python -m app.agent.prompts list / show / diff` |
+
+版本化约定：
+
+- 模板只支持 `{变量名}` 占位符；需要字面量花括号时写 `{{` / `}}`；渲染时缺失和多余变量都会报 `ValueError`；
+- 旧版本模板保留不删除，新版本显式注册并通过 `set_default(name, version)` 切换默认版本；
+- 版本差异用 `difflib.unified_diff` 对比模板原文，便于配合评测判断改动效果；
+- 节点只调用 `render_prompt("router", ...)` / `render_prompt("compose", ...)`，不感知版本号；
+- 新增版本示例：在对应模块新增 `COMPOSE_V3 = PromptTemplate(...)` → 在 `__init__.py` 注册 →
+  需要时 `set_default("compose", "v3")`，节点代码无需修改。
+
+## 5. 会话内记忆与多轮对话
+
+### 5.1 短期记忆（checkpointer）
+
+- `build_graph()` 默认创建 `InMemorySaver`，也支持注入自定义 `BaseCheckpointSaver`；
+- 每个节点执行后按 `thread_id` 保存 checkpoint；同一 `thread_id` 恢复状态并合并输入；
+- `InMemorySaver` 仅保存在当前进程内存，进程退出即丢失；持久化 checkpointer 待后续服务化阶段评估。
+
+### 5.2 上下文压缩（`app/agent/memory.py`）
+
+| 常量 | 默认值 | 含义 |
+|---|---:|---|
+| `HISTORY_TOKEN_BUDGET` | 2000 | 注入 compose 的历史上下文总预算（摘要 + 最近对话） |
+| `KEEP_RECENT_TURNS` | 2 | 保留原文的最近轮数 |
+| `SUMMARY_TOKEN_BUDGET` | 600 | 滚动摘要上限 |
+| `SUMMARY_INPUT_TOKEN_BUDGET` | 6000 | 传给摘要 LLM 的旧对话文本上限 |
+
+策略（混合策略）：
+
+1. 使用启发式 token 估算（非 ASCII 每字 1 token，ASCII 每 4 字符 1 token，每条消息 +4 token）；
+2. `summary + messages` 未超 `HISTORY_TOKEN_BUDGET` 时不压缩、不调用 LLM；
+3. 超预算时保留最近最多 2 轮原文（受最近预算约束），更早消息交给 `memory_summary:v1` 模板调用
+   LLM 合并进滚动摘要；
+4. LLM 抛异常、返回空或非字符串时，退回“已有摘要 + 旧对话确定性摘录”并截断到 `SUMMARY_TOKEN_BUDGET`；
+5. 摘要和摘要器输入都按预算确定性截断；`format_memory_context` 对最终历史上下文硬截断到
+   `HISTORY_TOKEN_BUDGET`。
+
+边界：当前仅做会话内（thread 内）记忆，不做跨会话持久化用户偏好/历史分析；跨会话长期记忆为后续扩展方向。
+
+### 5.3 多轮对话演示（`scripts/demo_chat.py`）
+
+- 默认内置 3 轮连续追问剧本：`中国神华 2025 年营业收入是多少？` → `那它的净利润是多少？` →
+  `它的毛利率和 ROE 是多少？`；第 2、3 轮省略公司名，验证实体延续、历史注入与引用校验；
+- `--interactive` 进入交互模式，支持 `/exit`、`/quit`、`/new`、`/state`、`/help`；
+- `--question` 可重复指定自定义问题序列，`--thread-id` 指定会话，`--verbose` 输出调试信息
+  （意图、计划工具、检索/工具统计、校验错误、历史摘要、消息数、usage）；
+- 剧本模式全部轮次最终 `verify_passed=True` 返回退出码 0，否则打印失败轮次与原因并返回 1。
+
+## 6. 测试与当前边界
+
+### 6.1 测试
+
+| 测试文件 | 覆盖 |
+|---|---|
+| `tests/agent/test_router.py` | 规则优先、LLM 兜底、非法标签/异常回退 |
+| `tests/agent/test_planner.py` | 意图 → 静态计划、工具白名单、不可变复制 |
+| `tests/agent/test_params.py` | 公司/时间/指标/筛选解析与 plan.args 填充 |
+| `tests/agent/test_retrieve.py` | 年份下推、docs 透传、citations 去重与空结果提示 |
+| `tests/agent/test_act.py` | 步骤分发、失败隔离、降级提示、ToolResult |
+| `tests/agent/test_compose.py` | 引用/工具/公告格式化、Prompt、答案结构、草稿替换 |
+| `tests/agent/test_verify.py` | 数字屏蔽/提取/归一/容差、引用校验、重试目标 |
+| `tests/agent/test_prompts.py`、`test_prompt_catalog.py`、`test_prompt_cli.py` | 模板模型、版本注册、内置模板、diff、CLI |
+| `tests/agent/test_memory.py` | token 估算、格式化和混合压缩、兜底 |
+| `tests/agent/test_graph.py`、`test_graph_retry.py`、`test_graph_memory.py` | checkpointer 多轮、重试闭环、历史压缩接入 |
+| `tests/test_graph_e2e.py`、`tests/test_demo_chat.py` | 离线端到端、3 轮连续追问、演示脚本 |
+
+W7 结束时全量测试 1111 项通过；端到端与演示测试使用临时 DuckDB、mock 检索与 LLM，不访问真实外部服务。
+
+### 6.2 当前边界与后续计划
+
+- **服务化/流式**：`app/main.py` 目前只有 FastAPI 占位与 `/health`；SSE 流式输出、会话 API、
+  限流/超时重试在前端与服务化阶段实现；
+- **评测**：当前只有检索评测；端到端金标集、LLM Judge、质量/延迟/token/幻觉率与成本报告在 W8 实现；
+- **可观测**：Tool 审计当前走 logging，Trace 持久化与 token/延迟看板在 W9 实现；
+- **工具与检索**：因子回测、工具步骤依赖级联跳过、多公司/多年度趋势展开尚未实现；
+- **记忆**：会话内滚动摘要已实现；跨会话长期记忆（用户偏好/历史分析持久化）暂缓；
+- **安全**：`.env` 是唯一密钥位置，代码/文档/日志/测试不写入密钥。

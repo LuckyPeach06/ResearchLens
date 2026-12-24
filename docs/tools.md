@@ -383,7 +383,8 @@ python -m pytest -q
 ```
 
 测试目录按模块分组：`tests/common`、`tests/data`、`tests/rag`、`tests/tools`、
-`tests/eval`、`tests/adapters`；冒烟测试位于 `tests/test_smoke.py`。
+`tests/agent`、`tests/eval`、`tests/adapters`；跨节点离线端到端与多轮对话测试位于
+`tests/test_graph_e2e.py`、`tests/test_demo_chat.py`，冒烟测试位于 `tests/test_smoke.py`。
 
 ## 5. 与 MCP、LangGraph 的关系
 

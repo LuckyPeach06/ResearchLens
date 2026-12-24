@@ -7,19 +7,22 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 ## 当前状态
 
 - [x] 项目骨架与配置
-- [x] LangGraph 最小工作流（plan → retrieve → answer，mock 数据）
 - [x] 数据管道（AkShare 行情/财务、DuckDB、增量、质检）
 - [x] 公告/年报 PDF 接入（巨潮）与结构感知切块
 - [x] 混合检索 RAG（Embedding + Qdrant + BM25 + RRF + Rerank + 局部父块回填）
 - [x] 检索评测（10 条评测集、对比报告、父子回填对比）
 - [x] 工具层（财务查询 / 指标计算 / 条件筛选 / 公告检索 / 统一守卫 / Excel 导出）
+- [x] LangGraph 编排层（checkpointer 短期记忆、router/planner/parse_params/retrieve/act/compose/verify、重试闭环、Prompt 模板版本化、会话内记忆压缩）
+- [x] 多轮对话演示脚本（`scripts/demo_chat.py`）
 - [ ] 因子回测工具（后续阶段）
-- [ ] 端到端评测与 LLM Judge（评测看板待做）
-- [ ] FastAPI 服务 + UI
+- [ ] 端到端评测与 LLM Judge（W8）
+- [ ] Trace / 可观测性持久化（W9）
+- [ ] FastAPI 服务 + SSE + UI（`app/main.py` 当前仅有 `/health` 占位）
 
 ## 文档导航
 
 - 项目文档入口：[docs/README.md](docs/README.md)
+- 编排层说明：[docs/agent-orchestration.md](docs/agent-orchestration.md)
 - 脚本说明：[scripts/README.md](scripts/README.md)
 
 ## 技术栈
@@ -38,18 +41,26 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 ```text
 ResearchLens/
 ├── app/
-│   ├── agent/          # LangGraph 状态与工作流
+│   ├── agent/          # LangGraph 状态、图、节点、Prompt 与会话记忆
+│   │   ├── nodes/      # router / planner / params / retrieve / act / compose / verify
+│   │   ├── prompts/    # 版本化 Prompt 模板与命令行
+│   │   ├── graph.py    # 工作流编排、checkpointer、重试路由
+│   │   ├── memory.py   # 会话内滚动摘要与上下文压缩
+│   │   └── state.py    # ResearchState 与 reducer
 │   ├── tools/          # 金融工具、统一守卫与 Excel 导出
 │   ├── rag/            # 切块、embedding、混合检索、重排
 │   ├── data/           # AkShare/巨潮数据接入与 DuckDB
-│   ├── eval/           # 金标集、评测 runner、指标
-│   ├── observe/        # Trace、Token/延迟统计
+│   ├── eval/           # 当前为检索评测（runner、评测集、版本化报告）；W8 扩展端到端评测
+│   ├── observe/        # 可观测性预留（W9）
+│   ├── common/         # 公共参数校验与错误文案
+│   ├── llm.py          # LLM 统一调用封装
+│   ├── mcp_server.py   # 可选 MCP 适配层
 │   ├── config.py       # 环境配置
-│   └── main.py         # FastAPI 入口
-├── scripts/            # 冒烟测试与数据脚本
+│   └── main.py         # FastAPI 占位（/health）
+├── scripts/            # 数据/检索脚本、demo 与冒烟脚本
 ├── tests/              # pytest
 ├── data/               # 本地数据（gitignore）
-└── docs/               # 架构、数据与项目文档（project-docs/）
+└── docs/               # 架构、编排层、数据与项目文档（project-docs/）
 ```
 
 ## 快速开始
@@ -68,11 +79,17 @@ pip install -r requirements.txt
 copy .env.example .env
 # 填写 LLM_API_KEY / QDRANT_* / EMBED_* 等
 
-# 4. 冒烟测试（不需要网络）
-python scripts/smoke_graph.py
+# 4. 离线测试（不访问真实 LLM/Qdrant/外部网络）
+python -m pytest -q
+python -m pytest tests/test_graph_e2e.py -q
 
-# 5. 冒烟测试（需要 LLM Key）
-python scripts/smoke_llm.py
+# 5. 多轮对话演示（需要 .env、DuckDB、Qdrant/Embedding 与 LLM 可用）
+python scripts/demo_chat.py --verbose
+python scripts/demo_chat.py --interactive
+
+# 6. 冒烟脚本
+python scripts/smoke_graph.py   # 真实图流程：检索与 LLM 由 .env 决定，需要对应外部服务
+python scripts/smoke_llm.py     # LLM 连通性测试，需要 LLM Key
 ```
 
 > MCP 是可选扩展点：普通运行不需要启动 MCP，也不需要安装 `requirements-mcp.txt`；需要让外部 MCP 客户端调用工具时再安装，见 [docs/mcp.md](docs/mcp.md)。
