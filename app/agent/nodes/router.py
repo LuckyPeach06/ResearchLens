@@ -3,7 +3,8 @@
 路由策略采用“规则优先 + LLM 兜底”：
 
 1. 先用确定性关键词/正则识别明显意图，避免简单问题也消耗 LLM；
-2. 规则无法判断时调用统一的 LLM 封装 ``app.llm.invoke_llm`` 进行分类；
+2. 规则无法判断时通过统一模板注册表渲染分类 Prompt，并调用
+   ``app.llm.invoke_llm`` 进行分类；
 3. 无论规则还是 LLM，最终都只输出五类意图之一：
    ``fact`` / ``compare`` / ``analyze`` / ``screen`` / ``backtest``；
 4. 任何无法识别、格式错误或 LLM 调用异常的情况，默认落到 ``analyze``，
@@ -19,6 +20,7 @@ import logging
 import re
 from typing import Any
 
+from app.agent.prompts import render_prompt
 from app.agent.state import ResearchState
 from app.llm import LLMResponse, invoke_llm
 
@@ -119,19 +121,6 @@ _FACT_KEYWORDS = (
     "增速",
 )
 
-# LLM 意图分类 Prompt。当前内嵌在节点中，后续 Prompt 模板化任务会迁移到
-# app/agent/prompts/ 统一版本管理。
-_CLASSIFY_PROMPT_TEMPLATE = """你是投研分析 Agent 的意图分类器。请根据用户问题判断意图，只输出一个英文标签，不要解释、不要标点。
-可选标签：
-- fact: 事实查询，例如“中国神华 2025 年营收多少？”
-- compare: 公司或指标对比，例如“中国神华和陕西煤业毛利率谁高？”
-- analyze: 综合分析，例如“分析一下中国神华的盈利能力”
-- screen: 条件选股，例如“找出 ROE 大于 10%、PE 小于 20 的股票”
-- backtest: 回测或因子策略，例如“按动量因子做回测”
-
-用户问题：{question}
-标签："""
-
 
 def _normalize_question(value: object) -> str:
     """把 state 中的 question 规范化为非空字符串。
@@ -222,7 +211,7 @@ def _classify_by_llm(question: str) -> LLMResponse:
     RuntimeError
         LLM 配置缺失、网络/限流/超时等调用失败。
     """
-    prompt = _CLASSIFY_PROMPT_TEMPLATE.format(question=question)
+    prompt = render_prompt("router", question=question)
     return invoke_llm(prompt)
 
 

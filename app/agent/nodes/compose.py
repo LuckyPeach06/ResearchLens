@@ -1,8 +1,9 @@
 """Compose 节点：生成带引用与免责声明的最终答案。
 
-本模块负责把检索到的公告片段、工具结果和系统提示组织成 Prompt 交给
-LLM 生成结论正文，再由代码统一拼装口径说明、提示、参考引用列表和
-固定免责声明，保证最终答案格式稳定、引用可追溯：
+本模块负责把检索到的公告片段、工具结果和系统提示组织成模板变量，
+通过 ``app.agent.prompts`` 注册表渲染 Prompt 交给 LLM 生成结论正文，
+再由代码统一拼装口径说明、提示、参考引用列表和固定免责声明，保证
+最终答案格式稳定、引用可追溯：
 
 1. **结论正文**由 LLM 生成，Prompt 中只允许使用工具结果与公告片段中的
    信息，并要求在引用公告处标注对应引用编号；
@@ -20,6 +21,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 
+from app.agent.prompts import render_prompt
 from app.agent.state import ResearchState
 from app.llm import invoke_llm
 
@@ -35,33 +37,6 @@ DEFAULT_DISCLAIMER = (
 
 # LLM 未返回有效正文时使用的占位文案。
 EMPTY_ANSWER_PLACEHOLDER = "暂时无法生成有效回答。"
-
-# Compose 节点使用的 Prompt 模板。规则约束在模板中集中声明，后续
-# Prompt 模板化任务会迁移到统一的模板目录与版本管理。
-_COMPOSE_PROMPT_TEMPLATE = """你是 A 股投研分析助手。请严格根据下方提供的公告片段和工具结果回答用户问题。
-
-要求：
-1. 只能使用公告片段和工具结果中的信息，不得编造数字或事实；
-2. 引用公告片段时在相关句末标注对应编号，例如 [1]；只能使用下方公告片段给出的编号；
-3. 财务数字使用阿拉伯数字并带单位或百分号，与工具结果和公告原文口径一致；
-4. 信息不足、工具调用失败或检索为空时，明确说明限制，不要猜测；
-5. 不要输出免责声明、参考引用列表、口径说明或“提示”章节，这些由系统统一追加；
-6. 直接输出结论正文，不要重复用户问题。
-
-用户问题：
-{question}
-
-时间口径：
-{assumption}
-
-可用公告片段：
-{docs_context}
-
-工具结果：
-{tool_results}
-
-系统提示：
-{notices}"""
 
 
 def _format_citations(citations: list[dict[str, Any]] | None) -> str:
@@ -291,11 +266,14 @@ def _build_prompt(state: ResearchState) -> str:
     返回
     ----
     str
-        由固定模板填充后的完整 Prompt，包含角色规则、用户问题、时间
-        口径、带引用编号的公告片段、工具结果和系统提示。
+        由注册表中 ``compose`` 模板（默认版本）填充后的完整 Prompt，
+        包含角色规则、用户问题、时间口径、带引用编号的公告片段、
+        工具结果和系统提示。
 
     说明
     ----
+    - Prompt 文本由 ``app.agent.prompts`` 统一管理，节点只负责准备
+      模板变量并调用注册表渲染；
     - 公告片段上下文复用 ``_build_docs_context``，确保片段编号与
       ``citations`` 下标 + 1 一致；
     - 工具结果复用 ``_format_tool_results``，只包含成功的工具返回值；
@@ -316,7 +294,8 @@ def _build_prompt(state: ResearchState) -> str:
     tool_results = _format_tool_results(state.get("tool_results"))
     notices = _format_notices(state.get("notices"))
 
-    return _COMPOSE_PROMPT_TEMPLATE.format(
+    return render_prompt(
+        "compose",
         question=question,
         assumption=assumption,
         docs_context=docs_context,

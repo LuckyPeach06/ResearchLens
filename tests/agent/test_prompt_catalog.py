@@ -1,0 +1,237 @@
+"""内置 Prompt 模板与节点接入测试。
+
+覆盖：
+
+1. 默认注册表装配的 ``router:v1``、``compose:v1`` 模板内容与变量；
+2. 默认注册表便捷函数（获取、渲染、diff、列举）；
+3. router 与 compose 节点通过注册表渲染 Prompt，而不是内嵌模板文本。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+import app.agent.nodes.compose as compose_module
+import app.agent.nodes.router as router_module
+from app.agent.nodes.compose import compose
+from app.agent.nodes.router import router
+from app.agent.prompts import (
+    COMPOSE_V1,
+    ROUTER_V1,
+    default_registry,
+    diff_prompt,
+    get_template,
+    list_prompt_names,
+    list_prompt_versions,
+    render_prompt,
+)
+from app.llm import LLMResponse
+
+
+def _response(content: str, usage: dict | None = None) -> LLMResponse:
+    """构造测试用 LLMResponse。"""
+    return LLMResponse(
+        content=content,
+        model="fake-model",
+        usage=usage if usage is not None else {},
+        latency_ms=1.0,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 默认注册表与内置模板
+# ---------------------------------------------------------------------------
+
+def test_default_registry_contains_router_and_compose_v1():
+    """默认注册表装配 router、compose 两个内置模板的 v1 版本。"""
+    assert list_prompt_names() == ("router", "compose")
+    assert list_prompt_versions("router") == ("v1",)
+    assert list_prompt_versions("compose") == ("v1",)
+    assert default_registry.default_version("router") == "v1"
+    assert default_registry.default_version("compose") == "v1"
+    assert get_template("router") is ROUTER_V1
+    assert get_template("compose") is COMPOSE_V1
+
+
+def test_router_v1_template_matches_original_text():
+    """router:v1 模板文本与迁移前节点内嵌内容完全一致。"""
+    expected = (
+        "你是投研分析 Agent 的意图分类器。请根据用户问题判断意图，"
+        "只输出一个英文标签，不要解释、不要标点。\n"
+        "可选标签：\n"
+        "- fact: 事实查询，例如“中国神华 2025 年营收多少？”\n"
+        "- compare: 公司或指标对比，例如“中国神华和陕西煤业毛利率谁高？”\n"
+        "- analyze: 综合分析，例如“分析一下中国神华的盈利能力”\n"
+        "- screen: 条件选股，例如“找出 ROE 大于 10%、PE 小于 20 的股票”\n"
+        "- backtest: 回测或因子策略，例如“按动量因子做回测”\n"
+        "\n"
+        "用户问题：{question}\n"
+        "标签："
+    )
+
+    assert ROUTER_V1.template == expected
+    assert ROUTER_V1.variables == ("question",)
+
+
+def test_compose_v1_template_matches_original_text():
+    """compose:v1 模板文本与迁移前节点内嵌内容完全一致。"""
+    expected = (
+        "你是 A 股投研分析助手。请严格根据下方提供的公告片段和工具结果"
+        "回答用户问题。\n"
+        "\n"
+        "要求：\n"
+        "1. 只能使用公告片段和工具结果中的信息，不得编造数字或事实；\n"
+        "2. 引用公告片段时在相关句末标注对应编号，例如 [1]；"
+        "只能使用下方公告片段给出的编号；\n"
+        "3. 财务数字使用阿拉伯数字并带单位或百分号，"
+        "与工具结果和公告原文口径一致；\n"
+        "4. 信息不足、工具调用失败或检索为空时，明确说明限制，不要猜测；\n"
+        "5. 不要输出免责声明、参考引用列表、口径说明或“提示”章节，"
+        "这些由系统统一追加；\n"
+        "6. 直接输出结论正文，不要重复用户问题。\n"
+        "\n"
+        "用户问题：\n"
+        "{question}\n"
+        "\n"
+        "时间口径：\n"
+        "{assumption}\n"
+        "\n"
+        "可用公告片段：\n"
+        "{docs_context}\n"
+        "\n"
+        "工具结果：\n"
+        "{tool_results}\n"
+        "\n"
+        "系统提示：\n"
+        "{notices}"
+    )
+
+    assert COMPOSE_V1.template == expected
+    assert COMPOSE_V1.variables == (
+        "question",
+        "assumption",
+        "docs_context",
+        "tool_results",
+        "notices",
+    )
+
+
+def test_router_prompt_renders_question_and_labels():
+    """通过默认注册表渲染 router Prompt，包含问题与五类标签。"""
+    prompt = render_prompt("router", question="聊聊贵州茅台和五粮液")
+
+    assert "聊聊贵州茅台和五粮液" in prompt
+    for label in ("fact", "compare", "analyze", "screen", "backtest"):
+        assert label in prompt
+    assert "{question}" not in prompt
+
+
+def test_compose_prompt_renders_all_variables():
+    """通过默认注册表渲染 compose Prompt，替换全部五个变量。"""
+    prompt = render_prompt(
+        "compose",
+        question="中国神华 ROE 多少？",
+        assumption="按最新年报",
+        docs_context="[1] 中国神华 2025年 第42页\n<原文>",
+        tool_results='{"calc_metrics": {"roe": 0.12}}',
+        notices="- 检索结果有限",
+    )
+
+    assert "中国神华 ROE 多少？" in prompt
+    assert "按最新年报" in prompt
+    assert "[1] 中国神华 2025年 第42页" in prompt
+    assert '{"calc_metrics": {"roe": 0.12}}' in prompt
+    assert "- 检索结果有限" in prompt
+    for placeholder in (
+        "{question}",
+        "{assumption}",
+        "{docs_context}",
+        "{tool_results}",
+        "{notices}",
+    ):
+        assert placeholder not in prompt
+
+
+def test_default_registry_convenience_functions():
+    """便捷函数复用默认注册表行为并透传校验错误。"""
+    assert diff_prompt("router", "v1", "v1") == ""
+    with pytest.raises(ValueError):
+        render_prompt("router")
+    with pytest.raises(ValueError):
+        get_template("unknown")
+
+
+# ---------------------------------------------------------------------------
+# 节点接入：通过注册表渲染
+# ---------------------------------------------------------------------------
+
+def test_router_node_renders_prompt_through_registry(monkeypatch):
+    """router 节点调用 render_prompt("router", question=...)，并使用渲染结果。"""
+    captured: dict[str, object] = {}
+    invoke_prompts: list[str] = []
+
+    def fake_render_prompt(name: str, version=None, **values: object) -> str:
+        captured["name"] = name
+        captured["version"] = version
+        captured["values"] = values
+        return "rendered-router-prompt"
+
+    def fake_invoke_llm(prompt: str) -> LLMResponse:
+        invoke_prompts.append(prompt)
+        return _response("compare")
+
+    monkeypatch.setattr(router_module, "render_prompt", fake_render_prompt)
+    monkeypatch.setattr(router_module, "invoke_llm", fake_invoke_llm)
+
+    result = router({"question": "聊聊贵州茅台和五粮液"})
+
+    assert result == {"intent": "compare"}
+    assert captured == {
+        "name": "router",
+        "version": None,
+        "values": {"question": "聊聊贵州茅台和五粮液"},
+    }
+    assert invoke_prompts == ["rendered-router-prompt"]
+
+
+def test_compose_node_renders_prompt_through_registry(monkeypatch):
+    """compose 节点通过注册表渲染 Prompt，并传入整理后的五个变量。"""
+    captured: dict[str, object] = {}
+    invoke_prompts: list[str] = []
+
+    def fake_render_prompt(name: str, version=None, **values: object) -> str:
+        captured["name"] = name
+        captured["version"] = version
+        captured["values"] = values
+        return "rendered-compose-prompt"
+
+    def fake_invoke_llm(prompt: str) -> LLMResponse:
+        invoke_prompts.append(prompt)
+        return _response("中国神华 ROE 为 12%。[1]")
+
+    monkeypatch.setattr(compose_module, "render_prompt", fake_render_prompt)
+    monkeypatch.setattr(compose_module, "invoke_llm", fake_invoke_llm)
+
+    state = {
+        "question": "中国神华 ROE 多少？",
+        "time_scope": {"assumption": "按最新年报"},
+        "docs": [],
+        "citations": [],
+        "tool_results": [],
+        "notices": ["检索结果有限"],
+    }
+    result = compose(state)
+
+    assert captured == {
+        "name": "compose",
+        "version": None,
+        "values": {
+            "question": "中国神华 ROE 多少？",
+            "assumption": "按最新年报",
+            "docs_context": "无可用公告片段",
+            "tool_results": "无",
+            "notices": "- 检索结果有限",
+        },
+    }
+    assert invoke_prompts == ["rendered-compose-prompt"]
+    assert result["answer"].startswith("中国神华 ROE 为 12%。[1]")
