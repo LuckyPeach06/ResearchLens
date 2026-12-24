@@ -75,9 +75,9 @@ python -m pytest -q
 冒烟与演示脚本：
 
 ```bash
-python scripts/smoke_graph.py   # LangGraph 真实图流程，需要 .env、DuckDB、Qdrant/Embedding 与 LLM
-python scripts/smoke_llm.py     # LLM 连通性测试，需要 LLM Key
-python scripts/demo_chat.py --verbose  # 3 轮连续追问 demo，依赖同类外部服务
+python scripts/smoke/smoke_graph.py   # LangGraph 真实图流程，需要 .env、DuckDB、Qdrant/Embedding 与 LLM
+python scripts/smoke/smoke_llm.py     # LLM 连通性测试，需要 LLM Key
+python scripts/demo/demo_chat.py --verbose  # 3 轮连续追问 demo，依赖同类外部服务
 ```
 
 ## 2. 目录与数据产物
@@ -412,8 +412,8 @@ print('index_text:', payload['index_text'].splitlines()[0])
 ### 7.1 dense 检索 demo
 
 ```bash
-python scripts/demo_retrieval.py
-python scripts/demo_retrieval.py --top-k 3
+python scripts/demo/demo_retrieval.py
+python scripts/demo/demo_retrieval.py --top-k 3
 ```
 
 - 使用 `dense_retrieve()` 查询 Qdrant，只读不修改索引；
@@ -445,19 +445,19 @@ print('rerank:', [(r['page'], r['rerank_score']) for r in rerank_retrieve(query,
 
 ### 7.3 检索评测
 
-评测集：`app/eval/retrieval_set.json`（10 条查询 + 期望 `doc_id/page`）。
+评测集：`app/eval/retrieval/retrieval_set.json`（10 条查询 + 期望 `doc_id/page`）。
 
 运行：
 
 ```bash
-python -m app.eval.runner
+python -m app.eval.retrieval.runner
 ```
 
 行为：
 
 - 调用 dense、BM25、hybrid、rerank 对 10 条查询评测；
 - 计算 Top1、Top3、MRR、Hit@5 和父子回填覆盖指标；
-- 每次运行生成新的版本化报告 `app/eval/retrieval_report_vN.md`，不覆盖历史版本；
+- 每次运行生成新的版本化报告 `app/eval/retrieval/reports/retrieval_report_vN.md`，不覆盖历史版本；
 - 各版本优化内容、指标对比和结论见 [rag-optimization.md](rag-optimization.md)。
 
 ### 7.4 父子回填
@@ -513,7 +513,7 @@ for item in backfill_results(results, parent_map):
 
 - 修改 `.env` 中的 `RERANK_MODEL` 或 `app/rag/reranker.py`；
 - 不需要重建 Qdrant / BM25；
-- 重新运行 `python -m app.eval.runner` 对比新版本报告。
+- 重新运行 `python -m app.eval.retrieval.runner` 对比新版本报告。
 
 ### 8.4 修改 Embedding 模型或向量维度
 
@@ -524,8 +524,8 @@ for item in backfill_results(results, parent_map):
 
 ### 8.5 修改评测集
 
-- 修改 `app/eval/retrieval_set.json`；
-- 运行 `python -m app.eval.runner` 生成新版本报告；
+- 修改 `app/eval/retrieval/retrieval_set.json`；
+- 运行 `python -m app.eval.retrieval.runner` 生成新版本报告；
 - 评测报告默认 `code=None` 全库检索。
 
 ## 9. 常见问题排查
@@ -562,8 +562,8 @@ python scripts/export_chunks.py --pdf data/pdfs/<文件名>.pdf
 python -c "from app.rag.indexer import index_jsonl_files; print(index_jsonl_files())"
 
 # 5. dense 检索 demo
-python scripts/demo_retrieval.py --top-k 5
+python scripts/demo/demo_retrieval.py --top-k 5
 
 # 6. 完整检索评测（生成新的版本报告）
-python -m app.eval.runner
+python -m app.eval.retrieval.runner
 ```

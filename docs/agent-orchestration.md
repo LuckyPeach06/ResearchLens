@@ -198,7 +198,7 @@ verify ── 数字回查 + 引用校验
 - 每个节点执行后按 `thread_id` 保存 checkpoint；同一 `thread_id` 恢复状态并合并输入；
 - `InMemorySaver` 仅保存在当前进程内存，进程退出即丢失；持久化 checkpointer 待后续服务化阶段评估。
 
-### 5.2 上下文压缩（`app/agent/memory.py`）
+### 5.2 上下文压缩（`app/agent/memory.py` / `app/agent/memory_context.py`）
 
 | 常量 | 默认值 | 含义 |
 |---|---:|---|
@@ -207,7 +207,7 @@ verify ── 数字回查 + 引用校验
 | `SUMMARY_TOKEN_BUDGET` | 600 | 滚动摘要上限 |
 | `SUMMARY_INPUT_TOKEN_BUDGET` | 6000 | 传给摘要 LLM 的旧对话文本上限 |
 
-策略（混合策略）：
+策略（混合策略，token 估算、截断与历史格式化位于 `app/agent/memory_context.py`，压缩与摘要调用位于 `app/agent/memory.py`）：
 
 1. 使用启发式 token 估算（非 ASCII 每字 1 token，ASCII 每 4 字符 1 token，每条消息 +4 token）；
 2. `summary + messages` 未超 `HISTORY_TOKEN_BUDGET` 时不压缩、不调用 LLM；
@@ -219,7 +219,7 @@ verify ── 数字回查 + 引用校验
 
 边界：当前仅做会话内（thread 内）记忆，不做跨会话持久化用户偏好/历史分析；跨会话长期记忆为后续扩展方向。
 
-### 5.3 多轮对话演示（`scripts/demo_chat.py`）
+### 5.3 多轮对话演示（`scripts/demo/demo_chat.py`）
 
 - 默认内置 3 轮连续追问剧本：`中国神华 2025 年营业收入是多少？` → `那它的净利润是多少？` →
   `它的毛利率和 ROE 是多少？`；第 2、3 轮省略公司名，验证实体延续、历史注入与引用校验；

@@ -1,15 +1,16 @@
-"""verify 节点测试。
+"""verify 节点及其子模块测试。
 
-当前阶段覆盖数字回查的基础能力：
+覆盖：
 
-1. 非财务数字（引用编号、日期、年份、页码、股票代码、列表序号、量词计数）
-   在提取前被屏蔽；
+1. 非财务数字（引用编号、日期、年份、页码、股票代码、列表序号、量词计数、
+   doc_id 元数据）在提取前被屏蔽；
 2. 候选财务数字带千分位、小数、正负号、百分号和中文单位的提取；
 3. 全角百分号规范化为半角，原始文本位置 start 与原文对齐；
 4. 单位换算（金额到元、数量到基础单位、百分数/百分点转小数）；
-5. 方向词推断正负号与显式符号优先。
-
-后续任务会继续补充来源收集、容差匹配和 ``verify(state)`` 入口测试。
+5. 方向词推断正负号与显式符号优先；
+6. 来源收集（工具结果 / 检索原文 / 用户问题）、容差匹配与错误生成；
+7. 引用编号提取、范围/元数据/文档一致性校验；
+8. ``verify(state)`` 入口结果与图重试集成。
 """
 
 from __future__ import annotations
@@ -18,25 +19,29 @@ import pytest
 
 import app.agent.graph as graph_module
 from app.agent.graph import build_graph
-from app.agent.nodes.verify import (
+from app.agent.nodes.verify import verify
+from app.agent.nodes.verify_citations import (
     CITATION_INVALID_METADATA_TEMPLATE,
     CITATION_NOT_IN_DOCS_TEMPLATE,
     CITATION_OUT_OF_RANGE_TEMPLATE,
-    NUMBER_ERROR_TEMPLATE,
     _check_citations,
+    _extract_citation_indices,
+)
+from app.agent.nodes.verify_grounding import (
+    NUMBER_ERROR_TEMPLATE,
     _check_numbers,
     _collect_allowed_numbers,
     _collect_docs_numbers,
     _collect_numbers_from_value,
     _collect_text_numbers,
     _collect_tool_numbers,
-    _detect_direction_sign,
-    _extract_citation_indices,
-    _extract_raw_claims,
-    _mask_non_financial_text,
     _matches_allowed,
     _values_match,
-    verify,
+)
+from app.agent.nodes.verify_numbers import (
+    _detect_direction_sign,
+    _extract_raw_claims,
+    _mask_non_financial_text,
 )
 
 

@@ -39,9 +39,11 @@ LangGraph 工作流（当前已实现）
   `merge_usage`）；节点只返回增量字段。
 - **图**：`app/agent/graph.py` 定义 `build_graph()`、`prepare_turn`、`prepare_retry` 与路由纯函数；
   默认接入 `InMemorySaver`，调用方以 `thread_id` 区分会话。
-- **节点**：`app/agent/nodes/` 下包含 `router / planner / params / retrieve / act / compose / verify`。
+- **节点**：`app/agent/nodes/` 下包含 `router / planner / params / retrieve / act / compose / verify`；
+  `verify` 数字提取、依据匹配与引用校验拆在 `verify_numbers / verify_grounding / verify_citations` 三个模块中。
 - **Prompt**：`app/agent/prompts/` 集中管理模板，支持版本注册、默认版本切换与版本 diff。
-- **记忆**：`app/agent/memory.py` 实现会话内滚动摘要与混合上下文压缩。
+- **记忆**：`app/agent/memory.py` 实现会话内滚动摘要与混合上下文压缩，
+  `app/agent/memory_context.py` 负责 token 预算、确定性截断与历史上下文格式化。
 
 ## 节点职责（当前实现）
 
@@ -88,8 +90,8 @@ run_factor_backtest(factor: str, start: str, end: str, top_n: int = 10) -> dict 
 |---|---|
 | 数据层、年报 PDF 接入、混合 RAG、工具层 | 已实现 |
 | LangGraph 节点链路、checkpointer、重试闭环、Prompt 版本化、会话内记忆压缩 | 已实现 |
-| 多轮对话演示 `scripts/demo_chat.py` | 已实现 |
-| 端到端金标评测 / LLM Judge（W8） | 计划中；当前 `app/eval/` 为检索评测 |
+| 多轮对话演示 `scripts/demo/demo_chat.py` | 已实现 |
+| 端到端金标评测 / LLM Judge（W8） | 计划中；当前 `app/eval/retrieval/` 为检索评测，`app/eval/e2e/` 为端到端评测占位 |
 | Trace / Token 持久化（W9） | 计划中；当前工具审计仅 logging |
 | FastAPI + SSE + 前端（W10） | 计划中；`app/main.py` 当前仅有 `/health` 占位 |
 | 因子回测、工具依赖级联跳过、多公司/多年度趋势展开 | 后续扩展 |

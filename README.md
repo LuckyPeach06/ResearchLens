@@ -13,7 +13,7 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [x] 检索评测（10 条评测集、对比报告、父子回填对比）
 - [x] 工具层（财务查询 / 指标计算 / 条件筛选 / 公告检索 / 统一守卫 / Excel 导出）
 - [x] LangGraph 编排层（checkpointer 短期记忆、router/planner/parse_params/retrieve/act/compose/verify、重试闭环、Prompt 模板版本化、会话内记忆压缩）
-- [x] 多轮对话演示脚本（`scripts/demo_chat.py`）
+- [x] 多轮对话演示脚本（`scripts/demo/demo_chat.py`）
 - [ ] 因子回测工具（后续阶段）
 - [ ] 端到端评测与 LLM Judge（W8）
 - [ ] Trace / 可观测性持久化（W9）
@@ -45,19 +45,20 @@ ResearchLens/
 │   │   ├── nodes/      # router / planner / params / retrieve / act / compose / verify
 │   │   ├── prompts/    # 版本化 Prompt 模板与命令行
 │   │   ├── graph.py    # 工作流编排、checkpointer、重试路由
-│   │   ├── memory.py   # 会话内滚动摘要与上下文压缩
+│   │   ├── memory.py   # 会话内滚动摘要与混合上下文压缩
+│   │   ├── memory_context.py # token 预算、确定性截断与历史上下文格式化
 │   │   └── state.py    # ResearchState 与 reducer
 │   ├── tools/          # 金融工具、统一守卫与 Excel 导出
 │   ├── rag/            # 切块、embedding、混合检索、重排
 │   ├── data/           # AkShare/巨潮数据接入与 DuckDB
-│   ├── eval/           # 当前为检索评测（runner、评测集、版本化报告）；W8 扩展端到端评测
+│   ├── eval/           # 评测：retrieval/ 检索评测与 reports/ 历史报告；e2e/ 为 W8 端到端评测占位
 │   ├── observe/        # 可观测性预留（W9）
 │   ├── common/         # 公共参数校验与错误文案
 │   ├── llm.py          # LLM 统一调用封装
 │   ├── mcp_server.py   # 可选 MCP 适配层
 │   ├── config.py       # 环境配置
 │   └── main.py         # FastAPI 占位（/health）
-├── scripts/            # 数据/检索脚本、demo 与冒烟脚本
+├── scripts/            # 生产脚本（顶层）及 demo/、smoke/、debug/、probes/ 子目录
 ├── tests/              # pytest
 ├── data/               # 本地数据（gitignore）
 └── docs/               # 架构、编排层、数据与项目文档（project-docs/）
@@ -84,12 +85,12 @@ python -m pytest -q
 python -m pytest tests/test_graph_e2e.py -q
 
 # 5. 多轮对话演示（需要 .env、DuckDB、Qdrant/Embedding 与 LLM 可用）
-python scripts/demo_chat.py --verbose
-python scripts/demo_chat.py --interactive
+python scripts/demo/demo_chat.py --verbose
+python scripts/demo/demo_chat.py --interactive
 
 # 6. 冒烟脚本
-python scripts/smoke_graph.py   # 真实图流程：检索与 LLM 由 .env 决定，需要对应外部服务
-python scripts/smoke_llm.py     # LLM 连通性测试，需要 LLM Key
+python scripts/smoke/smoke_graph.py   # 真实图流程：检索与 LLM 由 .env 决定，需要对应外部服务
+python scripts/smoke/smoke_llm.py     # LLM 连通性测试，需要 LLM Key
 ```
 
 > MCP 是可选扩展点：普通运行不需要启动 MCP，也不需要安装 `requirements-mcp.txt`；需要让外部 MCP 客户端调用工具时再安装，见 [docs/mcp.md](docs/mcp.md)。

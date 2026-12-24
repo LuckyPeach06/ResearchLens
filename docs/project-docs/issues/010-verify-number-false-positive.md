@@ -25,7 +25,7 @@
 
 ## 解决
 
-在 `app/agent/nodes/verify.py` 的 `_MASK_PATTERNS` 中补齐屏蔽规则：
+在 `app/agent/nodes/verify_numbers.py` 的 `_MASK_PATTERNS` 中补齐屏蔽规则（`verify.py` 已按数字提取/依据匹配/引用校验拆分）：
 
 - 新增 `doc_id` 元数据规则：`re.compile(r"(?i)doc_id\s*[:：]\s*\d+")`；
 - 量词计数规则增加 `(?<![\d.,])` 前置约束，并将 `个` 改为 `个(?!百分点)`，避免切出小数尾部或
@@ -40,7 +40,10 @@
 
 ## 相关文件
 
-- `app/agent/nodes/verify.py` — `_MASK_PATTERNS` 与数字提取/校验逻辑
+- `app/agent/nodes/verify_numbers.py` — `_MASK_PATTERNS` 与数字提取/归一逻辑
+- `app/agent/nodes/verify_grounding.py` — 依据数字收集与容差匹配
+- `app/agent/nodes/verify_citations.py` — 引用校验
+- `app/agent/nodes/verify.py` — verify 节点入口
 - `tests/agent/test_verify.py` — 数字屏蔽与引用校验测试
 - `tests/test_graph_e2e.py` — compose 参考答案经真实 verify 校验的端到端测试
 
