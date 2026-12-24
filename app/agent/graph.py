@@ -1,9 +1,9 @@
 """LangGraph 工作流图：真实节点链路、checkpointer 短期记忆与重试闭环。
 
 当前流程：prepare_turn → router → plan → parse_params → retrieve → act →
-answer（mock）→ verify（mock）。其中 router / planner / parse_params /
-retrieve / act 为真实节点；`answer_node` 和 `verify_node` 仍是占位实现，
-后续分别由真实 compose（带引用答案）和 verify（数字回查、引用校验）替换。
+answer（mock）→ verify（数字回查）。其中 router / planner / parse_params /
+retrieve / act / verify 为真实节点；`answer_node` 仍是占位实现，后续由
+真实 compose（带引用答案）替换；verify 的引用校验后续补充。
 
 重试闭环
 --------
@@ -46,6 +46,7 @@ from .nodes.params import parse_params
 from .nodes.planner import plan as plan_node
 from .nodes.retrieve import retrieve as retrieve_node
 from .nodes.router import router
+from .nodes.verify import verify as verify_node
 from .state import ResearchState
 
 
@@ -156,45 +157,6 @@ def answer_node(state: ResearchState) -> dict[str, Any]:
     return {
         "answer": answer,
         "messages": [AIMessage(content=answer)],
-    }
-
-
-def verify_node(state: ResearchState) -> dict[str, Any]:
-    """mock 校验节点：检查检索证据与引用定位信息是否齐全。
-
-    参数
-    ----
-    state:
-        工作流共享状态，读取 ``docs`` 和 ``citations``。
-
-    返回
-    ----
-    dict[str, Any]
-        增量状态：
-
-        - ``verify_passed``：证据和引用都不为空时为 True；
-        - ``verify_errors``：本次校验发现的问题列表，通过时为空列表；
-        - ``retry_target``：失败时需要回到 ``"retrieve"`` 重新检索，
-          通过时为空字符串。
-
-    说明
-    ----
-    真实的数字回查（答案数字与工具结果比对）和引用校验（doc_id/page
-    是否来自本次检索）由后续 verify 任务实现，本节点只提供占位判定，
-    让条件路由与重试闭环可以被触发和测试。
-    """
-    docs = state.get("docs") or []
-    citations = state.get("citations") or []
-    errors: list[str] = []
-    if not docs:
-        errors.append("缺少检索证据")
-    if not citations:
-        errors.append("缺少引用定位信息")
-    passed = not errors
-    return {
-        "verify_passed": passed,
-        "verify_errors": errors,
-        "retry_target": "" if passed else "retrieve",
     }
 
 

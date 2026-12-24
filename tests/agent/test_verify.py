@@ -1,0 +1,846 @@
+"""verify 节点测试。
+
+当前阶段覆盖数字回查的基础能力：
+
+1. 非财务数字（引用编号、日期、年份、页码、股票代码、列表序号、量词计数）
+   在提取前被屏蔽；
+2. 候选财务数字带千分位、小数、正负号、百分号和中文单位的提取；
+3. 全角百分号规范化为半角，原始文本位置 start 与原文对齐；
+4. 单位换算（金额到元、数量到基础单位、百分数/百分点转小数）；
+5. 方向词推断正负号与显式符号优先。
+
+后续任务会继续补充来源收集、容差匹配和 ``verify(state)`` 入口测试。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+import app.agent.graph as graph_module
+from app.agent.graph import build_graph
+from app.agent.nodes.verify import (
+    NUMBER_ERROR_TEMPLATE,
+    _check_numbers,
+    _collect_allowed_numbers,
+    _collect_docs_numbers,
+    _collect_numbers_from_value,
+    _collect_text_numbers,
+    _collect_tool_numbers,
+    _detect_direction_sign,
+    _extract_raw_claims,
+    _mask_non_financial_text,
+    _matches_allowed,
+    _values_match,
+    verify,
+)
+
+
+def test_extracts_financial_numbers_and_masks_non_financial_numbers():
+    """混合文本只提取财务数字，年份/代码/引用/页码/量词计数全部被屏蔽。"""
+    text = (
+        "2025 年 ROE 为 20.03%，营收 2,949.16 亿元，PE 5 倍，"
+        "代码 601088，见 [1]，同比下降 1.2%，筛选出 5 只股票，第 42 页。"
+    )
+
+    claims = _extract_raw_claims(text)
+
+    assert [claim["raw"] for claim in claims] == [
+        "20.03%",
+        "2,949.16 亿元",
+        "5 倍",
+        "1.2%",
+    ]
+    assert [claim["value"] for claim in claims] == [
+        20.03,
+        2949.16,
+        5.0,
+        1.2,
+    ]
+    assert [claim["unit"] for claim in claims] == ["%", "亿元", "倍", "%"]
+    assert [claim["normalized"] for claim in claims] == pytest.approx(
+        [0.2003, 294_916_000_000.0, 5.0, -0.012]
+    )
+
+
+def test_masks_dates_years_and_page_references():
+    """多种日期格式、年份和页码不被当作财务数字。"""
+    text = (
+        "报告期 2025-12-31、2025/12/31、2025年12月31日，"
+        "2024 年度和 2023 年数据见第 12 页。"
+    )
+
+    assert _extract_raw_claims(text) == []
+
+
+def test_masks_citation_markers_and_stock_codes():
+    """引用编号和独立 6 位股票代码不被提取。"""
+    text = "参见 [1][2] 与 [1,2]，股票代码 601088、000725 的数据。"
+    masked = _mask_non_financial_text(text)
+
+    assert _extract_raw_claims(text) == []
+    assert "601088" not in masked
+    assert "000725" not in masked
+    assert "[1]" not in masked
+
+
+def test_normalizes_fullwidth_percent_sign():
+    """全角百分号 ％ 规范化为半角 %，并按百分数换算为小数。"""
+    claims = _extract_raw_claims("毛利率提升至 35.08％")
+
+    assert len(claims) == 1
+    assert claims[0]["raw"] == "35.08％"
+    assert claims[0]["value"] == 35.08
+    assert claims[0]["unit"] == "%"
+    assert claims[0]["normalized"] == pytest.approx(0.3508)
+
+
+def test_keeps_explicit_negative_sign():
+    """显式负号保留在 value 与 normalized 中。"""
+    claims = _extract_raw_claims("净利润同比 -1.2%，下跌幅度明显")
+
+    assert len(claims) == 1
+    claim = claims[0]
+    assert claim["raw"] == "-1.2%"
+    assert claim["value"] == -1.2
+    assert claim["unit"] == "%"
+    assert claim["normalized"] == pytest.approx(-0.012)
+    assert claim["start"] == claims[0]["start"]
+
+
+def test_start_index_points_to_original_text():
+    """屏蔽替换为等长空格，start 可以直接定位回原文。"""
+    text = "2025 年营业收入约为 12.5 亿元。"
+    claims = _extract_raw_claims(text)
+
+    assert len(claims) == 1
+    claim = claims[0]
+    assert claim["raw"] == "12.5 亿元"
+    assert text[claim["start"]:claim["start"] + len(claim["raw"])] == claim["raw"]
+
+
+def test_number_without_unit_is_extracted_with_none_unit():
+    """无单位的数字也能提取，unit 为 None，normalized 与原值相同。"""
+    claims = _extract_raw_claims("ROE 为 0.2")
+
+    assert len(claims) == 1
+    claim = claims[0]
+    assert claim["raw"] == "0.2"
+    assert claim["value"] == 0.2
+    assert claim["unit"] is None
+    assert claim["normalized"] == pytest.approx(0.2)
+    assert claim["start"] == claims[0]["start"]
+
+
+def test_quantifier_count_not_extracted_but_multiple_is():
+    """“5 只”等量词计数被屏蔽，“5 倍”作为财务数字保留。"""
+    text = "共筛选出 5 只股票、3 家公司、2 条记录；估值 PE 为 5 倍。"
+    claims = _extract_raw_claims(text)
+
+    assert [claim["raw"] for claim in claims] == ["5 倍"]
+
+
+def test_decimal_percentage_point_is_not_masked_as_quantifier():
+    """带小数的“个百分点”不会被量词规则误切成“5 个”，且换算为小数。"""
+    claims = _extract_raw_claims("毛利率提升 2.5 个百分点")
+
+    assert len(claims) == 1
+    claim = claims[0]
+    assert claim["raw"] == "2.5 个百分点"
+    assert claim["value"] == 2.5
+    assert claim["unit"] == "个百分点"
+    assert claim["normalized"] == pytest.approx(0.025)
+    assert claim["start"] == claims[0]["start"]
+
+
+def test_line_start_ordinals_are_masked():
+    """行首列表序号（1. / 2、/ 3)）不被当作财务数字。"""
+    text = "1. 营收增长\n2、利润下降\n3) 现金流改善"
+    masked = _mask_non_financial_text(text)
+
+    assert _extract_raw_claims(text) == []
+    assert "1." not in masked
+    assert "2、" not in masked
+    assert "3)" not in masked
+
+
+def test_empty_or_missing_text_returns_empty_claims():
+    """空文本、非字符串输入返回空结果，不抛异常。"""
+    assert _extract_raw_claims("") == []
+    assert _extract_raw_claims(None) == []  # type: ignore[arg-type]
+    assert _mask_non_financial_text("") == ""
+    assert _mask_non_financial_text(None) == ""  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# 单位换算与方向词归一化
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("text", "expected_normalized"),
+    [
+        ("营业收入 294,916 百万元", 294_916_000_000.0),
+        ("营业收入 2,949.16 亿元", 294_916_000_000.0),
+        ("营业收入 12 万元", 120_000.0),
+        ("营业收入 1.5 万亿元", 1_500_000_000_000.0),
+        ("商品煤产量 3.321 亿吨", 332_100_000.0),
+        ("总股本 5 万股", 50_000.0),
+        ("成交量 100 手", 100.0),
+        ("估值 PE 5 倍", 5.0),
+        ("ROE 0.2", 0.2),
+    ],
+)
+def test_unit_normalization_scales_to_base_values(text, expected_normalized):
+    """金额换算到元、数量换算到基础单位、倍数/无单位不换算。"""
+    claims = _extract_raw_claims(text)
+
+    assert len(claims) == 1
+    assert claims[0]["normalized"] == pytest.approx(expected_normalized)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_normalized"),
+    [
+        ("同比下降 1.2%", -0.012),
+        ("同比减少 1.2%", -0.012),
+        ("毛利率下滑 2.5 个百分点", -0.025),
+        ("净利润亏损 5 亿元", -500_000_000.0),
+        ("利润负增长 3%", -0.03),
+        ("同比增长 1.2%", 0.012),
+        ("营收上升 3 万元", 30_000.0),
+        ("毛利率提高 2 个百分点", 0.02),
+        ("成本下降但营收增长 2%", 0.02),
+    ],
+)
+def test_direction_words_set_sign_of_normalized_value(
+    text,
+    expected_normalized,
+):
+    """没有显式符号时，方向词决定 normalized 正负号。"""
+    claims = _extract_raw_claims(text)
+
+    assert len(claims) == 1
+    assert claims[0]["normalized"] == pytest.approx(expected_normalized)
+
+
+def test_direction_word_does_not_change_raw_value_sign():
+    """方向词只影响 normalized，value 仍保留数字本身的符号。"""
+    claims = _extract_raw_claims("同比下降 1.2%")
+
+    assert len(claims) == 1
+    assert claims[0]["value"] == 1.2
+    assert claims[0]["normalized"] == pytest.approx(-0.012)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_normalized"),
+    [
+        ("下降 -1.2%", -0.012),
+        ("下降 +1.2%", 0.012),
+        ("增长 -1.2%", -0.012),
+    ],
+)
+def test_explicit_sign_overrides_direction_word(text, expected_normalized):
+    """数字自带显式正负号时优先使用显式符号。"""
+    claims = _extract_raw_claims(text)
+
+    assert len(claims) == 1
+    assert claims[0]["normalized"] == pytest.approx(expected_normalized)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "expected"),
+    [
+        ("同比", None),
+        ("同比下降 ", -1),
+        ("同比增长 ", 1),
+        ("利润负增长 ", -1),
+        ("成本下降但营收增长 ", 1),
+    ],
+)
+def test_detect_direction_sign_uses_nearest_direction_word(prefix, expected):
+    """方向判断选择离数字最近的词，“负增长”整体判为负向。"""
+    assert _detect_direction_sign(prefix) == expected
+
+
+# ---------------------------------------------------------------------------
+# 依据数字收集
+# ---------------------------------------------------------------------------
+
+def test_collect_numbers_from_value_recursively():
+    """递归收集嵌套结构中的有限数值，跳过布尔、字符串与非有限值。"""
+    value = {
+        "revenue": 20_000_000.0,
+        "periods": [
+            {
+                "net_profit": 2_400_000,
+                "income_missing": False,
+                "period": "2025-12-31",
+            }
+        ],
+        "extra": ("说明", 7, {2: 3}),
+        "formula": "gross_profit / revenue",
+        "none_value": None,
+        "nan_value": float("nan"),
+        "inf_value": float("inf"),
+        "flag": True,
+    }
+
+    assert _collect_numbers_from_value(value) == {
+        20_000_000.0,
+        2_400_000.0,
+        7.0,
+        3.0,
+    }
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, "2025-12-31", True, False, float("nan"), float("inf")],
+    ids=["none", "string", "true", "false", "nan", "inf"],
+)
+def test_collect_numbers_from_value_ignores_non_numeric_values(value):
+    """None、字符串、布尔和非有限浮点都不进入数字集合。"""
+    assert _collect_numbers_from_value(value) == set()
+
+
+def test_collect_tool_numbers_only_reads_ok_result_values():
+    """只收集成功工具 result 中的数值，忽略 args/耗时/失败结果。"""
+    tool_results = [
+        {
+            "tool": "get_financials",
+            "status": "ok",
+            "args": {"code": "601088", "limit": 5},
+            "period": "2025-12-31",
+            "duration_ms": 12.5,
+            "result": {
+                "revenue": 20_000_000.0,
+                "periods": [
+                    {
+                        "period": "2025-12-31",
+                        "net_profit": 2_400_000.0,
+                        "income_missing": False,
+                    }
+                ],
+            },
+            "error": None,
+        },
+        {
+            "tool": "calc_metrics",
+            "status": "error",
+            "args": {"code": "601088"},
+            "period": None,
+            "duration_ms": 5.0,
+            "result": {"should_not_be_collected": 999.0},
+            "error": "参数不合法",
+        },
+        {
+            "tool": "screen_stocks",
+            "status": "ok",
+            "result": None,
+        },
+        "not-a-dict",
+    ]
+
+    assert _collect_tool_numbers(tool_results) == {
+        20_000_000.0,
+        2_400_000.0,
+    }
+
+
+@pytest.mark.parametrize("tool_results", [None, [], "bad", {}])
+def test_collect_tool_numbers_handles_empty_or_invalid_input(tool_results):
+    """tool_results 缺失、为空或类型不合法时返回空集合。"""
+    assert _collect_tool_numbers(tool_results) == set()
+
+
+def test_collect_text_numbers_uses_same_normalization_as_answer():
+    """原文/问题数字复用提取与归一化规则。"""
+    assert _collect_text_numbers("ROE 大于 10%，PE 小于 20") == {0.1, 20.0}
+    assert _collect_text_numbers(
+        "2025 年营收 2,949.16 亿元，同比增长 1.2%"
+    ) == {294_916_000_000.0, 0.012}
+    assert _collect_text_numbers(None) == set()
+    assert _collect_text_numbers("") == set()
+
+
+def test_collect_docs_numbers_reads_only_text_fields():
+    """docs 只收集 text 原文中的数字，不读取 doc_id/page/report_year 元数据。"""
+    docs = [
+        {
+            "doc_id": "1225064293",
+            "page": 42,
+            "report_year": 2025,
+            "text": (
+                "2025年公司实现营业收入294,916百万元，同比增长约1.2%。"
+            ),
+        },
+        {"text": "商品煤产量3.321亿吨，销量4.15亿吨。"},
+        {"text": ""},
+        {"no_text": 123},
+        "not-a-dict",
+    ]
+
+    assert sorted(_collect_docs_numbers(docs)) == pytest.approx(
+        sorted(
+            {
+                294_916_000_000.0,
+                0.012,
+                332_100_000.0,
+                415_000_000.0,
+            }
+        )
+    )
+
+
+@pytest.mark.parametrize("docs", [None, [], "bad", {}])
+def test_collect_docs_numbers_handles_empty_or_invalid_input(docs):
+    """docs 缺失、为空或类型不合法时返回空集合。"""
+    assert _collect_docs_numbers(docs) == set()
+
+
+def test_collect_allowed_numbers_unions_tool_docs_question_sources():
+    """允许集合是工具结果、原文、问题三类数字来源的并集。"""
+    state = {
+        "question": "找出 ROE 大于 10%、PE 小于 20 的股票",
+        "tool_results": [
+            {
+                "tool": "screen_stocks",
+                "status": "ok",
+                "args": {"limit": 5},
+                "duration_ms": 3.0,
+                "result": [{"code": "601088", "roe": 0.25, "pe": 15.0}],
+            }
+        ],
+        "docs": [{"text": "2025年毛利率35.08%"}],
+    }
+
+    assert _collect_allowed_numbers(state) == {
+        0.1,
+        20.0,
+        0.25,
+        15.0,
+        0.3508,
+    }
+
+
+def test_collect_allowed_numbers_returns_empty_set_for_empty_state():
+    """空状态没有任何可依据数字来源，返回空集合。"""
+    assert _collect_allowed_numbers({}) == set()
+
+
+# ---------------------------------------------------------------------------
+# 容差匹配与错误生成
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("answer_value", "source_value", "expected"),
+    [
+        (0.35, 0.350781, True),
+        (0.36, 0.350781, False),
+        (101.0, 100.0, True),
+        (101.1, 100.0, False),
+        (-0.012, -0.012, True),
+        (0.012, -0.012, False),
+        (0.00005, 0.0, True),
+        (0.001, 0.0, False),
+    ],
+)
+def test_values_match_enforces_relative_and_absolute_tolerance(
+    answer_value,
+    source_value,
+    expected,
+):
+    """相对误差 1% 与绝对误差 1e-4 的边界及正负号判断。"""
+    assert _values_match(answer_value, source_value) is expected
+
+
+@pytest.mark.parametrize(
+    ("answer_value", "source_value"),
+    [
+        (float("nan"), 1.0),
+        (1.0, float("nan")),
+        (float("inf"), 1.0),
+        (1.0, float("inf")),
+    ],
+    ids=["answer-nan", "source-nan", "answer-inf", "source-inf"],
+)
+def test_values_match_rejects_non_finite_values(answer_value, source_value):
+    """NaN / Infinity 一律不匹配。"""
+    assert _values_match(answer_value, source_value) is False
+
+
+def test_matches_allowed_checks_any_source_value():
+    """允许集合为空返回 False，任意一个来源值匹配即返回 True。"""
+    assert _matches_allowed(0.2, []) is False
+    assert _matches_allowed(0.2, [0.19, 0.21]) is False
+    assert _matches_allowed(0.2, [0.99, 0.2003]) is True
+
+
+def test_check_numbers_passes_when_tool_results_match_with_units_and_percent():
+    """工具结果匹配时返回空错误列表（含百分数和金额单位换算）。"""
+    state = {
+        "question": "中国神华 2025 年 ROE 和营收是多少？",
+        "answer": "2025 年 ROE 为 20.03%，营收约 2,949.16 亿元。",
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {
+                    "roe": {"value": 0.2003},
+                    "revenue": 294_916_000_000.0,
+                },
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == []
+
+
+def test_check_numbers_reports_fabricated_number_with_raw_text():
+    """编造数字被拦截，错误文案使用答案中的原始写法。"""
+    state = {
+        "question": "中国神华 2025 年 ROE 是多少？",
+        "answer": "ROE 为 12.3%",
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"roe": {"value": 0.2003}},
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="12.3%")
+    ]
+    assert "12.3%" in _check_numbers(state)[0]
+    assert "未在工具结果或检索证据中找到依据" in _check_numbers(state)[0]
+
+
+def test_check_numbers_reports_only_unmatched_claims_in_order():
+    """多条数字里只报告没有依据的，且保持出现顺序。"""
+    state = {
+        "question": "中国神华 ROE 和 PE 是多少？",
+        "answer": "ROE 为 20.03%，PE 为 8 倍，毛利率为 99%。",
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"roe": 0.2003, "pe": 5.0, "gross_margin": 0.3508},
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="8 倍"),
+        NUMBER_ERROR_TEMPLATE.format(raw="99%"),
+    ]
+
+
+def test_check_numbers_deduplicates_repeated_unmatched_value():
+    """同一归一化数值重复出现只报一次，保留第一次出现的 raw。"""
+    state = {
+        "question": "中国神华 ROE 是多少？",
+        "answer": "ROE 为 12.3%，再次强调 12.3%。",
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"roe": 0.2003},
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="12.3%")
+    ]
+
+
+def test_check_numbers_accepts_docs_and_question_numbers():
+    """检索原文数字与问题回显数字都可以作为数字依据。"""
+    docs_state = {
+        "question": "营收同比情况如何？",
+        "answer": "同比增长 1.2%。",
+        "docs": [{"text": "2025年营业收入同比增长约1.2%。"}],
+        "tool_results": [],
+    }
+    question_state = {
+        "question": "找出 ROE 大于 10% 的股票",
+        "answer": "按 ROE 大于 10% 的条件筛选，共得到若干公司。",
+        "tool_results": [],
+        "docs": [],
+    }
+
+    assert _check_numbers(docs_state) == []
+    assert _check_numbers(question_state) == []
+
+
+def test_check_numbers_rejects_number_when_only_failed_tool_exists():
+    """工具结果全部失败且没有其它依据时，答案数字会被拦截。"""
+    state = {
+        "question": "中国神华营收多少？",
+        "answer": "营收为 20 亿元。",
+        "tool_results": [
+            {
+                "tool": "get_financials",
+                "status": "error",
+                "result": None,
+                "error": "数据库不可用",
+            }
+        ],
+        "docs": [],
+    }
+
+    assert _check_numbers(state) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="20 亿元")
+    ]
+
+
+def test_check_numbers_rejects_direction_mismatch_against_tool_result():
+    """答案写“增长”但工具结果是负值时不匹配，写“下降”则匹配。"""
+    base_tool_results = [
+        {
+            "tool": "calc_metrics",
+            "status": "ok",
+            "result": {"revenue_yoy": -0.012},
+        }
+    ]
+    wrong_direction = {
+        "question": "营收同比情况如何？",
+        "answer": "同比增长 1.2%。",
+        "tool_results": base_tool_results,
+    }
+    right_direction = {
+        "question": "营收同比情况如何？",
+        "answer": "同比下降 1.2%。",
+        "tool_results": base_tool_results,
+    }
+
+    assert _check_numbers(wrong_direction) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="1.2%")
+    ]
+    assert _check_numbers(right_direction) == []
+
+
+def test_check_numbers_accepts_rounded_answer_within_tolerance():
+    """合理四舍五入在 1% 相对误差内应通过，超过则拦截。"""
+    tool_results = [
+        {
+            "tool": "calc_metrics",
+            "status": "ok",
+            "result": {"gross_margin": 0.350781},
+        }
+    ]
+    rounded = {
+        "question": "毛利率是多少？",
+        "answer": "毛利率约 35%。",
+        "tool_results": tool_results,
+    }
+    wrong = {
+        "question": "毛利率是多少？",
+        "answer": "毛利率为 36%。",
+        "tool_results": tool_results,
+    }
+
+    assert _check_numbers(rounded) == []
+    assert _check_numbers(wrong) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="36%")
+    ]
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {},
+        {"answer": None, "tool_results": []},
+        {"answer": "", "tool_results": []},
+        {"answer": "   ", "tool_results": []},
+        {
+            "answer": "2025 年营业收入见 [1]，股票代码 601088，第 42 页。",
+            "question": "营业收入多少？",
+            "tool_results": [],
+        },
+    ],
+    ids=[
+        "missing-answer",
+        "none-answer",
+        "empty-answer",
+        "blank-answer",
+        "only-non-financial-numbers",
+    ],
+)
+def test_check_numbers_returns_empty_for_missing_or_claimless_answer(state):
+    """答案缺失、为空或只有非财务数字时返回空错误列表。"""
+    assert _check_numbers(state) == []
+
+
+# ---------------------------------------------------------------------------
+# verify(state) 入口与图集成
+# ---------------------------------------------------------------------------
+
+def test_verify_entry_passes_when_numbers_found_in_tool_results():
+    """数字全部有依据时返回通过结果。"""
+    state = {
+        "question": "ROE 是多少？",
+        "answer": "ROE 为 20.03%。",
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"roe": {"value": 0.2003}},
+            }
+        ],
+    }
+
+    assert verify(state) == {
+        "verify_passed": True,
+        "verify_errors": [],
+        "retry_target": "",
+    }
+
+
+def test_verify_entry_fails_fabricated_number_and_targets_act():
+    """发现编造数字时返回失败结果，重试目标为 act。"""
+    state = {
+        "question": "ROE 是多少？",
+        "answer": "ROE 为 12.3%。",
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"roe": {"value": 0.2003}},
+            }
+        ],
+    }
+
+    assert verify(state) == {
+        "verify_passed": False,
+        "verify_errors": [NUMBER_ERROR_TEMPLATE.format(raw="12.3%")],
+        "retry_target": "act",
+    }
+
+
+@pytest.mark.parametrize(
+    "state",
+    [{}, {"answer": ""}, {"answer": "没有财务数字的说明"}],
+    ids=["missing-answer", "empty-answer", "no-numeric-claim"],
+)
+def test_verify_entry_passes_for_missing_or_claimless_answer(state):
+    """答案缺失、为空或没有财务数字时校验通过。"""
+    assert verify(state) == {
+        "verify_passed": True,
+        "verify_errors": [],
+        "retry_target": "",
+    }
+
+
+def test_verify_entry_does_not_mutate_state():
+    """verify 只读状态，不修改传入的 state。"""
+    state = {
+        "question": "ROE 是多少？",
+        "answer": "ROE 为 12.3%。",
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"roe": 0.2003},
+            }
+        ],
+    }
+    original = {
+        **state,
+        "tool_results": [dict(state["tool_results"][0])],
+    }
+
+    verify(state)
+
+    assert state == original
+
+
+def _install_verify_graph_stubs(
+    monkeypatch,
+    *,
+    answer_text: str,
+    tool_result_value: float,
+):
+    """为图集成测试安装离线节点 stub，保留真实 verify 节点。"""
+    counts = {"retrieve": 0, "act": 0, "answer": 0}
+
+    monkeypatch.setattr(graph_module, "router", lambda state: {"intent": "fact"})
+    monkeypatch.setattr(graph_module, "plan_node", lambda state: {"plan": []})
+    monkeypatch.setattr(graph_module, "parse_params", lambda state: {})
+
+    def fake_retrieve(state):
+        counts["retrieve"] += 1
+        return {
+            "docs": [{"doc_id": "doc-1", "text": "年报原文片段"}],
+            "citations": [{"doc_id": "doc-1", "page": 1}],
+        }
+
+    def fake_act(state):
+        counts["act"] += 1
+        return {
+            "tool_results": [
+                {
+                    "tool": "calc_metrics",
+                    "status": "ok",
+                    "result": {"roe": tool_result_value},
+                }
+            ]
+        }
+
+    def fake_answer(state):
+        counts["answer"] += 1
+        return {"answer": answer_text}
+
+    monkeypatch.setattr(graph_module, "retrieve_node", fake_retrieve)
+    monkeypatch.setattr(graph_module, "act_node", fake_act)
+    monkeypatch.setattr(graph_module, "answer_node", fake_answer)
+    return counts
+
+
+def test_graph_verify_passes_with_grounded_number(monkeypatch):
+    """答案数字与工具结果匹配时，图一次通过且不触发重试。"""
+    counts = _install_verify_graph_stubs(
+        monkeypatch,
+        answer_text="ROE 为 20.03%。",
+        tool_result_value=0.2003,
+    )
+    graph = build_graph()
+    config = {"configurable": {"thread_id": "verify-graph-pass"}}
+
+    graph.invoke({"question": "ROE 是多少？"}, config=config)
+
+    snapshot = graph.get_state(config)
+    state = snapshot.values
+    assert counts == {"retrieve": 1, "act": 1, "answer": 1}
+    assert state["verify_passed"] is True
+    assert state["verify_errors"] == []
+    assert state["retry_count"] == 0
+    assert not snapshot.next
+
+
+def test_graph_verify_failure_retries_act_and_terminates(monkeypatch):
+    """答案数字无依据时触发回到 act 重试，2 次后终止。"""
+    counts = _install_verify_graph_stubs(
+        monkeypatch,
+        answer_text="ROE 为 12.3%。",
+        tool_result_value=0.2003,
+    )
+    graph = build_graph()
+    config = {"configurable": {"thread_id": "verify-graph-fail"}}
+
+    graph.invoke({"question": "ROE 是多少？"}, config=config)
+
+    snapshot = graph.get_state(config)
+    state = snapshot.values
+    assert counts == {"retrieve": 1, "act": 3, "answer": 3}
+    assert state["verify_passed"] is False
+    assert state["verify_errors"] == [
+        NUMBER_ERROR_TEMPLATE.format(raw="12.3%")
+    ]
+    assert state["retry_target"] == "act"
+    assert state["retry_count"] == 2
+    # prepare_retry 清空上一轮 tool_results，最终只保留最后一次 act 的结果。
+    assert len(state["tool_results"]) == 1
+    assert not snapshot.next
