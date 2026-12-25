@@ -31,6 +31,7 @@ from app.agent.nodes.verify_grounding import (
     NUMBER_ERROR_TEMPLATE,
     _check_numbers,
     _collect_allowed_numbers,
+    _collect_allowed_unitless_signed_values,
     _collect_docs_numbers,
     _collect_numbers_from_value,
     _collect_text_numbers,
@@ -42,6 +43,7 @@ from app.agent.nodes.verify_numbers import (
     _detect_direction_sign,
     _extract_raw_claims,
     _mask_non_financial_text,
+    _repair_split_percentage_points,
 )
 
 
@@ -1114,3 +1116,570 @@ def test_graph_verify_citation_failure_retries_retrieve_and_terminates(
     assert len(state["docs"]) == 1
     assert len(state["citations"]) == 1
     assert not snapshot.next
+
+
+# ---------------------------------------------------------------------------
+# 年报表格语境与派生百分点差值
+# ---------------------------------------------------------------------------
+
+def test_signed_value_keeps_direction_sign_before_unit_scaling():
+    """signed_value 保留方向词符号且不做单位换算，normalized 仍按单位缩放。"""
+    text = (
+        "同比下降 1.2%，营收 2,949.16 亿元，"
+        "毛利率提升 2.5 个百分点，净利润 -1.2 亿元"
+    )
+
+    claims = _extract_raw_claims(text)
+
+    assert [claim["value"] for claim in claims] == pytest.approx(
+        [1.2, 2949.16, 2.5, -1.2]
+    )
+    assert [claim["signed_value"] for claim in claims] == pytest.approx(
+        [-1.2, 2949.16, 2.5, -1.2]
+    )
+    assert [claim["normalized"] for claim in claims] == pytest.approx(
+        [-0.012, 294_916_000_000.0, 0.025, -120_000_000.0]
+    )
+
+
+def test_split_percentage_point_across_newline_is_extracted_as_one_claim():
+    """“个”与“百分点”之间只有换行/空白时仍识别为一个百分点数字。"""
+    claims = _extract_raw_claims("毛利率同比下降0.79个\n百分点")
+
+    assert len(claims) == 1
+    claim = claims[0]
+    assert claim["value"] == 0.79
+    assert claim["unit"] == "个百分点"
+    assert claim["signed_value"] == pytest.approx(-0.79)
+    assert claim["normalized"] == pytest.approx(-0.0079)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_unit", "expected_normalized"),
+    [
+        ("营业利润 (1.7) 上年", None, -1.7),
+        ("营业利润 （1.7） 上年", None, -1.7),
+        ("营业利润 (1.7%) 上年", "%", -0.017),
+    ],
+)
+def test_parenthesized_decimal_is_parsed_as_negative(
+    text,
+    expected_unit,
+    expected_normalized,
+):
+    """检索原文中，表格括号包裹的小数/千分位数字按负值处理。"""
+    claims = _extract_raw_claims(text, interpret_parentheses_negative=True)
+
+    assert len(claims) == 1
+    claim = claims[0]
+    assert claim["value"] == pytest.approx(-1.7)
+    assert claim["signed_value"] == pytest.approx(-1.7)
+    assert claim["unit"] == expected_unit
+    assert claim["normalized"] == pytest.approx(expected_normalized)
+
+
+def test_parenthesized_integer_ordinal_is_not_parsed_as_negative():
+    """正文章节序号“（1）”没有小数/千分位，不会被当成负数。"""
+    claims = _extract_raw_claims(
+        "（1）主营业务分行业情况",
+        interpret_parentheses_negative=True,
+    )
+
+    assert all(claim["normalized"] >= 0 for claim in claims)
+
+
+def test_answer_parentheses_are_not_treated_as_negative_by_default():
+    """答案正文中的解释性括号金额（如 294,916百万元）不会被当成负数。"""
+    claims = _extract_raw_claims("营业收入2949.16亿元（294,916百万元）")
+
+    assert [claim["signed_value"] for claim in claims] == pytest.approx(
+        [2949.16, 294916.0]
+    )
+    assert claims[1]["normalized"] == pytest.approx(294_916_000_000.0)
+
+
+def test_repair_split_percentage_points_for_real_table_fragments():
+    """真实年报表格拆行片段修复后保留其他数字，并能提取百分点归一化值。"""
+    e01_text = (
+        "加权平均净资产收益率 12.76 13.55 14.04 下降0.79个 14.52 14.88\n"
+        "(%) 百分点"
+    )
+    e04_text = (
+        "增加0.19个\n"
+        "加权平均净资产收益率（%） 15.90 15.71 15.71 13.52\n"
+        "百分点"
+    )
+
+    repaired_e01 = _repair_split_percentage_points(e01_text)
+    repaired_e04 = _repair_split_percentage_points(e04_text)
+
+    assert "下降0.79个百分点" in repaired_e01
+    assert "12.76" in repaired_e01
+    assert "14.52" in repaired_e01
+    assert "增加0.19个百分点" in repaired_e04
+
+    e01_numbers = _collect_docs_numbers([{"text": e01_text}])
+    e04_numbers = _collect_docs_numbers([{"text": e04_text}])
+    assert -0.0079 in [round(value, 6) for value in e01_numbers]
+    assert 0.0019 in [round(value, 6) for value in e04_numbers]
+    assert 15.90 in [round(value, 6) for value in e04_numbers]
+
+
+def test_collect_allowed_unitless_signed_values_extracts_only_bare_numbers():
+    """无单位回退集合只收集原文/问题中不带单位的带符号未换算值。"""
+    state = {
+        "question": "PE 小于 20",
+        "docs": [
+            {
+                "text": (
+                    "加权平均净资产收益率（%） 15.90 同比 (1.7) "
+                    "营业收入 2,949.16 亿元 毛利率提升 2.5 个百分点"
+                )
+            }
+        ],
+    }
+
+    values = _collect_allowed_unitless_signed_values(state)
+
+    assert sorted(values) == pytest.approx(sorted({15.90, -1.7, 20.0}))
+    assert 0.159 not in values
+    assert 2949.16 not in values
+    assert 0.025 not in values
+
+
+def test_check_numbers_matches_table_header_units_by_bare_number_fallback():
+    """答案带单位、原文表头带单位而数值为裸数字时可以通过回退匹配。"""
+    state = {
+        "question": "中国神华 2025 年毛利率、产量和研发投入是多少？",
+        "answer": (
+            "毛利率 15.90%，商品煤产量 332.1百万吨，"
+            "研发投入 4,124,287千元，ROE 12.76%。"
+        ),
+        "tool_results": [],
+        "docs": [
+            {"text": "加权平均净资产收益率（%） 15.90 15.71 15.71 13.52"},
+            {"text": "煤炭 百万吨 332.1 430.9 23.4 (1.7) (6.4)"},
+            {"text": "单位：千元 币种：人民币 4,124,287 2,645,419"},
+            {"text": "加权平均净资产收益率 12.76 13.55 14.04"},
+        ],
+    }
+
+    assert _check_numbers(state) == []
+
+
+def test_check_numbers_matches_parenthesized_negative_with_direction_word():
+    """表格括号负数匹配“同比下降”，但不匹配“同比增长”。"""
+    docs = [{"text": "煤炭 百万吨 332.1 (1.7) 430.9 (6.4)"}]
+    matched = {
+        "question": "煤炭产量同比情况如何？",
+        "answer": "煤炭产量同比下降1.7%，销量同比下降6.4%。",
+        "tool_results": [],
+        "docs": docs,
+    }
+    mismatched = {
+        "question": "煤炭产量同比情况如何？",
+        "answer": "煤炭产量同比增长1.7%。",
+        "tool_results": [],
+        "docs": docs,
+    }
+
+    assert _check_numbers(matched) == []
+    assert _check_numbers(mismatched) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="1.7%")
+    ]
+
+
+def test_check_numbers_matches_split_percentage_point_from_table_fragment():
+    """真实表格拆行的“个百分点”片段修复后能匹配答案中的百分点数字。"""
+    state = {
+        "question": "中国神华 ROE 同比变化？",
+        "answer": (
+            "加权平均净资产收益率同比下降0.79个百分点，"
+            "扣除非经常性损益后的加权平均净资产收益率同比下降2.87个百分点。"
+        ),
+        "tool_results": [],
+        "docs": [
+            {
+                "text": (
+                    "加权平均净资产收益率 12.76 13.55 14.04 "
+                    "下降0.79个 14.52 14.88\n(%) 百分点\n"
+                    "扣除非经常性损益后的 11.73 14.60 14.39 "
+                    "下降2.87个 15.80 15.67\n"
+                    "加权平均净资产收益率 百分点"
+                )
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == []
+
+
+def test_check_numbers_bare_number_fallback_requires_unitless_source():
+    """来源数字带显式单位时不走无单位回退，避免跨单位误匹配。"""
+    state = {
+        "question": "毛利率是多少？",
+        "answer": "毛利率为 15.90%。",
+        "tool_results": [],
+        "docs": [{"text": "毛利率 15.90 亿元"}],
+    }
+
+    assert _check_numbers(state) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="15.90%")
+    ]
+
+
+def test_check_numbers_accepts_derived_percentage_point_difference():
+    """两个已核实百分数的差值可支撑同一答案中的百分点数字。"""
+    state = {
+        "question": "对比宁德时代 2025 年营业收入同比和净利润同比，哪个增速更高？",
+        "answer": (
+            "2025 年宁德时代营业收入同比增长 17.04%，"
+            "归母净利润同比增长 42.28%。净利润同比增速更高，"
+            "较营业收入同比增速高 25.24 个百分点。"
+        ),
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"revenue_yoy": 0.1704, "profit_yoy": 0.4228},
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == []
+
+
+def test_check_numbers_rejects_wrong_derived_percentage_point_difference():
+    """差值算错时仍按无依据拦截。"""
+    state = {
+        "question": "对比宁德时代营收同比和净利润同比增速。",
+        "answer": (
+            "营业收入同比增长 17.04%，净利润同比增长 42.28%，"
+            "净利润同比增速高 30 个百分点。"
+        ),
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"revenue_yoy": 0.1704, "profit_yoy": 0.4228},
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="30 个百分点")
+    ]
+
+
+def test_check_numbers_derived_requires_grounded_operands():
+    """操作数本身未核实或只有一个已核实百分数时不放行派生差值。"""
+    state = {
+        "question": "对比宁德时代营收同比和净利润同比增速。",
+        "answer": (
+            "营业收入同比增长 17.04%，净利润同比增长 50.00%，"
+            "净利润同比增速高 32.96 个百分点。"
+        ),
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"revenue_yoy": 0.1704},
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="50.00%"),
+        NUMBER_ERROR_TEMPLATE.format(raw="32.96 个百分点"),
+    ]
+
+
+def test_check_numbers_derived_only_applies_to_percentage_point_unit():
+    """派生差值规则只适用于百分点单位，不适用于 % 或其它单位。"""
+    state = {
+        "question": "对比宁德时代营收同比和净利润同比增速。",
+        "answer": (
+            "营业收入同比增长 17.04%，净利润同比增长 42.28%，"
+            "净利润同比高出 25.24%。"
+        ),
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"revenue_yoy": 0.1704, "profit_yoy": 0.4228},
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="25.24%")
+    ]
+
+
+def test_loss_context_converts_positive_magnitude_to_negative():
+    """同一子句出现“亏损”且无方向词时，亏损额正数幅度按负值处理。"""
+    claims = _extract_raw_claims(
+        "净亏损额由2024年的85.92亿元收窄至2025年的64.20亿元"
+    )
+
+    assert [claim["signed_value"] for claim in claims] == pytest.approx(
+        [-85.92, -64.20]
+    )
+
+
+def test_loss_context_does_not_cross_clause_delimiter():
+    """“亏损”位于前一个逗号子句时，不影响后面的正数营业收入。"""
+    claims = _extract_raw_claims("公司2024年亏损，2025年营业收入 100亿元")
+
+    assert len(claims) == 1
+    assert claims[0]["signed_value"] == pytest.approx(100.0)
+
+
+def test_check_numbers_accepts_loss_magnitude_and_derived_amount_difference():
+    """亏损额正数幅度匹配负向净利润，同单位金额差值匹配“亏损减少”金额。"""
+    state = {
+        "question": (
+            "分析隆基绿能 2025 年的盈利能力、成长性与估值，并说明其盈亏情况。"
+        ),
+        "answer": (
+            "2025年隆基绿能处于亏损状态，营业收入703.47亿元，"
+            "净利润-64.20亿元。净亏损额由2024年的85.92亿元收窄至2025年的"
+            "64.20亿元，亏损减少约21.73亿元。"
+        ),
+        "tool_results": [
+            {
+                "tool": "get_financials",
+                "status": "ok",
+                "result": {
+                    "revenue": 70_347_049_950.42,
+                    "net_profit": -6_419_556_843.85,
+                    "net_profit_prior": -8_592_102_400.42,
+                },
+            }
+        ],
+        "docs": [],
+    }
+
+    assert _check_numbers(state) == []
+
+
+def test_check_numbers_rejects_wrong_derived_amount_difference():
+    """万元/亿元等金额差值算错时仍按无依据拦截。"""
+    state = {
+        "question": "隆基绿能 2025 年亏损变化？",
+        "answer": (
+            "净亏损额由2024年的85.92亿元收窄至2025年的64.20亿元，"
+            "亏损减少约30亿元。"
+        ),
+        "tool_results": [
+            {
+                "tool": "get_financials",
+                "status": "ok",
+                "result": {
+                    "net_profit": -6_419_556_843.85,
+                    "net_profit_prior": -8_592_102_400.42,
+                },
+            }
+        ],
+        "docs": [],
+    }
+
+    assert _check_numbers(state) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="30亿元")
+    ]
+
+
+def test_check_numbers_derived_amount_requires_same_unit():
+    """金额派生差值要求操作数与待校验数字为同一单位。"""
+    state = {
+        "question": "隆基绿能 2025 年亏损变化？",
+        "answer": (
+            "净亏损额由2024年的85.92亿元收窄至2025年的64.20亿元，"
+            "亏损减少约21.73万元。"
+        ),
+        "tool_results": [
+            {
+                "tool": "get_financials",
+                "status": "ok",
+                "result": {
+                    "net_profit": -6_419_556_843.85,
+                    "net_profit_prior": -8_592_102_400.42,
+                },
+            }
+        ],
+        "docs": [],
+    }
+
+    assert _check_numbers(state) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="21.73万元")
+    ]
+
+
+def test_claim_precision_step_reflects_written_decimals():
+    """precision_step 为答案书写最后一位的一半，展示单位下计算。"""
+    claims = _extract_raw_claims(
+        "PB 0.18倍，ROE 12.76%，营收 2,949.16 亿元，产量 1,234吨"
+    )
+
+    assert [claim["precision_step"] for claim in claims] == pytest.approx(
+        [0.005, 0.005, 0.005, 0.5]
+    )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["PB 为 0.18 倍。", "PB 为 0.1849 倍。"],
+    ids=["two-decimals", "four-decimals"],
+)
+def test_check_numbers_accepts_answer_rounded_within_written_precision(answer):
+    """答案按两位或四位小数合理四舍五入时均能匹配工具结果 PB=0.184902。"""
+    state = {
+        "question": "中芯国际 PB 是多少？",
+        "answer": answer,
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"pb": {"value": 0.184902475}},
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected_raw"),
+    [
+        ("PB 为 0.19 倍。", "0.19 倍"),
+        ("PB 为 0.20 倍。", "0.20 倍"),
+        ("PB 为 0.17 倍。", "0.17 倍"),
+    ],
+    ids=["too-high-by-0.0051", "too-high-by-0.0151", "too-low-by-0.0149"],
+)
+def test_check_numbers_rejects_rounding_outside_written_half_step(
+    answer,
+    expected_raw,
+):
+    """超出答案最后一位半步范围的数字仍按无依据拦截。"""
+    state = {
+        "question": "中芯国际 PB 是多少？",
+        "answer": answer,
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"pb": {"value": 0.184902475}},
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == [
+        NUMBER_ERROR_TEMPLATE.format(raw=expected_raw)
+    ]
+
+
+def test_check_numbers_precision_tolerance_does_not_relax_relative_tolerance():
+    """整数百分比按 0.5 个百分点舍入，36% 与 35.0781% 的偏差仍超过半步。"""
+    state = {
+        "question": "毛利率是多少？",
+        "answer": "毛利率为 36%。",
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"gross_margin": 0.350781},
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="36%")
+    ]
+
+
+def test_check_numbers_does_not_treat_answer_parentheses_as_negative():
+    """答案中括号补充的等价金额仍按正向数字匹配工具结果。"""
+    state = {
+        "question": "中国神华 2025 年营业收入和净利润是多少？",
+        "answer": (
+            "营业收入2949.16亿元（294,916百万元），"
+            "归母净利润528.49亿元（52,849百万元）。"
+        ),
+        "tool_results": [
+            {
+                "tool": "get_financials",
+                "status": "ok",
+                "result": {
+                    "revenue": 294_916_000_000.0,
+                    "net_profit": 52_849_000_000.0,
+                },
+            }
+        ],
+        "docs": [],
+    }
+
+    assert _check_numbers(state) == []
+
+
+def test_collect_docs_numbers_applies_table_unit_declaration():
+    """原文含“单位：千元”时，表头后的裸数字同时提供按千元换算的候选值。"""
+    docs = [
+        {
+            "text": (
+                "主要会计数据\n"
+                "单位：千元 币种：人民币\n"
+                "营业收入 67,323,192 57,795,570 16.5\n"
+                "归属于上市公司股东的扣除非经常性损益的净利润 "
+                "4,124,287 2,645,419 55.9\n"
+            )
+        }
+    ]
+
+    numbers = _collect_docs_numbers(docs)
+
+    assert 67_323_192_000.0 in numbers
+    assert 4_124_287_000.0 in numbers
+    # 原始归一化值仍保留，不影响原文直接引用。
+    assert 67_323_192.0 in numbers
+    assert 4_124_287.0 in numbers
+
+
+def test_check_numbers_matches_converted_amount_with_table_unit_declaration():
+    """原文千元表头换算成亿元展示的正确答案可以匹配。"""
+    state = {
+        "question": "中芯国际 2025 年扣非归母净利润是多少？",
+        "answer": "扣非归母净利润为41.24亿元。",
+        "tool_results": [],
+        "docs": [
+            {
+                "text": (
+                    "单位：千元 币种：人民币\n"
+                    "归属于上市公司股东的扣除非经常性损益的净利润 "
+                    "4,124,287 2,645,419\n"
+                )
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == []
+
+
+def test_check_numbers_keeps_unit_conversion_error_blocked():
+    """千元/百万元换算数量级写错时（如 512.016亿元）仍按无依据拦截。"""
+    state = {
+        "question": "中国神华 2025 年权益是多少？",
+        "answer": "权益512.016亿元。",
+        "tool_results": [
+            {
+                "tool": "get_financials",
+                "status": "ok",
+                "result": {"equity": 512_016_000_000.0},
+            }
+        ],
+        "docs": [],
+    }
+
+    assert _check_numbers(state) == [
+        NUMBER_ERROR_TEMPLATE.format(raw="512.016亿元")
+    ]

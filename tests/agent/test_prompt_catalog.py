@@ -2,7 +2,7 @@
 
 覆盖：
 
-1. 默认注册表装配的 ``router:v1``、``compose:v1`` 模板内容与变量；
+1. 默认注册表装配的 ``router:v1``、``compose:v1/v2/v3`` 模板内容与变量；
 2. 默认注册表便捷函数（获取、渲染、diff、列举）；
 3. router 与 compose 节点通过注册表渲染 Prompt，而不是内嵌模板文本。
 """
@@ -18,6 +18,7 @@ from app.agent.nodes.router import router
 from app.agent.prompts import (
     COMPOSE_V1,
     COMPOSE_V2,
+    COMPOSE_V3,
     MEMORY_SUMMARY_V1,
     ROUTER_V1,
     default_registry,
@@ -45,17 +46,19 @@ def _response(content: str, usage: dict | None = None) -> LLMResponse:
 # ---------------------------------------------------------------------------
 
 def test_default_registry_contains_builtin_templates():
-    """默认注册表装配 router、compose（v1/v2）与 memory_summary 模板。"""
+    """默认注册表装配 router、compose（v1/v2/v3）与 memory_summary 模板。"""
     assert list_prompt_names() == ("router", "compose", "memory_summary")
     assert list_prompt_versions("router") == ("v1",)
-    assert list_prompt_versions("compose") == ("v1", "v2")
+    assert list_prompt_versions("compose") == ("v1", "v2", "v3")
     assert list_prompt_versions("memory_summary") == ("v1",)
     assert default_registry.default_version("router") == "v1"
-    assert default_registry.default_version("compose") == "v2"
+    assert default_registry.default_version("compose") == "v3"
     assert default_registry.default_version("memory_summary") == "v1"
     assert get_template("router") is ROUTER_V1
-    assert get_template("compose") is COMPOSE_V2
+    assert get_template("compose") is COMPOSE_V3
     assert get_template("compose", "v1") is COMPOSE_V1
+    assert get_template("compose", "v2") is COMPOSE_V2
+    assert get_template("compose", "v3") is COMPOSE_V3
     assert get_template("memory_summary") is MEMORY_SUMMARY_V1
 
 
@@ -175,6 +178,32 @@ def test_compose_v2_template_matches_expected_text():
     assert "+{memory_context}" in diff
 
 
+def test_compose_v3_template_adds_display_precision_rules():
+    """compose:v3 在 v2 基础上增加按指标类型的展示精度规则。"""
+    assert COMPOSE_V3.variables == COMPOSE_V2.variables
+    assert "3. 引用公告片段时在相关句末标注对应编号" in COMPOSE_V3.template
+    assert (
+        "百分比类（ROE、毛利率、净利率、同比等）：保留 2 位小数，"
+        "例如 10.32%、35.08%；"
+    ) in COMPOSE_V3.template
+    assert (
+        "倍数类（PE、PB 等）：至少保留 4 位有效数字，PB 小于 1 时保留 "
+        "4 位小数，例如 0.1849 倍；"
+    ) in COMPOSE_V3.template
+    assert (
+        "金额类：优先沿用工具结果或公告原文的单位与口径（如千元、百万元），"
+        "不自行换算单位；确需换算为亿元等常用单位时保留 2 位小数并核对数量级，"
+        "例如 512,016 百万元为 5,120.16 亿元；"
+    ) in COMPOSE_V3.template
+    assert "同一指标在同一答案中保持同一精度，不得自行降低精度或用补零伪造精度；" in COMPOSE_V3.template
+
+    diff = diff_prompt("compose", "v2", "v3")
+    assert diff.startswith("--- compose:v2\n+++ compose:v3\n")
+    assert "+   - 百分比类（ROE、毛利率、净利率、同比等）：保留 2 位小数" in diff
+    assert "+   - 倍数类（PE、PB 等）：至少保留 4 位有效数字" in diff
+    assert "+   - 金额类：优先沿用工具结果或公告原文的单位与口径" in diff
+
+
 def test_memory_summary_v1_template_renders_existing_summary_and_messages():
     """memory_summary:v1 变量齐全，可渲染已有摘要和新增历史对话。"""
     assert MEMORY_SUMMARY_V1.variables == (
@@ -205,7 +234,7 @@ def test_router_prompt_renders_question_and_labels():
 
 
 def test_compose_prompt_renders_all_variables():
-    """通过默认注册表渲染 compose v2 Prompt，替换全部六个变量。"""
+    """通过默认注册表渲染 compose v3 Prompt，替换全部六个变量。"""
     prompt = render_prompt(
         "compose",
         question="中国神华 ROE 多少？",

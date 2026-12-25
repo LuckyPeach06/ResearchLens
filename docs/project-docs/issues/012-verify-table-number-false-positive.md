@@ -3,7 +3,7 @@
 - 日期：2026-12-25
 - 阶段/场景：W8 端到端评测（`e2e_results_v1.json`）与 verify 数字回查
 - 关键词：verify, 数字回查, 年报表格, 表头单位, 个百分点, 括号负数, 派生数字, 误报
-- 状态：待解决
+- 状态：已解决
 
 ## 现象
 
@@ -59,36 +59,68 @@ token，占 20 题总耗时 403.40s 的 70.9%、总 token 159,316 的 60.5%。
    `get_financials` / `calc_metrics` 因多公司题缺少单公司 `code` 参数而失败，属于另一项
    已知扩展缺口；本 issue 只记录其中 `12.76%`、`12.9%` 两条的数字回查误报。
 
-## 现状与处理方案（待实施）
+## 解决
 
-当前尚未修改 verify 代码。建议分两步处理：
+2026-12-25 增强 verify 数字回查规则并新增 `compose:v3` 展示精度规则，不改图结构与工具层：
 
-1. **修复表格语境误报（预计解决 e01 / e04 / e05 及 e19 的 50 条报错）**
-   - 数字提取结果保留方向词/括号符号处理后的未换算带符号数值；
-   - 依据来源同时提供归一化数值与“原文无显式单位”的未换算数值，答案带单位而来源
-     只有裸数字时允许按未换算口径匹配（仅在来源没有显式单位时回退，保留显式单位
-     参与的归一化比较）；
+1. **`app/agent/nodes/verify_numbers.py`**
+   - `_extract_raw_claims` 的 claim 新增 `signed_value`（未换算带符号值）与
+     `precision_step`（答案最后一位半步，如 `0.18` → `0.005`）；
+   - 表格括号负数 `(1.7)` / `（1.7）` / `(1.7%)` 仅在
+     `interpret_parentheses_negative=True` 时生效，只由检索原文收集启用；答案
+     正文的解释性括号（如 `（294,916百万元）`）不按负数处理；
    - 量词屏蔽改为 `个(?!\s*百分点)`，单位匹配支持 `个\s*百分点` 并规范化为
-     `个百分点`；
-   - 识别括号包裹的财务数字为负数（需避开正文中普通括号编号）。
-2. **派生数字（e17）单独定口径**
-   - 方案 A：verify 对 `个百分点` 类差值支持“两个已核实比率数值做差”的匹配；
-   - 方案 B：约束 compose 不输出未直接出现在证据中的派生差值；
-   - 待决定后再实施，不与表格误报混在一起。
+     `个百分点`；新增 `_repair_split_percentage_points` 修复 PDF 表格拆列；
+   - 亏损额语境：短窗口无方向词且同一子句（最多回溯 40 字符，遇到句号/逗号等
+     分隔符截断）出现“亏损”时，把正数幅度按负值处理（e02 的
+     `85.92亿元` / `64.20亿元`）。
 
-验证建议：
+2. **`app/agent/nodes/verify_grounding.py`**
+   - 保留 `_collect_allowed_numbers` 原有归一化集合语义；新增
+     `_collect_allowed_unitless_signed_values` 支持表头单位缺失时按未换算口径
+     回退匹配；
+   - 新增 `_collect_docs_text_numbers`：识别 `单位：千元/百万元/万元/亿元` 等
+     表头声明，为声明之后、下一声明之前的无单位裸数字补充按该单位换算后的
+     归一化候选（e05：`4,124,287 千元` 换算 `41.24 亿元` 可匹配）；
+   - `_claim_matches_allowed` 增加答案展示精度半步容差（如 `0.18倍` 接受
+     `0.184902`，`0.19倍` / `0.20倍` 仍拦截），不修改全局 `_values_match`；
+   - `_check_numbers` 两阶段：直接命中（含回退/舍入半步）后，再用同一答案中
+     已核实数字做差支撑窄范围派生值：`%` 差值支撑 `个百分点`（e17），
+     同单位金额差值支撑同单位金额（e02 的 `21.73亿元`）。
 
-- 使用本次真实年报表格片段补充 `verify` 回归测试，断言上述数字有依据、真正编造
-  的数字仍被拦截、现有 `tests/agent/test_verify.py` 全部通过；
-- 修复后重跑端到端 runner 生成新版本结果，复核 `verify_passed` 与耗时/token。
+3. **`compose:v3` 与金标**
+   - `app/agent/prompts/compose.py` 新增 `COMPOSE_V3` 并切为默认：百分比保留
+     2 位小数；倍数至少 4 位有效数字、PB 小于 1 保留 4 位小数（如 `0.1849`）；
+     金额优先沿用工具/原文单位，确需换算为亿元时保留 2 位小数并核对数量级；
+   - `gold_set.json` e05 的 PB 期望值由 `0.18` 更新为 `0.1849`，标准答案与
+     要点同步；`docs/agent-orchestration.md` 与 Prompt 测试同步更新。
+
+4. **测试与验证**
+   - `tests/agent/test_verify.py`：154 passed（含括号负数源侧限定、表头单位声明
+     换算、舍入半步正反例、e02 亏损额/金额差值、e01 真实数量级错误拦截）；
+   - 全量 `pytest -q`：1186 passed（修复前基线 1152）；
+   - 端到端结果演进（均在 `app/eval/e2e/results/`）：
+     - v1：20/20 执行成功，verify 15/20，403.40s，159,316 token；
+     - v2：verify 18/20，271.01s，127,605 token（原 51 条误报消除；新暴露
+       e02 亏损额表达、e05 舍入精度）；
+     - v3：verify 18/20，368.91s，140,980 token（`compose:v3` 首跑；e01 暴露
+       括号负数误伤答案与 `512.016亿元` 真实数量级错误，e05 暴露千元表头换算
+       `41.24亿元` 无法匹配，据此补齐第 1~3 项修复）；
+     - **v4：20/20 执行成功，verify 20/20，全部 0 次重试，意图匹配 20/20，
+       245.22s，98,978 token**；e01 输出 PE 15.23 / PB 1.572 正确，e05 保留
+       `4,124,287千元` 原文口径并输出 `PB 0.1849倍`；结果文件不含 API Key；
+     - e19 / e20 `verify_passed=True` 但仍因多公司对比缺口按“无法判断”降级，
+       该能力缺口另行跟踪。
 
 ## 相关文件
 
-- `app/agent/nodes/verify_numbers.py` — 非财务数字屏蔽规则、单位正则与换算、`_extract_raw_claims`
-- `app/agent/nodes/verify_grounding.py` — `_collect_docs_numbers`、`_collect_allowed_numbers`、`_matches_allowed`
+- `app/agent/nodes/verify_numbers.py` — 数字屏蔽、单位换算、`_extract_raw_claims`、`_repair_split_percentage_points`
+- `app/agent/nodes/verify_grounding.py` — `_collect_docs_numbers`、`_collect_docs_text_numbers`、`_collect_allowed_numbers`、`_claim_matches_allowed`、`_check_numbers`
 - `app/agent/nodes/verify.py` — verify 入口与重试目标
-- `app/eval/e2e/results/e2e_results_v1.json` — 本次评测结果与报错证据
-- `tests/agent/test_verify.py` — 数字回查回归测试
+- `app/agent/prompts/compose.py`、`app/agent/prompts/__init__.py` — `compose:v3` 展示精度规则
+- `app/eval/e2e/gold_set.json` — e05 PB 期望值与标准答案更新
+- `app/eval/e2e/results/e2e_results_v1.json` ~ `e2e_results_v4.json` — 评测结果演进
+- `tests/agent/test_verify.py`、`tests/agent/test_prompt_catalog.py`、`tests/agent/test_prompt_cli.py` — 相关回归测试
 
 ## 如何避免再次发生
 

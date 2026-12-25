@@ -133,10 +133,13 @@ verify ── 数字回查 + 引用校验
 
 ### 3.7 `compose`
 
-- 通过注册表渲染默认 `compose:v2` 模板，变量为：
+- 通过注册表渲染默认 `compose:v3` 模板，变量为：
   `question / assumption / memory_context / docs_context / tool_results / notices`；
 - `memory_context` 由 `memory_summary` + 更早轮次消息组成（`previous_turn_messages` 排除当前问题与
   重试草稿）；Prompt 明确约束“历史对话仅用于理解指代、用户偏好和时间口径，不得作为本轮数字或事实依据”；
+- `compose:v3` 在 v2 基础上约束展示精度：百分比类保留 2 位小数，倍数类至少保留 4 位有效数字
+  （PB 小于 1 时保留 4 位小数），金额类优先沿用工具/公告原文单位、确需换算成亿元时核对数量级；
+  verify 额外保留按答案书写精度的舍入半步容差（如 `0.18` 对应 `[0.175, 0.185)`）；
 - LLM 只生成结论正文；答案结构由代码按固定顺序拼装：
   `正文 → 口径说明（有 assumption 时）→ 提示（有 notices 时）→ 参考引用 → 免责声明`；
 - 引用编号严格等于 `citations` 下标 + 1，与 `docs_context` 标注、verify 引用校验一致；
@@ -176,7 +179,7 @@ verify ── 数字回查 + 引用校验
 | `template.py` | `PromptTemplate`（frozen dataclass）：元数据校验、自动解析 `{变量名}`、严格校验缺失/多余变量、渲染 |
 | `registry.py` | `PromptRegistry`：多版本注册、默认版本（首版自动默认，新版本不自动切换）、`set_default`、`render`、`diff` |
 | `router.py` | `ROUTER_V1`（name=`router`，version=`v1`） |
-| `compose.py` | `COMPOSE_V1` 与 `COMPOSE_V2`（v2 增加 `{memory_context}` 与历史使用约束，当前默认版本） |
+| `compose.py` | `COMPOSE_V1` / `COMPOSE_V2` / `COMPOSE_V3`（v2 增加 `{memory_context}` 与历史使用约束；v3 增加按指标类型的展示精度规则，当前默认版本） |
 | `memory.py` | `MEMORY_SUMMARY_V1`（name=`memory_summary`，version=`v1`） |
 | `__init__.py` | `default_registry` 装配、`render_prompt / get_template / diff_prompt / list_prompt_*` 便捷函数 |
 | `__main__.py` | 命令行：`python -m app.agent.prompts list / show / diff` |
