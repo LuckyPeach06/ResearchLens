@@ -16,7 +16,9 @@
 - 本模块不负责 Prompt 模板和版本管理（属于 ``app/agent/prompts/``）；
 - 不负责意图分类、计划生成、答案生成等业务逻辑；
 - 不负责流式输出、结构化输出等高级能力，后续需要时在本模块基础上扩展；
-- 不负责 Trace 持久化，后续可观测层可在调用入口附近接入。
+- 不负责 Trace 持久化；``invoke_llm()`` 在返回前会尝试调用
+  ``app.observe.usage.record_llm_usage()`` 记录 Token/成本事件（仅当当前
+  存在 Trace 会话时生效），观测失败会被忽略，不影响调用结果。
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from langchain_openai import ChatOpenAI
 
 from app.common.validation import validate_non_empty_str, validate_non_negative_int
 from app.config import settings
+from app.observe.usage import record_llm_usage
 
 
 # 默认生成温度：投研场景优先稳定、可复现，默认使用 0。
@@ -531,9 +534,20 @@ def invoke_llm(
     usage = _extract_usage(message)
     actual_model = _extract_model_name(message, resolved_model)
 
-    return LLMResponse(
+    response = LLMResponse(
         content=content,
         model=actual_model,
         usage=usage,
         latency_ms=latency_ms,
     )
+    try:
+        # 旁路观测：只有当前处于 Trace 会话时才记录 Token/成本事件；
+        # 记录失败不得影响 LLM 调用结果。
+        record_llm_usage(
+            model=actual_model,
+            usage=usage,
+            latency_ms=latency_ms,
+        )
+    except Exception:  # noqa: BLE001 - 观测失败不得影响 LLM 调用
+        pass
+    return response

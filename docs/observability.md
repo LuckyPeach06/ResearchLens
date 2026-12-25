@@ -1,38 +1,45 @@
-# 可观测性：Trace 记录与工具审计持久化
+# 可观测性：Trace 记录、工具审计与 Token/成本统计
 
-本文说明 W9 第一阶段落地的可观测能力：一次 Agent 请求的节点链路、工具调用、
-耗时、错误与脱敏摘要如何持久化、如何查询，以及失败隔离边界。Token/成本统计、
-P95 延迟统计与看板属于后续 RL-062 ~ RL-064，不在本文范围内。
+本文说明已落地的可观测能力：一次 Agent 请求的节点链路、工具调用、耗时、错误与
+脱敏摘要如何持久化与查询，以及每次 LLM 调用的 Token/成本如何记录、聚合与
+配置单价。P95 延迟统计与看板属于后续阶段计划（RL-063 / RL-064），不在本文范围内。
 
 相关代码与文档：
 
 - Trace 核心：[`app/observe/trace.py`](../app/observe/trace.py)
-- 建表 DDL：[`app/data/db.py`](../app/data/db.py)（`TRACE_SCHEMA_SQL`、`ensure_trace_schema`）
+- Token/成本统计：[`app/observe/usage.py`](../app/observe/usage.py)
+- 建表 DDL：[`app/data/db.py`](../app/data/db.py)（`TRACE_SCHEMA_SQL` / `ensure_trace_schema`、`USAGE_SCHEMA_SQL` / `ensure_usage_schema`）
 - 图入口：[`app/agent/graph.py`](../app/agent/graph.py)（`build_graph`）
+- LLM 调用出口：[`app/llm.py`](../app/llm.py)（`invoke_llm` 调用 `record_llm_usage`）
 - 工具守卫：[`app/tools/guard.py`](../app/tools/guard.py)（`tool_guard` 的审计入口）
 - 演示 / 冒烟入口：[`scripts/demo/demo_chat.py`](../scripts/demo/demo_chat.py)、[`scripts/smoke/smoke_graph.py`](../scripts/smoke/smoke_graph.py)
-- 测试：[`tests/observe/test_trace.py`](../tests/observe/test_trace.py)
+- 测试：[`tests/observe/test_trace.py`](../tests/observe/test_trace.py)、[`tests/observe/test_usage.py`](../tests/observe/test_usage.py)
 
 ## 1. 设计目标与边界
 
 Trace 解决的问题：一次请求经过了哪些节点、每个节点和工具花了多久、哪一步
-失败、最终校验是否通过，以及失败时已经执行到哪一步。记录内容面向排查与性能
-分析，不保存完整公告原文、完整模型 Prompt 或 API Key。
+失败、最终校验是否通过，以及失败时已经执行到哪一步。Token/成本统计在此之上
+回答：每次请求调用了哪些模型、消耗多少 token、花了多少钱、哪个节点成本最高，
+以及最近请求的单次平均成本。记录内容面向排查与性能分析，不保存完整公告原文、
+完整模型 Prompt 或 API Key。
 
 核心约定：
 
 1. **入口显式开启**：`build_graph()` 默认关闭 Trace，不写库、不向状态注入
    `trace_id`；只有显式传入 `trace_enabled=True`，或调用方主动进入
    `trace_session()` 上下文时才会记录。普通单测、检索评测与端到端评测不会
-   产生 Trace 数据。
-2. **主库 `logs` schema 存储**：Trace 表与 `logs.data_load_log` 放在同一个
+   产生 Trace 与 LLM 用量数据。
+2. **主库 `logs` schema 存储**：Trace / 用量表与 `logs.data_load_log` 放在同一个
    `data/research_lens.duckdb` 的 `logs` schema 中；`reset_schema()` 只重建
-   `main` 下的三张业务表，不删除 Trace 表与历史记录。
-3. **旁路观测**：Trace 记录或持久化失败不能改变业务结果。工具 guard 的
-   tool span 记录失败会被忽略；Trace 会话退出时持久化失败只写 logger warning，
-   不覆盖正常返回值或原始异常。
+   `main` 下的三张业务表，不删除 `logs` 下的日志、Trace 与用量记录。
+3. **旁路观测**：Trace / 用量记录或持久化失败不能改变业务结果。工具 guard 的
+   tool span 记录失败会被忽略；LLM 用量记录失败只写 warning；Trace 会话退出时
+   持久化失败只写 logger warning，不覆盖正常返回值或原始异常。
 4. **失败链路保留**：节点抛异常时该节点 span 记为 `error`；图执行异常时 run
    记为 `error` 并保存异常类型与信息，已收集到的 span 仍会落库。
+5. **Token/成本随 Trace 采集**：每次成功返回的 LLM 调用在 Trace 会话内记录一条
+   `logs.llm_usage`；未开启 Trace 的调用不写库（端到端评测仍使用结果中的
+   `usage` 字段与评测 metrics 统计）。
 
 ## 2. 开启方式
 
@@ -125,11 +132,33 @@ with trace_session(trace_id="manual-1", question="手动链路") as session:
 
 建表方式：
 
-- `app.data.db.init_schema(conn)` 会同时创建业务表、`logs.data_load_log` 与
-  Trace 表；
+- `app.data.db.init_schema(conn)` 会同时创建业务表、`logs.data_load_log`、
+  Trace 表与 LLM 用量表；
 - 已有的主库无需重新初始化：`persist_trace()` 写入前会自动调用
-  `ensure_trace_schema(conn)` 补建 Trace 表；
-- `reset_schema()` 不删除 `logs.trace_run` / `logs.trace_span`。
+  `ensure_trace_schema(conn)`，有用量事件时还会调用 `ensure_usage_schema(conn)`
+  补建相关表；
+- `reset_schema()` 不删除 `logs.trace_run` / `logs.trace_span` / `logs.llm_usage`。
+
+### 3.3 `logs.llm_usage`（每次 LLM 调用一行）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `usage_id` | `VARCHAR PRIMARY KEY` | 单次 LLM 调用唯一 ID（32 位十六进制） |
+| `trace_id` | `VARCHAR NOT NULL` | 所属请求的 trace_id |
+| `seq` | `INTEGER NOT NULL` | 本次请求内第几次 LLM 调用，从 1 开始 |
+| `span_id` | `VARCHAR` | 调用发生时所在的节点 span ID，可为空 |
+| `node` | `VARCHAR` | 节点名（如 `router` / `compose` / `prepare_turn`），可为空 |
+| `model` | `VARCHAR NOT NULL` | 实际模型名（取自 `LLMResponse.model`） |
+| `prompt_tokens` | `BIGINT NOT NULL` | 输入 token 数 |
+| `completion_tokens` | `BIGINT NOT NULL` | 输出 token 数 |
+| `total_tokens` | `BIGINT NOT NULL` | 总 token 数 |
+| `cost` | `DOUBLE NOT NULL` | 本次调用费用（元，按记录时单价计算） |
+| `latency_ms` | `DOUBLE` | LLM 调用耗时（毫秒） |
+| `created_at` | `TIMESTAMP` | 记录写入时间 |
+
+`app/data/db.py` 中的 `USAGE_SCHEMA_SQL` 定义该表，`ensure_usage_schema()` 负责
+幂等补建；`trace_id` / `span_id` 与 `logs.trace_run` / `logs.trace_span` 对应，
+`seq` 与 span 的 `seq` 一样用于稳定排序。
 
 ## 4. 链路模型
 
@@ -171,7 +200,8 @@ Trace 只保存排查所需摘要，控制表体积并避免泄露敏感信息�
 | 工具参数 | 复用工具守卫的脱敏结果：排除 `db_path`，字符串截断 200 字符，容器限 20 项、3 层 |
 
 不记录：API Key / `.env` 内容、完整 Prompt、公告原文全文、完整工具返回 JSON、
-`db_path` 等本机部署细节。
+`db_path` 等本机部署细节。LLM 用量表只记录模型名、token 数、费用与耗时，不记录
+Prompt 或模型回复正文。
 
 ## 6. 故障隔离
 
@@ -180,6 +210,8 @@ Trace 只保存排查所需摘要，控制表体积并避免泄露敏感信息�
 - 审计 logger 写入失败与 Trace 记录互不阻塞（各自独立 `try/except`）；
 - Trace 会话退出持久化失败：`app.observe.trace` logger 输出 warning，业务
   返回值或原始异常保持不变；
+- LLM 用量记录失败：`record_llm_usage()` 内部吞掉异常并写 warning，不影响
+  `invoke_llm()` 返回值；单价配置非法时费用按 0 记录，token 仍正常落库；
 - 图节点异常 / 底层图异常：记录到 span 与 run 后原样抛出。
 
 ## 7. 查询与排查
@@ -236,7 +268,120 @@ GROUP BY name, status
 ORDER BY cnt DESC;
 ```
 
-## 8. 与工具审计日志的关系
+## 8. Token / 成本统计
+
+### 8.1 记录链路与归属
+
+- `app.llm.invoke_llm()` 成功拿到上游响应后，在返回前调用
+  `app.observe.usage.record_llm_usage(model=actual_model, usage=usage,
+  latency_ms=latency_ms)`；
+- `record_llm_usage()` 只在当前存在 Trace 会话时工作：读取当前 `trace_id` 与
+  当前节点 span 的 `span_id` / `node`（如 `router` / `compose` /
+  `prepare_turn`），计算费用后追加到 `TraceSession.usage_events`；
+- 请求结束时 `persist_trace()` 把 run、spans 与 usage 事件一并写入 DuckDB；
+- 上游未返回 usage（三项 token 都为 0）的调用不写行；不在节点 span 内调用时
+  `span_id` / `node` 为 NULL。
+
+当前所有模型共用同一组单价；模型名仍会落库，便于后续扩展为按模型差异化定价。
+
+### 8.2 单价配置与费用口径
+
+单价在 `.env` / 环境变量中配置，单位：**元 / 百万 token**：
+
+```dotenv
+# 0 表示未配置，cost 记 0
+LLM_INPUT_PRICE_PER_1M=0
+LLM_OUTPUT_PRICE_PER_1M=0
+```
+
+对应 `app/config.py` 的 `llm_input_price_per_1m` / `llm_output_price_per_1m`；
+需要时可在 `.env` 填入真实单价（不改 `.env.example` 中的 0 默认值）。
+
+费用公式与精度：
+
+```text
+cost = (prompt_tokens * 输入单价 + completion_tokens * 输出单价) / 1_000_000
+```
+
+- 单位「元」，单次调用保留 6 位小数；
+- 费用在记录时计算并落库，之后修改单价不会回算历史记录；
+- 单价为负数、非有限数或非数值时只写 warning 并按 0 记录，不影响 LLM 返回；
+- `total_tokens` 优先取上游值，为 0 或缺失时用 `prompt_tokens + completion_tokens`
+  兜底；令牌拆分非法字段按 0 处理。
+
+### 8.3 聚合口径
+
+- **单次请求**（`get_trace_usage(trace_id)`）：
+  - 汇总该 `trace_id` 全部 `llm_usage` 行的三类 token 与 `cost`；
+  - `by_node` / `by_model` 按成本降序、总 token 降序、名称升序排列；
+  - 请求存在但没有 LLM 用量（例如在调用 LLM 前失败）时返回全 0 汇总；请求与
+    用量都不存在时返回 `None`；
+- **最近请求汇总**（`summarize_usage(limit)`）：
+  - 以最近 `limit` 条 `logs.trace_run` 为分母（默认 20，含没有 LLM 用量的请求，
+    按 0 计入）；
+  - `average_cost_per_request = 总成本 / 请求数`（元/次，保留 6 位小数）；
+  - `average_cost_per_call = 总成本 / LLM 调用次数`（无调用时为 `None`）；
+  - `average_tokens_per_request = 总 token / 请求数`（保留 2 位小数）；
+  - `requests_with_usage` 表示其中有至少一条 `llm_usage` 记录的请求数；
+  - 数据库文件或表不存在时返回空汇总 / `None` / `[]`，不创建空库文件。
+
+### 8.4 命令行与 Python API
+
+```bash
+# 最近 20 条请求的 Token/成本汇总（总量、单次平均成本、按节点/模型）
+python -m app.observe.usage summary
+
+# 指定条数与数据库
+python -m app.observe.usage summary --limit 10 --db data/research_lens.duckdb
+
+# 单次请求的 Token/成本明细（按节点/模型 + 每次 LLM 调用）
+python -m app.observe.usage show <trace_id>
+```
+
+```python
+from app.observe.usage import (
+    calculate_cost,
+    get_model_pricing,
+    get_trace_usage,
+    load_usage_records,
+    summarize_usage,
+)
+
+pricing = get_model_pricing()                  # 读取 env 单价
+cost = calculate_cost(1000, 500)               # 按当前单价计算（元）
+records = load_usage_records(trace_id)         # 某请求的 LLM 调用明细（按 seq）
+detail = get_trace_usage(trace_id)             # 单次汇总；不存在返回 None
+summary = summarize_usage(limit=20)            # 最近 N 条请求的均值统计
+```
+
+### 8.5 常用 SQL
+
+```sql
+-- 最近 20 条请求的单次成本明细
+SELECT
+    r.trace_id,
+    coalesce(sum(u.prompt_tokens), 0) AS prompt_tokens,
+    coalesce(sum(u.completion_tokens), 0) AS completion_tokens,
+    coalesce(sum(u.total_tokens), 0) AS total_tokens,
+    round(coalesce(sum(u.cost), 0), 6) AS cost
+FROM (
+    SELECT trace_id
+    FROM logs.trace_run
+    ORDER BY started_at DESC, trace_id DESC
+    LIMIT 20
+) r
+LEFT JOIN logs.llm_usage u ON u.trace_id = r.trace_id
+GROUP BY r.trace_id;
+
+-- 按节点统计最近请求的 token 与费用
+SELECT node, count(*) AS llm_calls, sum(total_tokens) AS tokens,
+       round(sum(cost), 6) AS cost
+FROM logs.llm_usage
+GROUP BY node
+ORDER BY cost DESC;
+```
+
+## 9. 与工具审计日志的关系
 
 - `researchlens.tool_audit` logger：每次工具调用都输出单行 JSON（无论是否开启
   Trace），字段见 [tools.md](tools.md) 第 2.4 节；适合接文件/日志收集系统；
@@ -244,11 +389,11 @@ ORDER BY cnt DESC;
   `parent_span_id` 与所属节点、`trace_id` 与整次请求关联，适合链路回溯；
 - 两者是同一份工具调用数据的两个出口，都是旁路能力，互不影响工具主流程。
 
-## 9. 测试与验证
+## 10. 测试与验证
 
 ```bash
-pytest tests/observe/test_trace.py -q
-pytest tests/tools/test_guard.py tests/agent/test_graph.py -q
+pytest tests/observe/test_trace.py tests/observe/test_usage.py -q
+pytest tests/tools/test_guard.py tests/agent/test_llm.py tests/agent/test_graph.py -q
 pytest -q
 ```
 
@@ -257,14 +402,19 @@ pytest -q
 与父子关系、`TracedGraph` 注入/透传/异常/持久化失败隔离、图完整链路与重试链路、
 查询 API 与 CLI。
 
-## 10. 后续计划
+`tests/observe/test_usage.py` 覆盖：`logs.llm_usage` 建表与 `reset_schema` 保留、
+单价 env 配置与费用公式/精度/非法值、`record_llm_usage` 归属与旁路容错、
+`invoke_llm` 自动记录与记忆摘要归因、单次请求按节点/模型聚合、最近 N 条请求的
+均值成本与无用量请求分母、缺库/缺表/CLI 行为。
 
-- **RL-062 Token/成本统计**：按请求与节点汇总 `usage` 与费用，优先复用
-  `logs.trace_run` / `logs.trace_span` 及状态中的 `usage` 字段；
+## 11. 后续计划
+
 - **RL-063 P95 延迟统计**：基于 `trace_run.duration_ms` 与节点 span 耗时计算
   端到端 / 节点级 P50、P95；
 - **RL-064 看板/日志汇总**：展示最近请求与核心指标；
+- **按模型差异化定价**：当前所有模型共用一组 env 单价，模型名已落库，后续可
+  扩展为按模型配置单价表或从配置读取映射；
 - **流式入口**：后续 FastAPI/SSE 接入时，在流式调用入口复用同一套
   `trace_session` / `trace_node` 逻辑；当前 `TracedGraph` 只拦截同步 `invoke()`；
-- **保留策略**：Trace 表目前只追加不自动清理；数据量增大后再设计按天数/条数的
-  归档与清理方案。
+- **保留策略**：Trace / 用量表目前只追加不自动清理；数据量增大后再设计按天数/
+  条数的归档与清理方案。

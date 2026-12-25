@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_base_url: str = "https://api.deepseek.com"
     llm_model_id: str = "deepseek-v4-flash"
+    # Token 成本单价（单位：元 / 百万 token；0 表示未配置，cost 记 0）
+    llm_input_price_per_1m: float = 0.0
+    llm_output_price_per_1m: float = 0.0
 
     # Embedding（DashScope OpenAI 兼容端点）
     embed_api_key: str = ""

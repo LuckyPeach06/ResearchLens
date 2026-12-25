@@ -108,11 +108,14 @@ __all__ = [
     "SPAN_KIND_TOOL",
     "STATUS_ERROR",
     "STATUS_OK",
+    "TraceContext",
     "TraceSession",
     "TraceSpan",
     "TracedGraph",
     "format_trace_detail",
     "format_trace_list",
+    "get_current_session",
+    "get_current_trace_context",
     "load_trace",
     "list_recent_traces",
     "main",
@@ -473,6 +476,26 @@ class TraceSpan:
     error_message: str | None = None
 
 
+@dataclass(frozen=True)
+class TraceContext:
+    """当前执行上下文关联的 Trace 信息。
+
+    属性
+    ----
+    trace_id:
+        当前请求的 trace_id。
+    span_id:
+        当前正在执行的节点 span ID；不在节点 span 内时为 None。
+    node:
+        当前节点名（如 router / compose / prepare_turn）；不在节点 span
+        内时为 None。
+    """
+
+    trace_id: str
+    span_id: str | None = None
+    node: str | None = None
+
+
 class TraceSession:
     """一次请求的 Trace 收集器。
 
@@ -534,6 +557,10 @@ class TraceSession:
         self.spans: list[TraceSpan] = []
         self._span_index: dict[str, TraceSpan] = {}
         self._open_started: dict[str, tuple[datetime, float]] = {}
+
+        # LLM 调用用量事件列表：由可观测层通过 add_usage_event() 追加，
+        # 退出请求时与 run/spans 一并写入 logs.llm_usage。
+        self.usage_events: list[dict[str, Any]] = []
 
     def start_span(
         self,
@@ -646,6 +673,34 @@ class TraceSession:
                 MAX_TRACE_TEXT_LENGTH,
             )
 
+    def add_usage_event(self, event: Mapping[str, Any]) -> int:
+        """追加一条 LLM 调用用量事件，返回本次请求内的调用顺序号。
+
+        参数
+        ----
+        event:
+            LLM 调用用量事件字典，通常包含 usage_id、span_id、node、model、
+            prompt_tokens、completion_tokens、total_tokens、cost、latency_ms。
+
+        返回
+        ----
+        int
+            本次请求内的调用顺序号（从 1 开始）。
+
+        说明
+        ----
+        - 事件会被浅拷贝后保存，调用方后续修改原字典不会影响已收集数据；
+        - trace_id 与 seq 由会话统一写入/分配，usage_id 缺失时生成兜底值；
+        - 只收集在内存中，持久化由 ``persist_trace()`` 与 run/spans 一并完成。
+        """
+        payload = dict(event)
+        payload["trace_id"] = self.trace_id
+        payload.setdefault("usage_id", uuid4().hex)
+        seq = len(self.usage_events) + 1
+        payload["seq"] = seq
+        self.usage_events.append(payload)
+        return seq
+
     def record_result(self, result: Any) -> None:
         """从图执行完成后的最终状态中补充 run 级结果字段。
 
@@ -739,6 +794,33 @@ class TraceSession:
 def get_current_session() -> TraceSession | None:
     """返回当前上下文中的 TraceSession；未开启 Trace 时返回 None。"""
     return _current_session.get()
+
+
+def get_current_trace_context() -> TraceContext | None:
+    """返回当前执行上下文的 trace_id 与当前节点 span 信息。
+
+    返回
+    ----
+    TraceContext | None
+        当前没有 Trace 会话时返回 None；有会话时返回 trace_id 以及当前
+        节点 span 的 span_id / node（不在节点 span 内时后两者为 None）。
+
+    说明
+    ----
+    供 LLM 用量记录等可观测模块读取当前请求与节点归属，不需要把 Trace
+    信息逐层传参；只在当前同步执行上下文内有效。
+    """
+    session = _current_session.get()
+    if session is None:
+        return None
+
+    span_id = _current_span_id.get()
+    node: str | None = None
+    if span_id is not None:
+        span = session._span_index.get(span_id)
+        if span is not None:
+            node = span.name
+    return TraceContext(trace_id=session.trace_id, span_id=span_id, node=node)
 
 
 @contextmanager
@@ -969,7 +1051,13 @@ def persist_trace(
     *,
     db_path: str | Path | None = None,
 ) -> None:
-    """把一次 Trace 会话写入 DuckDB 的 ``logs.trace_run`` / ``logs.trace_span``。
+    """把一次 Trace 会话写入 DuckDB 的 ``logs`` schema。
+
+    写入内容：
+    - ``logs.trace_run``：一次请求的 run 摘要；
+    - ``logs.trace_span``：节点 / 工具 span 明细；
+    - ``logs.llm_usage``：本次请求内收集到的 LLM 调用 token / 费用事件
+      （``session.usage_events`` 非空时写入）。
 
     参数
     ----
@@ -987,9 +1075,10 @@ def persist_trace(
 
     说明
     ----
-    - 写入前调用 ``ensure_trace_schema``，已有的旧主库会自动补建 Trace 表；
+    - 写入前调用 ``ensure_trace_schema``（以及有用量事件时的
+      ``ensure_usage_schema``），已有的旧主库会自动补建相关表；
     - 同一 trace_id 重复持久化会触发主键冲突，保留历史记录不覆盖；
-    - run 与 span 使用同一个连接顺序写入，连接在 finally 中关闭。
+    - run、span 与 LLM 用量使用同一个连接顺序写入，连接在 finally 中关闭。
     """
     session.finish()
     target = resolve_trace_db_path(
@@ -1073,6 +1162,44 @@ def persist_trace(
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
+            )
+
+        if session.usage_events:
+            db_module.ensure_usage_schema(conn)
+            usage_rows = [
+                [
+                    event.get("usage_id"),
+                    event.get("trace_id", session.trace_id),
+                    event.get("seq"),
+                    event.get("span_id"),
+                    event.get("node"),
+                    event.get("model", "unknown"),
+                    event.get("prompt_tokens", 0),
+                    event.get("completion_tokens", 0),
+                    event.get("total_tokens", 0),
+                    event.get("cost", 0.0),
+                    event.get("latency_ms"),
+                ]
+                for event in session.usage_events
+            ]
+            conn.executemany(
+                """
+                INSERT INTO logs.llm_usage (
+                    usage_id,
+                    trace_id,
+                    seq,
+                    span_id,
+                    node,
+                    model,
+                    prompt_tokens,
+                    completion_tokens,
+                    total_tokens,
+                    cost,
+                    latency_ms
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                usage_rows,
             )
     finally:
         conn.close()

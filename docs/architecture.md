@@ -2,10 +2,10 @@
 
 > 当前已落地数据层、RAG、工具层、LangGraph 编排层（含 checkpointer 短期记忆、重试闭环、
 > Prompt 模板版本化、会话内记忆压缩与多公司对比）与多轮对话 demo，端到端评测
->（20 题金标集、LLM Judge、四项核心指标与报告），以及 Trace 记录与工具审计持久化
->（主库 `logs` schema，显式开启）；FastAPI/SSE、Token/成本与 P95 看板属于后续阶段计划。
-> 编排层细节见 [agent-orchestration.md](agent-orchestration.md)，可观测细节见
-> [observability.md](observability.md)。
+>（20 题金标集、LLM Judge、四项核心指标与报告），以及 Trace 记录、工具审计持久化与
+> Token/成本统计（主库 `logs` schema，显式开启）；FastAPI/SSE、P95 延迟与看板属于
+> 后续阶段计划。编排层细节见 [agent-orchestration.md](agent-orchestration.md)，
+> 可观测细节见 [observability.md](observability.md)。
 
 ```text
 UI / API（计划中：FastAPI + SSE 流式 + 限流/超时重试）
@@ -28,13 +28,13 @@ LangGraph 工作流（当前已实现）
       │            （统一 tool_guard：参数校验、超时、异常归一、审计）
       │
       └── 数据层：
-          DuckDB（行情、财务原始科目、加载日志、Trace 表）
+          DuckDB（行情、财务原始科目、加载日志、Trace/用量表）
           Qdrant（财报/公告 chunks 向量）
           BM25（jieba 分词稀疏检索）
       │
       ▼
 端到端评测（已实现）：20 题金标集 / runner / LLM Judge / 质量·延迟·Token·幻觉率 / 报告
-可观测（W9）：Trace 记录与工具审计持久化已实现（显式开启）；Token/成本、P95 与看板计划中
+可观测（W9）：Trace、工具审计与 Token/成本统计已实现（显式开启）；P95 与看板计划中
 ```
 
 ## 编排层组成
@@ -72,7 +72,8 @@ LangGraph 工作流（当前已实现）
 - `logs.data_load_log(...)` — 数据加载运行日志；字段、状态、重试机制见 [data-load-log.md](data-load-log.md)
 - `logs.trace_run(...)` — Agent 请求运行摘要（问题、thread_id、状态、耗时、校验/重试、异常）
 - `logs.trace_span(...)` — 请求内节点/工具 span（顺序号、父子关系、状态、耗时、JSON 摘要、异常）
-- Trace 表由 `init_schema` 创建，旧主库在首次持久化 Trace 时也会自动补建；`reset_schema` 保留 logs schema 数据。字段与查询见 [observability.md](observability.md)
+- `logs.llm_usage(...)` — 请求内每次 LLM 调用明细（trace_id、节点、模型、prompt/completion/total token、费用、耗时）
+- Trace / 用量表由 `init_schema` 创建，旧主库在首次持久化时也会自动补建；`reset_schema` 保留 logs schema 数据。字段、费用口径与查询见 [observability.md](observability.md)
 
 指标不落物理表，由工具层 `calc_metrics` / `screen_stocks` 从原始表实时计算。
 
@@ -102,6 +103,7 @@ run_factor_backtest(factor: str, start: str, end: str, top_n: int = 10) -> dict 
 | 端到端评测（金标集、runner、LLM Judge、四项指标与报告） | 已实现；说明见 `app/eval/e2e/README.md`，报告见 `app/eval/e2e/reports/report.md` |
 | 多公司对比（按公司展开工具步骤、检索循环合并、compose:v4 对比差值） | 已实现 |
 | Trace 记录与工具审计持久化（W9，RL-061） | 已实现；`build_graph(trace_enabled=True)` 显式开启，见 `docs/observability.md` |
-| Token/成本统计、P95 延迟统计与看板（W9，RL-062~064） | 计划中 |
+| LLM Token/成本统计（W9，RL-062） | 已实现；`logs.llm_usage` 按请求/节点统计 token 与费用，`python -m app.observe.usage summary/show` 查询 |
+| P95 延迟统计与看板（W9，RL-063~064） | 计划中 |
 | FastAPI + SSE + 前端（W10） | 计划中；`app/main.py` 当前仅有 `/health` 占位 |
 | 因子回测、工具依赖级联跳过、多年度趋势展开 | 后续扩展 |

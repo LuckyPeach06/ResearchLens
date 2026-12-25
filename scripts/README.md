@@ -27,7 +27,7 @@ python scripts/build_chunks.py
 | 脚本 | 用途 |
 |---|---|
 | `demo/demo_retrieval.py` | 5 家公司年报 dense 检索 demo，按期望页码校验 Top-K，只读不修改索引 |
-| `demo/demo_chat.py` | 多轮对话 demo：默认 3 轮连续追问剧本、`--interactive` 交互模式或 `--question` 自定义序列；依赖 `.env`、DuckDB、Qdrant/Embedding 与 LLM；显式开启 Trace，每轮写入主库 `logs.trace_run` / `logs.trace_span` |
+| `demo/demo_chat.py` | 多轮对话 demo：默认 3 轮连续追问剧本、`--interactive` 交互模式或 `--question` 自定义序列；依赖 `.env`、DuckDB、Qdrant/Embedding 与 LLM；显式开启 Trace，每轮写入主库 `logs.trace_run` / `logs.trace_span` 与 `logs.llm_usage` |
 
 常用演示命令：
 
@@ -36,18 +36,20 @@ python scripts/demo/demo_retrieval.py --top-k 5
 python scripts/demo/demo_chat.py --verbose
 ```
 
-Trace 查询（demo / smoke 运行后可回看链路）：
+Trace / Token / 成本查询（demo / smoke 运行后可回看链路与费用）：
 
 ```bash
 python -m app.observe.trace list
 python -m app.observe.trace show <trace_id>
+python -m app.observe.usage summary
+python -m app.observe.usage show <trace_id>
 ```
 
 ## 冒烟脚本
 
 | 脚本 | 用途 |
 |---|---|
-| `smoke/smoke_graph.py` | LangGraph 真实图流程冒烟（检索与 compose LLM 由 `.env` 决定，需要对应外部服务）；显式开启 Trace 并打印 `trace_id`；离线验证请用 `pytest tests/test_graph_e2e.py -q` |
+| `smoke/smoke_graph.py` | LangGraph 真实图流程冒烟（检索与 compose LLM 由 `.env` 决定，需要对应外部服务）；显式开启 Trace、记录 Token/成本并打印 `trace_id`；离线验证请用 `pytest tests/test_graph_e2e.py -q` |
 | `smoke/smoke_llm.py` | LLM 连通性冒烟测试，需要 `.env` 中的 Key |
 
 ## 主要参数

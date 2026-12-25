@@ -5,10 +5,11 @@
 - price_daily：日线行情（不复权价格）
 - financial_report：财报原始科目（报告期口径）
 
-另有三张运行日志 / 可观测表（均位于 logs schema）：
+另有四张运行日志 / 可观测表（均位于 logs schema）：
 - logs.data_load_log：记录每次数据加载的批次、状态、行数、告警和耗时；
 - logs.trace_run：记录一次 Agent 请求的执行摘要（问题、状态、耗时、错误等）；
-- logs.trace_span：记录请求内节点与工具调用的链路明细（父 span、状态、耗时、摘要）。
+- logs.trace_span：记录请求内节点与工具调用的链路明细（父 span、状态、耗时、摘要）；
+- logs.llm_usage：记录请求内每次 LLM 调用的模型、token、耗时与费用。
 
 指标不落物理 metric 表，由工具层根据财务和行情数据按需实时计算；
 日志与 Trace 表独立放在 logs schema，不参与数据表重置。
@@ -215,8 +216,46 @@ COMMENT ON COLUMN logs.trace_span.error_message IS '异常信息（超长截断�
 COMMENT ON COLUMN logs.trace_span.created_at IS '记录写入时间';
 """
 
+
+# LLM Token / 成本明细表结构：一条 LLM 调用对应一行，与 logs.trace_run /
+# logs.trace_span 通过 trace_id / span_id 关联；按请求与节点聚合计费。
+# init_schema 会一并创建；已有主库在首次持久化带用量的 Trace 时也会补建。
+USAGE_SCHEMA_SQL = """
+-- LLM 调用用量明细表（logs schema）
+-- seq 是本次请求内的调用顺序号，与 trace_span.seq 的稳定排序思路一致。
+CREATE SCHEMA IF NOT EXISTS logs;
+CREATE TABLE IF NOT EXISTS logs.llm_usage (
+    usage_id VARCHAR PRIMARY KEY,                 -- 单次 LLM 调用唯一 ID
+    trace_id VARCHAR NOT NULL,                    -- 所属请求的 trace_id
+    seq INTEGER NOT NULL,                         -- 本次请求内第几次 LLM 调用，从 1 开始
+    span_id VARCHAR,                              -- 当前节点 span ID，可为空
+    node VARCHAR,                                 -- 当前节点名，可为空
+    model VARCHAR NOT NULL,                       -- 实际模型名
+    prompt_tokens BIGINT NOT NULL,                -- 输入 token 数
+    completion_tokens BIGINT NOT NULL,            -- 输出 token 数
+    total_tokens BIGINT NOT NULL,                 -- 总 token 数
+    cost DOUBLE NOT NULL,                         -- 本次调用费用（元）
+    latency_ms DOUBLE,                            -- LLM 调用耗时（毫秒）
+    created_at TIMESTAMP DEFAULT current_timestamp -- 记录写入时间
+);
+COMMENT ON TABLE logs.llm_usage IS 'LLM 调用 Token 与费用明细表';
+COMMENT ON COLUMN logs.llm_usage.usage_id IS '单次 LLM 调用唯一 ID';
+COMMENT ON COLUMN logs.llm_usage.trace_id IS '所属请求的 trace_id';
+COMMENT ON COLUMN logs.llm_usage.seq IS '本次请求内第几次 LLM 调用，从 1 开始';
+COMMENT ON COLUMN logs.llm_usage.span_id IS '当前节点 span ID，可为空';
+COMMENT ON COLUMN logs.llm_usage.node IS '当前节点名，可为空';
+COMMENT ON COLUMN logs.llm_usage.model IS '实际模型名';
+COMMENT ON COLUMN logs.llm_usage.prompt_tokens IS '输入 token 数';
+COMMENT ON COLUMN logs.llm_usage.completion_tokens IS '输出 token 数';
+COMMENT ON COLUMN logs.llm_usage.total_tokens IS '总 token 数';
+COMMENT ON COLUMN logs.llm_usage.cost IS '本次调用费用（元）';
+COMMENT ON COLUMN logs.llm_usage.latency_ms IS 'LLM 调用耗时（毫秒）';
+COMMENT ON COLUMN logs.llm_usage.created_at IS '记录写入时间';
+"""
+
 # reset_schema 只清理三张业务数据表；
-# logs.data_load_log / logs.trace_run / logs.trace_span 不在此列，历史日志与 Trace 会保留。
+# logs.data_load_log / logs.trace_run / logs.trace_span / logs.llm_usage 不在
+# 此列，历史日志、Trace 与用量记录会保留。
 TABLES = ("financial_report", "price_daily", "stock")
 
 def connect(db_path: str | Path | None = None) -> duckdb.DuckDBPyConnection:
@@ -329,25 +368,42 @@ def ensure_trace_schema(conn: duckdb.DuckDBPyConnection) -> None:
     _execute_ddl_script(conn, TRACE_SCHEMA_SQL)
 
 
+def ensure_usage_schema(conn: duckdb.DuckDBPyConnection) -> None:
+    """确保 LLM 用量表 logs.llm_usage 存在（幂等）。
+
+    参数
+    ----
+    conn:
+        DuckDB 连接；可以是已初始化的主库，也可以是只有 Trace 表的旧库。
+
+    说明
+    ----
+    只补建 LLM 用量表，不触碰业务表与其他日志表；给已有的
+    data/research_lens.duckdb 升级时可直接调用。
+    """
+    _execute_ddl_script(conn, USAGE_SCHEMA_SQL)
+
+
 def init_schema(conn: duckdb.DuckDBPyConnection) -> None:
-    """初始化三张业务数据表、加载日志表与 Trace 表（幂等建表）。
+    """初始化三张业务数据表、加载日志表、Trace 表与 LLM 用量表（幂等建表）。
 
     创建内容：
     - main schema 下的 stock / price_daily / financial_report；
-    - logs schema 下的 data_load_log / trace_run / trace_span。
+    - logs schema 下的 data_load_log / trace_run / trace_span / llm_usage。
 
     逐条执行 DDL：见 ``_execute_ddl_script``。
     """
     _execute_ddl_script(conn, SCHEMA_SQL)
     ensure_trace_schema(conn)
+    ensure_usage_schema(conn)
 
 
 def reset_schema(conn: duckdb.DuckDBPyConnection) -> None:
     """清空并重建三张业务数据表（危险操作，仅用于初始化/重下全量数据）。
 
     只删除 TABLES 中的三张业务数据表；
-    logs.data_load_log / logs.trace_run / logs.trace_span 不在 TABLES 中，
-    历史加载日志与 Trace 记录会保留。
+    logs.data_load_log / logs.trace_run / logs.trace_span / logs.llm_usage
+    不在 TABLES 中，历史加载日志、Trace 与用量记录会保留。
     """
     for table in TABLES:
         conn.execute(f"DROP TABLE IF EXISTS {table}")

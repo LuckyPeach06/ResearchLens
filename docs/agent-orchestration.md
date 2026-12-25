@@ -67,7 +67,7 @@ verify ── 数字回查 + 引用校验
 | `tool_results` | `act` | compose/verify/评测 | 工具调用记录；`append_list` |
 | `notices` | `retrieve` / `act` | compose/前端 | 面向用户的降级提示；`append_list` |
 | `answer` | `compose` | API/前端/评测 | 最终答案文本 |
-| `usage` | `router` / `compose` | 评测/可观测 | token 用量；`merge_usage` 累加 |
+| `usage` | `router` / `compose` | 评测/可观测 | token 用量；`merge_usage` 累加；开启 Trace 时 `invoke_llm` 出口还会按调用写入 `logs.llm_usage`（含记忆摘要等节点） |
 | `trace_id` | `TracedGraph` 入口注入（或调用方显式传入） | 日志/可观测 | 链路追踪 ID；Trace 开启时注入并随状态保存，默认关闭时不写入 |
 | `retry_count` / `verify_passed` / `verify_errors` / `retry_target` | `prepare_turn`、`verify`、`prepare_retry` | 路由函数/前端 | 本轮校验与重试状态 |
 
@@ -259,6 +259,7 @@ verify ── 数字回查 + 引用校验
 | `tests/agent/test_graph.py`、`test_graph_retry.py`、`test_graph_memory.py` | checkpointer 多轮、重试闭环、历史压缩接入 |
 | `tests/test_graph_e2e.py`、`tests/test_demo_chat.py` | 离线端到端、3 轮连续追问、演示脚本 |
 | `tests/observe/test_trace.py` | Trace 表、会话、节点/工具 span、图链路与重试链路、CLI |
+| `tests/observe/test_usage.py` | LLM 用量表、费用计算、调用记录、按请求/节点聚合与 CLI |
 
 W7 结束时全量测试 1111 项通过；端到端与演示测试使用临时 DuckDB、mock 检索与 LLM，不访问真实外部服务。
 
@@ -269,9 +270,10 @@ W7 结束时全量测试 1111 项通过；端到端与演示测试使用临时 D
 - **评测**：检索评测与端到端评测均已实现；端到端包含 20 题金标集、runner、LLM Judge、
   质量/延迟/Token/幻觉率指标与报告（见 `app/eval/e2e/README.md` 与 `app/eval/e2e/reports/report.md`）；
 - **可观测**：Tool 审计日志走 `researchlens.tool_audit` logger；Trace 记录与工具审计
-  持久化（RL-061）已实现，主库 `logs.trace_run` / `logs.trace_span` 显式开启记录，见
-  [observability.md](observability.md)；Token/成本统计、P95 延迟统计与看板在后续
-  RL-062~064 实现；
+  持久化（RL-061）以及 Token/成本统计（RL-062，`logs.llm_usage`，单价由
+  `LLM_INPUT_PRICE_PER_1M` / `LLM_OUTPUT_PRICE_PER_1M` 配置）已实现，均随 Trace 显式
+  开启记录，见 [observability.md](observability.md)；P95 延迟统计与看板在后续
+  RL-063~064 实现；
 - **工具与检索**：因子回测、工具步骤依赖级联跳过、多年度趋势展开尚未实现；多公司对比已支持
   （参数解析按公司展开财务/指标步骤、检索按公司循环合并）；
 - **记忆**：会话内滚动摘要已实现；跨会话长期记忆（用户偏好/历史分析持久化）暂缓；

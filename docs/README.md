@@ -12,7 +12,7 @@
 | 数据层到 RAG 操作手册 | [data-rag-operations.md](data-rag-operations.md) | 从 DuckDB 数据加载到年报切块、向量索引、检索与评测的完整操作步骤 | 研发、运维 |
 | 数据源与口径 | [data-notes.md](data-notes.md) | AkShare 接口、财务字段、缺失值、东财限流与补数 | 数据开发、排查数据问题 |
 | 数据加载日志与重试 | [data-load-log.md](data-load-log.md) | `logs.data_load_log`、状态、失败查询与重跑 | 运行数据任务的人 |
-| 可观测性说明 | [observability.md](observability.md) | Trace 表结构、显式开启方式、工具审计持久化与查询命令 | 研发、运维 |
+| 可观测性说明 | [observability.md](observability.md) | Trace 表结构、显式开启方式、工具审计持久化、Token/成本统计与查询命令 | 研发、运维 |
 | 端到端评测说明 | [e2e/README.md](../app/eval/e2e/README.md) | 20 题金标集、runner、LLM Judge、指标口径与报告索引 | 研发、交付 |
 | 端到端评测报告 | [e2e/reports/report.md](../app/eval/e2e/reports/report.md) | 当前评测结论、四项指标、失败案例、改进项与复现命令 | 研发、交付 |
 | 评测迭代记录 | [e2e/reports/iteration_report.md](../app/eval/e2e/reports/iteration_report.md) | W8/v1~v5 版本演进、verify 与多公司对比修复复盘 | 研发 |
