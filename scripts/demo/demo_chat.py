@@ -22,6 +22,9 @@
   ``thread_id`` 互相隔离；
 - 每轮只向图传入 ``{"question": question}``，本轮临时字段由 ``prepare_turn``
   自动重置，实体/时间口径、会话历史与滚动摘要由状态与 checkpointer 延续；
+- 演示入口显式开启 Trace（``build_graph(trace_enabled=True)``）：每轮调用
+  的节点/工具耗时与错误会写入主库 ``logs.trace_run`` / ``logs.trace_span``，
+  可用 ``python -m app.observe.trace list`` 与 ``show <trace_id>`` 回看；
 - 剧本模式要求每轮最终 ``verify_passed=True``，否则打印校验错误并返回
   退出码 1；交互模式单轮异常不会中断会话；
 - 脚本不打印 .env、API Key 等敏感配置。
@@ -531,7 +534,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         - 交互模式：透传 ``run_interactive`` 返回值（正常退出为 0）。
     """
     args = parse_args(argv)
-    graph = build_graph()
+    # 演示入口显式开启 Trace：默认 build_graph() 不写 Trace，只有 demo/smoke
+    # 等对外演示入口在这里开启，便于演示链路回看与问题排查。
+    graph = build_graph(trace_enabled=True)
 
     if args.interactive:
         return run_interactive(

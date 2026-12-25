@@ -32,10 +32,23 @@ answer（compose）→ verify（数字回查 + 引用校验）。所有节点均
    的历史消息与 ``memory_summary``，超出历史 token 预算时保留最近轮原文、
    把更早消息压缩进滚动摘要，并移除已被摘要的旧消息；摘要 LLM 失败时由
    ``app.agent.memory`` 内部退回确定性截断兜底，不中断主流程。
+
+Trace 记录
+----------
+- 默认关闭：``build_graph()`` 返回普通 ``CompiledStateGraph``，不写 Trace，
+  已有调用方与离线测试无需改动；
+- 显式开启：``build_graph(trace_enabled=True)`` 会为每个节点套上
+  ``app.observe.trace.trace_node`` 包装并返回 ``TracedGraph`` 代理，每次
+  ``invoke()`` 生成 trace_id 写入 ``ResearchState.trace_id``，在请求结束时
+  把节点 span、工具 span 与 run 摘要写入主库 DuckDB 的 ``logs`` schema；
+- 失败路径同样记录：节点异常记入对应 span，图异常记入 run 并保留原始
+  异常抛出；Trace 持久化失败只记 warning，不影响业务结果；
+- 详见 ``docs/observability.md``。
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import HumanMessage, RemoveMessage
@@ -44,6 +57,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Overwrite
+
+from app.observe.trace import TracedGraph, trace_node
 
 from .memory import HISTORY_TOKEN_BUDGET, compress_history
 from .nodes.act import act as act_node
@@ -242,7 +257,10 @@ def route_retry_target(state: ResearchState) -> str:
 
 def build_graph(
     checkpointer: BaseCheckpointSaver | None = None,
-) -> CompiledStateGraph:
+    *,
+    trace_enabled: bool = False,
+    trace_db_path: str | Path | None = None,
+) -> CompiledStateGraph | TracedGraph:
     """构建并编译带短期记忆与重试闭环的工作流图。
 
     参数
@@ -251,11 +269,22 @@ def build_graph(
         可选的 checkpointer 实例；传 None 时内部创建新的
         ``InMemorySaver``。测试可以每次传入新 saver 隔离历史，后续
         生产环境可替换为持久化 checkpointer。
+    trace_enabled:
+        是否开启 Trace 记录，默认 ``False``（不写数据库，行为与旧版完全
+        一致）。为 True 时每个节点套上 ``trace_node`` 包装，并返回
+        ``TracedGraph`` 代理；代理在每次 ``invoke()`` 时自动创建 Trace
+        会话并持久化到 ``logs.trace_run`` / ``logs.trace_span``。
+    trace_db_path:
+        可选的 Trace 持久化数据库路径；仅当 ``trace_enabled=True`` 时生效，
+        传 None 时使用默认主库 ``data/research_lens.duckdb``。``trace_enabled``
+        为 False 时该参数被忽略，不会创建文件或写库。
 
     返回
     ----
-    CompiledStateGraph
-        编译后的工作流图，已接入 checkpointer。调用方使用
+    CompiledStateGraph | TracedGraph
+        默认返回编译后的 ``CompiledStateGraph``；开启 Trace 时返回带
+        ``invoke`` 拦截的 ``TracedGraph`` 代理（其余属性如 ``get_state``、
+        ``checkpointer`` 透传到底层图）。调用方使用
         ``graph.invoke(input, config={"configurable": {"thread_id": ...}})``
         时必须提供 ``thread_id``，否则 LangGraph 抛出 ``ValueError``。
 
@@ -266,19 +295,33 @@ def build_graph(
       重试（回到 retrieve/act）或重试次数用尽后终止；
     - ``InMemorySaver`` 仅保存在当前进程内存中，进程退出即丢失；
     - 每次调用 ``build_graph()`` 默认都会创建独立 saver，同一
-      ``thread_id`` 的状态不会跨图实例共享。
+      ``thread_id`` 的状态不会跨图实例共享；
+    - 开启 Trace 时，节点 span 名使用图节点名（``prepare_turn`` / ``router``
+      / ``plan`` / ``parse_params`` / ``retrieve`` / ``act`` / ``answer`` /
+      ``verify`` / ``prepare_retry``），重试路径会产生重复节点 span；
+      工具守卫记录的 tool span 通过父 span ID 挂到当前节点下。
     """
     saver = checkpointer if checkpointer is not None else InMemorySaver()
     graph = StateGraph(ResearchState)
-    graph.add_node("prepare_turn", prepare_turn)
-    graph.add_node("router", router)
-    graph.add_node("plan", plan_node)
-    graph.add_node("parse_params", parse_params)
-    graph.add_node("retrieve", retrieve_node)
-    graph.add_node("act", act_node)
-    graph.add_node("answer", answer_node)
-    graph.add_node("verify", verify_node)
-    graph.add_node("prepare_retry", prepare_retry)
+
+    # 节点顺序与 Span 名称保持一致：开启 Trace 时统一包一层 trace_node，
+    # 未开启时直接注册原函数，避免默认路径产生任何额外开销。
+    node_functions: tuple[tuple[str, Any], ...] = (
+        ("prepare_turn", prepare_turn),
+        ("router", router),
+        ("plan", plan_node),
+        ("parse_params", parse_params),
+        ("retrieve", retrieve_node),
+        ("act", act_node),
+        ("answer", answer_node),
+        ("verify", verify_node),
+        ("prepare_retry", prepare_retry),
+    )
+    for node_name, node_function in node_functions:
+        if trace_enabled:
+            graph.add_node(node_name, trace_node(node_name, node_function))
+        else:
+            graph.add_node(node_name, node_function)
 
     graph.add_edge(START, "prepare_turn")
     graph.add_edge("prepare_turn", "router")
@@ -306,4 +349,7 @@ def build_graph(
             "act": "act",
         },
     )
-    return graph.compile(checkpointer=saver)
+    compiled = graph.compile(checkpointer=saver)
+    if trace_enabled:
+        return TracedGraph(compiled, trace_db_path=trace_db_path)
+    return compiled

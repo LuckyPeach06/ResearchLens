@@ -5,11 +5,13 @@
 - price_daily：日线行情（不复权价格）
 - financial_report：财报原始科目（报告期口径）
 
-另有一张运行日志表：
-- logs.data_load_log：记录每次数据加载的批次、状态、行数、告警和耗时。
+另有三张运行日志 / 可观测表（均位于 logs schema）：
+- logs.data_load_log：记录每次数据加载的批次、状态、行数、告警和耗时；
+- logs.trace_run：记录一次 Agent 请求的执行摘要（问题、状态、耗时、错误等）；
+- logs.trace_span：记录请求内节点与工具调用的链路明细（父 span、状态、耗时、摘要）。
 
 指标不落物理 metric 表，由工具层根据财务和行情数据按需实时计算；
-日志表独立放在 logs schema，不参与数据表重置。
+日志与 Trace 表独立放在 logs schema，不参与数据表重置。
 """
 
 from __future__ import annotations
@@ -138,8 +140,83 @@ COMMENT ON COLUMN logs.data_load_log.duration_ms IS '本次加载耗时（毫秒
 COMMENT ON COLUMN logs.data_load_log.created_at IS '日志写入时间';
 """
 
+
+# Trace 表结构独立于业务表定义：除 init_schema 会一并创建外，
+# app.observe.trace 在第一次持久化 Trace 时也会调用 ensure_trace_schema，
+# 让已有的主库无需重新初始化即可补建 logs.trace_run / logs.trace_span。
+TRACE_SCHEMA_SQL = """
+-- 1. Trace 请求运行记录表（logs schema）
+-- 一次图调用对应一条 run 记录，trace_id 主键保证同一条链路可唯一定位。
+CREATE SCHEMA IF NOT EXISTS logs;
+CREATE TABLE IF NOT EXISTS logs.trace_run (
+    trace_id VARCHAR PRIMARY KEY,                 -- 一次请求链路的唯一 ID
+    thread_id VARCHAR,                            -- LangGraph 会话 ID，可为空
+    question VARCHAR,                             -- 用户问题，超长会截断
+    status VARCHAR NOT NULL,                      -- 执行状态：ok / error
+    intent VARCHAR,                               -- 最终意图分类，未产生时为空
+    verify_passed BOOLEAN,                        -- 最终校验是否通过
+    retry_count INTEGER,                          -- 本轮校验重试次数
+    duration_ms DOUBLE,                           -- 端到端耗时（毫秒）
+    error_type VARCHAR,                           -- 执行异常类型
+    error_message VARCHAR,                        -- 执行异常信息，超长会截断
+    started_at TIMESTAMP NOT NULL,                -- 请求开始时间
+    finished_at TIMESTAMP,                        -- 请求结束时间
+    created_at TIMESTAMP DEFAULT current_timestamp -- 记录写入时间
+);
+COMMENT ON TABLE logs.trace_run IS 'Agent 请求 Trace 运行记录表';
+COMMENT ON COLUMN logs.trace_run.trace_id IS '一次请求链路的唯一 ID';
+COMMENT ON COLUMN logs.trace_run.thread_id IS 'LangGraph 会话 thread_id';
+COMMENT ON COLUMN logs.trace_run.question IS '用户问题（超长截断）';
+COMMENT ON COLUMN logs.trace_run.status IS '执行状态：ok / error';
+COMMENT ON COLUMN logs.trace_run.intent IS '最终意图分类';
+COMMENT ON COLUMN logs.trace_run.verify_passed IS '最终校验是否通过';
+COMMENT ON COLUMN logs.trace_run.retry_count IS '本轮校验重试次数';
+COMMENT ON COLUMN logs.trace_run.duration_ms IS '端到端耗时（毫秒）';
+COMMENT ON COLUMN logs.trace_run.error_type IS '执行异常类型';
+COMMENT ON COLUMN logs.trace_run.error_message IS '执行异常信息（超长截断）';
+COMMENT ON COLUMN logs.trace_run.started_at IS '请求开始时间';
+COMMENT ON COLUMN logs.trace_run.finished_at IS '请求结束时间';
+COMMENT ON COLUMN logs.trace_run.created_at IS '记录写入时间';
+
+-- 2. Trace span 明细表（logs schema）
+-- seq 是 span 在本次请求内的顺序号，避免仅依赖时间戳排序在低精度时钟下不稳定。
+CREATE TABLE IF NOT EXISTS logs.trace_span (
+    span_id VARCHAR PRIMARY KEY,                  -- span 唯一 ID
+    trace_id VARCHAR NOT NULL,                    -- 所属请求的 trace_id
+    seq INTEGER NOT NULL,                         -- 本次请求内的顺序号，从 1 开始
+    parent_span_id VARCHAR,                       -- 父 span ID，顶层节点为空
+    kind VARCHAR NOT NULL,                        -- span 类型：node / tool
+    name VARCHAR NOT NULL,                        -- 节点名或工具名
+    status VARCHAR NOT NULL,                      -- 节点：ok / error；工具：ok / invalid_arguments / timeout / error
+    started_at TIMESTAMP NOT NULL,                -- span 开始时间
+    finished_at TIMESTAMP,                        -- span 结束时间
+    duration_ms DOUBLE,                           -- span 耗时（毫秒）
+    input_summary VARCHAR,                        -- 输入摘要（JSON 文本）
+    output_summary VARCHAR,                       -- 输出摘要（JSON 文本）
+    error_type VARCHAR,                           -- 异常类型
+    error_message VARCHAR,                        -- 异常信息（超长截断）
+    created_at TIMESTAMP DEFAULT current_timestamp -- 记录写入时间
+);
+COMMENT ON TABLE logs.trace_span IS 'Agent 请求 Trace span 明细表';
+COMMENT ON COLUMN logs.trace_span.span_id IS 'span 唯一 ID';
+COMMENT ON COLUMN logs.trace_span.trace_id IS '所属请求的 trace_id';
+COMMENT ON COLUMN logs.trace_span.seq IS 'span 在本次请求内的顺序号，从 1 开始';
+COMMENT ON COLUMN logs.trace_span.parent_span_id IS '父 span ID，顶层节点为空';
+COMMENT ON COLUMN logs.trace_span.kind IS 'span 类型：node / tool';
+COMMENT ON COLUMN logs.trace_span.name IS '节点名或工具名';
+COMMENT ON COLUMN logs.trace_span.status IS '节点：ok / error；工具：ok / invalid_arguments / timeout / error';
+COMMENT ON COLUMN logs.trace_span.started_at IS 'span 开始时间';
+COMMENT ON COLUMN logs.trace_span.finished_at IS 'span 结束时间';
+COMMENT ON COLUMN logs.trace_span.duration_ms IS 'span 耗时（毫秒）';
+COMMENT ON COLUMN logs.trace_span.input_summary IS '输入摘要（JSON 文本）';
+COMMENT ON COLUMN logs.trace_span.output_summary IS '输出摘要（JSON 文本）';
+COMMENT ON COLUMN logs.trace_span.error_type IS '异常类型';
+COMMENT ON COLUMN logs.trace_span.error_message IS '异常信息（超长截断）';
+COMMENT ON COLUMN logs.trace_span.created_at IS '记录写入时间';
+"""
+
 # reset_schema 只清理三张业务数据表；
-# logs.data_load_log 不在此列，历史运行日志会保留。
+# logs.data_load_log / logs.trace_run / logs.trace_span 不在此列，历史日志与 Trace 会保留。
 TABLES = ("financial_report", "price_daily", "stock")
 
 def connect(db_path: str | Path | None = None) -> duckdb.DuckDBPyConnection:
@@ -214,28 +291,63 @@ def open_existing_db(
     finally:
         conn.close()
 
-def init_schema(conn: duckdb.DuckDBPyConnection) -> None:
-    """初始化三张业务数据表和加载日志表（幂等建表）。
+def _execute_ddl_script(conn: duckdb.DuckDBPyConnection, script: str) -> None:
+    """逐条执行一段 DDL 脚本（按分号拆分，幂等）。
 
-    创建内容：
-    - main schema 下的 stock / price_daily / financial_report；
-    - logs schema 下的 data_load_log。
+    参数
+    ----
+    conn:
+        DuckDB 连接。
+    script:
+        由多条 SQL 语句组成的建表/注释脚本。
 
-    逐条执行 DDL：
+    说明
+    ----
     DuckDB 一次 execute 多条语句时，可能留下未消费的结果集，
     下一次 register/execute 会报 ResourceInUseException。
     因此这里按分号拆分，逐条 execute。
     """
-    for statement in SCHEMA_SQL.split(";"):
+    for statement in script.split(";"):
         if statement.strip():
             conn.execute(statement)
+
+
+def ensure_trace_schema(conn: duckdb.DuckDBPyConnection) -> None:
+    """确保 Trace 表 logs.trace_run / logs.trace_span 存在（幂等）。
+
+    参数
+    ----
+    conn:
+        DuckDB 连接；可以是已初始化的主库，也可以是只有业务表的旧库。
+
+    说明
+    ----
+    只补建日志与 Trace 所需的 schema/表，不触碰 stock / price_daily /
+    financial_report 等业务表；给已有的 data/research_lens.duckdb 升级
+    时可直接调用，无需重新初始化数据。
+    """
+    _execute_ddl_script(conn, TRACE_SCHEMA_SQL)
+
+
+def init_schema(conn: duckdb.DuckDBPyConnection) -> None:
+    """初始化三张业务数据表、加载日志表与 Trace 表（幂等建表）。
+
+    创建内容：
+    - main schema 下的 stock / price_daily / financial_report；
+    - logs schema 下的 data_load_log / trace_run / trace_span。
+
+    逐条执行 DDL：见 ``_execute_ddl_script``。
+    """
+    _execute_ddl_script(conn, SCHEMA_SQL)
+    ensure_trace_schema(conn)
 
 
 def reset_schema(conn: duckdb.DuckDBPyConnection) -> None:
     """清空并重建三张业务数据表（危险操作，仅用于初始化/重下全量数据）。
 
     只删除 TABLES 中的三张业务数据表；
-    logs.data_load_log 不在 TABLES 中，历史加载日志会保留。
+    logs.data_load_log / logs.trace_run / logs.trace_span 不在 TABLES 中，
+    历史加载日志与 Trace 记录会保留。
     """
     for table in TABLES:
         conn.execute(f"DROP TABLE IF EXISTS {table}")

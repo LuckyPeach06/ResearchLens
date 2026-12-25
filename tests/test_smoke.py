@@ -1,4 +1,5 @@
 import app.agent.graph as graph_module
+import scripts.smoke.smoke_graph as smoke_graph_module
 from app.agent.graph import build_graph
 
 
@@ -48,3 +49,33 @@ def test_graph_runs(monkeypatch):
     assert result["docs"]
     assert result["answer"]
     assert result["citations"]
+
+
+def test_smoke_graph_enables_trace_and_prints_trace_id(monkeypatch, capsys):
+    """冒烟入口显式开启 Trace，并打印本次 trace_id。"""
+    captured = {}
+
+    class FakeGraph:
+        def invoke(self, payload, config=None):
+            captured["payload"] = payload
+            captured["config"] = config
+            return {
+                "plan": [{"step": "retrieve", "tool": "search_disclosures"}],
+                "answer": "冒烟答案",
+                "verify_passed": True,
+                "retry_count": 0,
+                "trace_id": "smoke-trace-1",
+            }
+
+    def fake_build_graph(**kwargs):
+        captured["build_kwargs"] = kwargs
+        return FakeGraph()
+
+    monkeypatch.setattr(smoke_graph_module, "build_graph", fake_build_graph)
+
+    smoke_graph_module.main()
+
+    output = capsys.readouterr().out
+    assert captured["build_kwargs"] == {"trace_enabled": True}
+    assert captured["config"] == {"configurable": {"thread_id": "smoke-graph"}}
+    assert "trace_id: smoke-trace-1" in output

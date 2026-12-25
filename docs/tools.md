@@ -108,8 +108,13 @@
 - 列表/字典最多保留 20 项、最多递归 3 层，其他对象转成截断后的 `repr`；
 - 审计日志写入失败会被忽略，不影响工具返回值。
 
-> 当前审计日志只通过 Python `logging` 输出，不写入 DuckDB。调用方可在应用
-> 启动时配置 `FileHandler` 落盘；后续 Trace 记录阶段再统一设计数据库持久化。
+> 审计日志始终通过 Python `logging` 输出，调用方可在应用启动时配置 `FileHandler`
+> 落盘。在此之外，当工具调用处于 Trace 会话（`build_graph(trace_enabled=True)` 或
+> `trace_session()`）中时，守卫还会通过 `record_tool_span` 向主库
+> `logs.trace_span` 写入一条 `kind=tool` 的链路记录（含 `trace_id`、父节点 span、
+> 工具名、状态、耗时、脱敏参数与异常信息），并复用上面的状态口径。Trace 记录与
+> 日志写入一样属于旁路能力，失败会被忽略，不影响工具返回值。Trace 表结构、开启
+> 方式与查询命令见 [observability.md](observability.md)。
 
 ## 3. 工具明细
 

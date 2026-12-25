@@ -298,12 +298,19 @@ def test_run_questions_uses_same_thread_and_prints_each_turn():
 def test_main_runs_default_three_turn_scenario(monkeypatch, capsys):
     """默认无参数时执行内置 3 轮剧本，全部校验通过返回 0。"""
     graph = FakeGraph()
-    monkeypatch.setattr(demo_chat, "build_graph", lambda: graph)
+    build_kwargs: dict = {}
+
+    def fake_build_graph(**kwargs):
+        build_kwargs.update(kwargs)
+        return graph
+
+    monkeypatch.setattr(demo_chat, "build_graph", fake_build_graph)
 
     exit_code = main([])
 
     captured = capsys.readouterr()
     assert exit_code == 0
+    assert build_kwargs == {"trace_enabled": True}
     assert [payload["question"] for payload, _ in graph.calls] == list(
         DEFAULT_QUESTIONS
     )
@@ -319,7 +326,7 @@ def test_main_runs_default_three_turn_scenario(monkeypatch, capsys):
 def test_main_runs_custom_questions_with_thread_and_verbose(monkeypatch, capsys):
     """自定义 --question 按顺序执行，--thread-id 与 --verbose 生效。"""
     graph = FakeGraph()
-    monkeypatch.setattr(demo_chat, "build_graph", lambda: graph)
+    monkeypatch.setattr(demo_chat, "build_graph", lambda **kwargs: graph)
 
     exit_code = main(
         [
@@ -362,7 +369,7 @@ def test_main_returns_1_when_any_turn_fails_verification(monkeypatch, capsys):
             _state("第三问"),
         ]
     )
-    monkeypatch.setattr(demo_chat, "build_graph", lambda: graph)
+    monkeypatch.setattr(demo_chat, "build_graph", lambda **kwargs: graph)
 
     exit_code = main([])
 
@@ -375,7 +382,7 @@ def test_main_returns_1_when_any_turn_fails_verification(monkeypatch, capsys):
 def test_main_returns_1_when_graph_raises(monkeypatch, capsys):
     """图执行异常时打印友好错误到 stderr 并返回 1。"""
     graph = FakeGraph(error_on={"失败问题"})
-    monkeypatch.setattr(demo_chat, "build_graph", lambda: graph)
+    monkeypatch.setattr(demo_chat, "build_graph", lambda **kwargs: graph)
 
     exit_code = main(["--question", "失败问题"])
 
@@ -387,7 +394,7 @@ def test_main_returns_1_when_graph_raises(monkeypatch, capsys):
 def test_main_interactive_delegates_to_run_interactive(monkeypatch):
     """--interactive 调用 run_interactive，并透传 thread_id 与 verbose。"""
     graph = FakeGraph()
-    monkeypatch.setattr(demo_chat, "build_graph", lambda: graph)
+    monkeypatch.setattr(demo_chat, "build_graph", lambda **kwargs: graph)
     captured: dict[str, object] = {}
 
     def fake_run_interactive(graph_arg, **kwargs):

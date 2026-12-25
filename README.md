@@ -16,13 +16,15 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [x] 多轮对话演示脚本（`scripts/demo/demo_chat.py`）
 - [ ] 因子回测工具（后续阶段）
 - [x] 端到端评测（20 题金标集、LLM Judge、质量/延迟/Token/幻觉率指标与报告）
-- [ ] Trace / 可观测性持久化（W9）
+- [x] Trace 记录与工具审计持久化（W9，显式开启；demo/smoke 入口已接入）
+- [ ] Token/成本统计、P95 延迟统计与看板（W9）
 - [ ] FastAPI 服务 + SSE + UI（`app/main.py` 当前仅有 `/health` 占位）
 
 ## 文档导航
 
 - 项目文档入口：[docs/README.md](docs/README.md)
 - 编排层说明：[docs/agent-orchestration.md](docs/agent-orchestration.md)
+- 可观测性说明：[docs/observability.md](docs/observability.md)
 - 脚本说明：[scripts/README.md](scripts/README.md)
 
 ## 技术栈
@@ -52,7 +54,7 @@ ResearchLens/
 │   ├── rag/            # 切块、embedding、混合检索、重排
 │   ├── data/           # AkShare/巨潮数据接入与 DuckDB
 │   ├── eval/           # 评测：retrieval/ 检索评测与 reports/；e2e/ 端到端金标、runner、Judge、指标与报告
-│   ├── observe/        # 可观测性预留（W9）
+│   ├── observe/        # 可观测性：Trace 记录与工具审计持久化（W9）
 │   ├── common/         # 公共参数校验与错误文案
 │   ├── llm.py          # LLM 统一调用封装
 │   ├── mcp_server.py   # 可选 MCP 适配层

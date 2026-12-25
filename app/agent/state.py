@@ -245,9 +245,10 @@ class ResearchState(TypedDict, total=False):
     # 最终给用户看的答案文本。
     answer: str
 
-    # 写：入口/API
+    # 写：入口/API，或 TracedGraph（开启 Trace 时自动生成或沿用输入 trace_id）
     # 读：各节点日志、可观测性记录
-    # 串联一次完整请求的链路 ID，便于 Trace 和问题排查。
+    # 串联一次完整请求的链路 ID，便于 Trace 和问题排查；Trace 默认关闭时
+    # 不主动写入该字段。
     trace_id: str
 
     # 写：入口初始化，LLM/工具节点累加

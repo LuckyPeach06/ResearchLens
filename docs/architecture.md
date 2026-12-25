@@ -1,9 +1,11 @@
 # 架构
 
 > 当前已落地数据层、RAG、工具层、LangGraph 编排层（含 checkpointer 短期记忆、重试闭环、
-> Prompt 模板版本化、会话内记忆压缩与多公司对比）与多轮对话 demo，以及端到端评测
->（20 题金标集、LLM Judge、四项核心指标与报告）；FastAPI/SSE 与 Trace 持久化属于后续阶段计划。
-> 编排层细节见 [agent-orchestration.md](agent-orchestration.md)。
+> Prompt 模板版本化、会话内记忆压缩与多公司对比）与多轮对话 demo，端到端评测
+>（20 题金标集、LLM Judge、四项核心指标与报告），以及 Trace 记录与工具审计持久化
+>（主库 `logs` schema，显式开启）；FastAPI/SSE、Token/成本与 P95 看板属于后续阶段计划。
+> 编排层细节见 [agent-orchestration.md](agent-orchestration.md)，可观测细节见
+> [observability.md](observability.md)。
 
 ```text
 UI / API（计划中：FastAPI + SSE 流式 + 限流/超时重试）
@@ -26,13 +28,13 @@ LangGraph 工作流（当前已实现）
       │            （统一 tool_guard：参数校验、超时、异常归一、审计）
       │
       └── 数据层：
-          DuckDB（行情、财务原始科目、加载日志）
+          DuckDB（行情、财务原始科目、加载日志、Trace 表）
           Qdrant（财报/公告 chunks 向量）
           BM25（jieba 分词稀疏检索）
       │
       ▼
 端到端评测（已实现）：20 题金标集 / runner / LLM Judge / 质量·延迟·Token·幻觉率 / 报告
-可观测（W9 计划中）：Trace / Token / P95
+可观测（W9）：Trace 记录与工具审计持久化已实现（显式开启）；Token/成本、P95 与看板计划中
 ```
 
 ## 编排层组成
@@ -68,6 +70,9 @@ LangGraph 工作流（当前已实现）
 - `price_daily(code, trade_date, open, high, low, close, volume, amount)`
 - `financial_report(code, period, revenue, net_profit, total_assets, total_liabilities, equity, minority_interest, operating_cash_flow, gross_profit, total_shares, income_missing, balance_missing)`
 - `logs.data_load_log(...)` — 数据加载运行日志；字段、状态、重试机制见 [data-load-log.md](data-load-log.md)
+- `logs.trace_run(...)` — Agent 请求运行摘要（问题、thread_id、状态、耗时、校验/重试、异常）
+- `logs.trace_span(...)` — 请求内节点/工具 span（顺序号、父子关系、状态、耗时、JSON 摘要、异常）
+- Trace 表由 `init_schema` 创建，旧主库在首次持久化 Trace 时也会自动补建；`reset_schema` 保留 logs schema 数据。字段与查询见 [observability.md](observability.md)
 
 指标不落物理表，由工具层 `calc_metrics` / `screen_stocks` 从原始表实时计算。
 
@@ -83,8 +88,9 @@ run_factor_backtest(factor: str, start: str, end: str, top_n: int = 10) -> dict 
 ```
 
 所有已实现工具均由 `app/tools/guard.py` 的 `tool_guard` 统一包装，提供参数绑定校验、超时兜底、
-异常归一和审计日志；`run_factor_backtest` 仍属于后续因子阶段计划。工具参数、口径、返回结构、
-导出格式和测试说明见 [tools.md](tools.md)。
+异常归一和审计日志；在 Trace 会话内还会额外记录 `kind=tool` 的 span，挂到当前节点 span 下。
+`run_factor_backtest` 仍属于后续因子阶段计划。工具参数、口径、返回结构、导出格式和测试说明见
+[docs/tools.md](tools.md)，Trace 机制见 [observability.md](observability.md)。
 
 ## 当前实现与计划边界
 
@@ -95,6 +101,7 @@ run_factor_backtest(factor: str, start: str, end: str, top_n: int = 10) -> dict 
 | 多轮对话演示 `scripts/demo/demo_chat.py` | 已实现 |
 | 端到端评测（金标集、runner、LLM Judge、四项指标与报告） | 已实现；说明见 `app/eval/e2e/README.md`，报告见 `app/eval/e2e/reports/report.md` |
 | 多公司对比（按公司展开工具步骤、检索循环合并、compose:v4 对比差值） | 已实现 |
-| Trace / Token 持久化（W9） | 计划中；当前工具审计仅 logging |
+| Trace 记录与工具审计持久化（W9，RL-061） | 已实现；`build_graph(trace_enabled=True)` 显式开启，见 `docs/observability.md` |
+| Token/成本统计、P95 延迟统计与看板（W9，RL-062~064） | 计划中 |
 | FastAPI + SSE + 前端（W10） | 计划中；`app/main.py` 当前仅有 `/health` 占位 |
 | 因子回测、工具依赖级联跳过、多年度趋势展开 | 后续扩展 |

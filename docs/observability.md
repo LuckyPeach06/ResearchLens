@@ -1,0 +1,270 @@
+# 可观测性：Trace 记录与工具审计持久化
+
+本文说明 W9 第一阶段落地的可观测能力：一次 Agent 请求的节点链路、工具调用、
+耗时、错误与脱敏摘要如何持久化、如何查询，以及失败隔离边界。Token/成本统计、
+P95 延迟统计与看板属于后续 RL-062 ~ RL-064，不在本文范围内。
+
+相关代码与文档：
+
+- Trace 核心：[`app/observe/trace.py`](../app/observe/trace.py)
+- 建表 DDL：[`app/data/db.py`](../app/data/db.py)（`TRACE_SCHEMA_SQL`、`ensure_trace_schema`）
+- 图入口：[`app/agent/graph.py`](../app/agent/graph.py)（`build_graph`）
+- 工具守卫：[`app/tools/guard.py`](../app/tools/guard.py)（`tool_guard` 的审计入口）
+- 演示 / 冒烟入口：[`scripts/demo/demo_chat.py`](../scripts/demo/demo_chat.py)、[`scripts/smoke/smoke_graph.py`](../scripts/smoke/smoke_graph.py)
+- 测试：[`tests/observe/test_trace.py`](../tests/observe/test_trace.py)
+
+## 1. 设计目标与边界
+
+Trace 解决的问题：一次请求经过了哪些节点、每个节点和工具花了多久、哪一步
+失败、最终校验是否通过，以及失败时已经执行到哪一步。记录内容面向排查与性能
+分析，不保存完整公告原文、完整模型 Prompt 或 API Key。
+
+核心约定：
+
+1. **入口显式开启**：`build_graph()` 默认关闭 Trace，不写库、不向状态注入
+   `trace_id`；只有显式传入 `trace_enabled=True`，或调用方主动进入
+   `trace_session()` 上下文时才会记录。普通单测、检索评测与端到端评测不会
+   产生 Trace 数据。
+2. **主库 `logs` schema 存储**：Trace 表与 `logs.data_load_log` 放在同一个
+   `data/research_lens.duckdb` 的 `logs` schema 中；`reset_schema()` 只重建
+   `main` 下的三张业务表，不删除 Trace 表与历史记录。
+3. **旁路观测**：Trace 记录或持久化失败不能改变业务结果。工具 guard 的
+   tool span 记录失败会被忽略；Trace 会话退出时持久化失败只写 logger warning，
+   不覆盖正常返回值或原始异常。
+4. **失败链路保留**：节点抛异常时该节点 span 记为 `error`；图执行异常时 run
+   记为 `error` 并保存异常类型与信息，已收集到的 span 仍会落库。
+
+## 2. 开启方式
+
+### 2.1 通过图入口开启（推荐）
+
+```python
+from app.agent.graph import build_graph
+
+graph = build_graph(trace_enabled=True)
+result = graph.invoke(
+    {"question": "中国神华 2025 年营业收入是多少？"},
+    config={"configurable": {"thread_id": "demo-thread"}},
+)
+print(result["trace_id"])
+```
+
+- 开启后 `build_graph()` 返回 `TracedGraph` 代理：
+  - 每次 `invoke()` 生成（或沿用输入中的）`trace_id`，写入
+    `ResearchState.trace_id`；
+  - 节点被 `trace_node()` 包装，记录 `kind=node` 的 span；
+  - `config` 中的 `thread_id` 写入 `logs.trace_run.thread_id`；
+  - 调用结束时自动持久化 run 与 spans；
+  - `get_state` / `checkpointer` 等其他属性透传到底层 `CompiledStateGraph`。
+- 可选 `trace_db_path` 指定其他 DuckDB 文件；默认使用主库
+  `data/research_lens.duckdb`（测试中可传 `tmp_path` 下的临时库）。
+- 也可以显式传入 `trace_id`：`graph.invoke({"question": "...", "trace_id": "my-trace-1"}, ...)`，
+  适合与外部请求 ID 关联。
+
+### 2.2 手动开启 Trace 会话
+
+需要手工记录 span 或验证工具守卫集成时使用：
+
+```python
+from app.observe.trace import trace_session, trace_node
+
+wrapped = trace_node("act", my_node)
+with trace_session(trace_id="manual-1", question="手动链路") as session:
+    wrapped({"question": "手动链路"})
+    session.record_result({"intent": "fact", "verify_passed": True, "retry_count": 0})
+```
+
+退出上下文时自动 `finish()` 并持久化；异常退出时自动把 run 标记为 `error`
+并保留已产生的链路。
+
+### 2.3 演示与冒烟入口
+
+`scripts/demo/demo_chat.py` 与 `scripts/smoke/smoke_graph.py` 显式调用
+`build_graph(trace_enabled=True)`，因此运行演示后会直接在主库留下 Trace，
+可立即用命令行查看；`scripts/smoke/smoke_graph.py` 还会打印本次 `trace_id`。
+
+## 3. 存储表结构
+
+### 3.1 `logs.trace_run`（一次请求一行）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `trace_id` | `VARCHAR PRIMARY KEY` | 请求链路唯一 ID，格式 `YYYYMMDD_HHMMSS_<8位十六进制>` |
+| `thread_id` | `VARCHAR` | LangGraph 会话 ID（`configurable.thread_id`），可为空 |
+| `question` | `VARCHAR` | 本轮用户问题（超过 2000 字符截断） |
+| `status` | `VARCHAR NOT NULL` | 执行状态：`ok` / `error` |
+| `intent` | `VARCHAR` | 最终意图分类，未产生时为空 |
+| `verify_passed` | `BOOLEAN` | 最终校验是否通过 |
+| `retry_count` | `INTEGER` | 本轮重试次数 |
+| `duration_ms` | `DOUBLE` | 端到端耗时（毫秒，`perf_counter` 计算） |
+| `error_type` | `VARCHAR` | 执行异常类型 |
+| `error_message` | `VARCHAR` | 执行异常信息（超过 2000 字符截断） |
+| `started_at` | `TIMESTAMP NOT NULL` | 请求开始时间 |
+| `finished_at` | `TIMESTAMP` | 请求结束时间 |
+| `created_at` | `TIMESTAMP` | 记录写入时间 |
+
+### 3.2 `logs.trace_span`（每个节点/工具调用一行）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `span_id` | `VARCHAR PRIMARY KEY` | span 唯一 ID（32 位十六进制） |
+| `trace_id` | `VARCHAR NOT NULL` | 所属请求 |
+| `seq` | `INTEGER NOT NULL` | 本次请求内的顺序号，从 1 开始；查询按它升序排列 |
+| `parent_span_id` | `VARCHAR` | 父 span ID；顶层节点为空，工具 span 指向所属节点 |
+| `kind` | `VARCHAR NOT NULL` | span 类型：`node` / `tool` |
+| `name` | `VARCHAR NOT NULL` | 节点名或工具函数名 |
+| `status` | `VARCHAR NOT NULL` | 节点：`ok` / `error`；工具：`ok` / `invalid_arguments` / `timeout` / `error` |
+| `started_at` | `TIMESTAMP NOT NULL` | span 开始时间 |
+| `finished_at` | `TIMESTAMP` | span 结束时间 |
+| `duration_ms` | `DOUBLE` | span 耗时（毫秒） |
+| `input_summary` | `VARCHAR` | 输入摘要（JSON 文本）：节点状态摘要或工具脱敏参数 |
+| `output_summary` | `VARCHAR` | 输出摘要（JSON 文本）：节点增量摘要 |
+| `error_type` | `VARCHAR` | 异常类型 |
+| `error_message` | `VARCHAR` | 异常信息（超过 2000 字符截断） |
+| `created_at` | `TIMESTAMP` | 记录写入时间 |
+
+建表方式：
+
+- `app.data.db.init_schema(conn)` 会同时创建业务表、`logs.data_load_log` 与
+  Trace 表；
+- 已有的主库无需重新初始化：`persist_trace()` 写入前会自动调用
+  `ensure_trace_schema(conn)` 补建 Trace 表；
+- `reset_schema()` 不删除 `logs.trace_run` / `logs.trace_span`。
+
+## 4. 链路模型
+
+一次成功调用（不带重试）通常产生如下节点 span，顺序与图节点一致：
+
+```text
+prepare_turn → router → plan → parse_params → retrieve → act → answer → verify
+```
+
+- 节点函数通过 `trace_node(name, node_fn)` 包装：
+  - 输入摘要来自执行前状态（问题、意图、代码、时间口径、重试/校验状态、
+    usage、计划工具列表、集合元素个数等）；
+  - 输出摘要来自节点返回的增量（`answer` 只保留长度与 200 字符预览，
+    `verify_passed / verify_errors / retry_target` 等小字段完整保留）；
+  - 节点内抛出的异常记为 span `status=error` 并写入异常类型与信息，随后原样抛出。
+- 重试路径：`verify` 失败后会出现 `prepare_retry` 以及新一轮 `retrieve` 或
+  `act → answer → verify` 的节点 span；run 的 `retry_count` 记录最终重试次数。
+- 工具调用：任何套了 `@tool_guard` 的工具在 Trace 会话内被调用时，会额外写入
+  一条 `kind=tool` 的 span：
+  - `parent_span_id` 指向当前正在执行的节点 span（例如 retrieve / act）；
+  - `name` 为工具函数名；
+  - `status` 复用工具守卫状态（`ok` / `invalid_arguments` / `timeout` / `error`）；
+  - `input_summary` 保存 `{"arguments": 脱敏参数, "timeout_seconds": 超时上限}`；
+  - 失败时 `error_type` / `error_message` 保存异常类型与截断后的信息。
+- 不在 Trace 会话中的工具调用只写 logger 审计日志，不产生 span。
+
+## 5. 摘要、脱敏与截断
+
+Trace 只保存排查所需摘要，控制表体积并避免泄露敏感信息：
+
+| 内容 | 规则 |
+|---|---|
+| 用户问题 | 最多 2000 字符，超出以 `...` 结尾 |
+| 异常信息 | 最多 2000 字符，超出以 `...` 结尾 |
+| 节点摘要中单个字符串 | 最多 200 字符 |
+| 节点摘要中容器 | 最多保留 10 项、最多展开 2 层；更深层只保留类型与长度 |
+| 引用/文档/工具结果集合 | 节点输入摘要只记录元素个数；工具结果等大字段由深度限制压缩 |
+| 单条输入/输出摘要 JSON | 上限 4000 字符；超出改存 `{"truncated": true, "preview": "..."}`，仍是合法 JSON |
+| 工具参数 | 复用工具守卫的脱敏结果：排除 `db_path`，字符串截断 200 字符，容器限 20 项、3 层 |
+
+不记录：API Key / `.env` 内容、完整 Prompt、公告原文全文、完整工具返回 JSON、
+`db_path` 等本机部署细节。
+
+## 6. 故障隔离
+
+- 工具守卫记录 tool span 失败：`record_tool_span()` 内部吞掉异常并返回 None，
+  不影响工具返回值和审计日志；
+- 审计 logger 写入失败与 Trace 记录互不阻塞（各自独立 `try/except`）；
+- Trace 会话退出持久化失败：`app.observe.trace` logger 输出 warning，业务
+  返回值或原始异常保持不变；
+- 图节点异常 / 底层图异常：记录到 span 与 run 后原样抛出。
+
+## 7. 查询与排查
+
+### 7.1 命令行
+
+```bash
+# 查看最近 20 条 Trace（状态、耗时、是否通过校验、重试次数、thread、问题摘要）
+python -m app.observe.trace list
+
+# 指定条数与数据库
+python -m app.observe.trace list --limit 10 --db data/research_lens.duckdb
+
+# 查看某次请求的 run 与全部 span（含输入/输出摘要、错误）
+python -m app.observe.trace show <trace_id>
+```
+
+### 7.2 Python API
+
+```python
+from app.observe.trace import load_trace, list_recent_traces
+
+traces = list_recent_traces(limit=20)               # 不创建不存在的数据库文件
+detail = load_trace("20261225_101530_9f3a1c2b")      # None 表示未找到
+run = detail["run"]
+spans = detail["spans"]                              # 按 seq 升序
+```
+
+`load_trace` 会把 `input_summary` / `output_summary` 从 JSON 文本还原为 Python
+对象；`list_recent_traces` 的 `limit` 必须为正整数。数据库文件或 Trace 表不存在时
+两者分别返回 `[]` / `None`，不会创建空库文件。
+
+### 7.3 常用 SQL
+
+```sql
+-- 最近失败请求
+SELECT trace_id, thread_id, question, error_type, error_message, duration_ms
+FROM logs.trace_run
+WHERE status = 'error'
+ORDER BY started_at DESC
+LIMIT 20;
+
+-- 某次请求中最慢的节点 / 工具
+SELECT seq, kind, name, status, duration_ms, error_message
+FROM logs.trace_span
+WHERE trace_id = '<trace_id>'
+ORDER BY seq;
+
+-- 工具调用失败分布
+SELECT name, status, count(*) AS cnt
+FROM logs.trace_span
+WHERE kind = 'tool'
+GROUP BY name, status
+ORDER BY cnt DESC;
+```
+
+## 8. 与工具审计日志的关系
+
+- `researchlens.tool_audit` logger：每次工具调用都输出单行 JSON（无论是否开启
+  Trace），字段见 [tools.md](tools.md) 第 2.4 节；适合接文件/日志收集系统；
+- Trace tool span：只在 Trace 会话开启时写入 DuckDB，除工具本身字段外还通过
+  `parent_span_id` 与所属节点、`trace_id` 与整次请求关联，适合链路回溯；
+- 两者是同一份工具调用数据的两个出口，都是旁路能力，互不影响工具主流程。
+
+## 9. 测试与验证
+
+```bash
+pytest tests/observe/test_trace.py -q
+pytest tests/tools/test_guard.py tests/agent/test_graph.py -q
+pytest -q
+```
+
+`tests/observe/test_trace.py` 覆盖：Trace 表结构与 `reset_schema` 保留、会话自动
+生成 trace_id/异常状态/文本截断、`trace_node` 摘要与错误、工具守卫四种状态 span
+与父子关系、`TracedGraph` 注入/透传/异常/持久化失败隔离、图完整链路与重试链路、
+查询 API 与 CLI。
+
+## 10. 后续计划
+
+- **RL-062 Token/成本统计**：按请求与节点汇总 `usage` 与费用，优先复用
+  `logs.trace_run` / `logs.trace_span` 及状态中的 `usage` 字段；
+- **RL-063 P95 延迟统计**：基于 `trace_run.duration_ms` 与节点 span 耗时计算
+  端到端 / 节点级 P50、P95；
+- **RL-064 看板/日志汇总**：展示最近请求与核心指标；
+- **流式入口**：后续 FastAPI/SSE 接入时，在流式调用入口复用同一套
+  `trace_session` / `trace_node` 逻辑；当前 `TracedGraph` 只拦截同步 `invoke()`；
+- **保留策略**：Trace 表目前只追加不自动清理；数据量增大后再设计按天数/条数的
+  归档与清理方案。

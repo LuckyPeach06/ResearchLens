@@ -22,10 +22,13 @@
    底层异常类型。
 4. **审计日志**：每次工具调用向标准库 logger
    ``researchlens.tool_audit`` 写入一行 JSON，记录工具名、状态、耗时、
-   脱敏后的参数摘要与错误信息。审计属于旁路观测能力，日志写入失败会被
-   忽略，不能影响工具本身的执行结果。
-5. **只做外围守卫**：不修改工具返回值、不重试、不写数据库；业务逻辑与
-   业务参数规则仍留在各自工具模块中。
+   脱敏后的参数摘要与错误信息；当调用方处于 ``trace_session`` 上下文时，
+   还会通过 ``app.observe.trace.record_tool_span`` 额外记录一条 tool span
+   到 Trace 链路。审计与 Trace 都属于旁路观测能力，写入失败会被忽略，
+   不能影响工具本身的执行结果。
+5. **只做外围守卫**：不修改工具返回值、不重试、不直接写业务数据库；业务
+   逻辑与业务参数规则仍留在各自工具模块中，Trace 持久化由可观测层在请求
+   结束时统一完成。
 """
 
 from __future__ import annotations
@@ -40,6 +43,8 @@ import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from typing import Any, ParamSpec, TypeVar
+
+from app.observe.trace import record_tool_span
 
 # 审计日志使用的 logger 名称。调用方可通过 logging 配置输出到控制台、
 # 文件或测试处理器；本模块不主动添加 handler，避免污染全局日志配置。
@@ -335,6 +340,8 @@ def _emit_audit_log(
     ----
     日志内容为单行 JSON，便于日志采集和后续检索。任何日志格式化或
     写入异常都会被吞掉，审计日志失败不得影响工具主流程。
+    除日志外，本函数还会尝试向当前 Trace 会话记录一条 tool span（没有
+    会话时为空操作），Trace 记录失败同样不会向外抛出异常。
     """
     record: dict[str, Any] = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -359,7 +366,21 @@ def _emit_audit_log(
         )
     except Exception:
         # 审计是旁路能力：日志序列化或写入失败时直接忽略，不改变工具结果。
-        return
+        pass
+
+    try:
+        # Trace 记录同样属于旁路能力：仅在有 Trace 会话时收集 tool span，
+        # 记录失败不影响工具返回值与审计日志。
+        record_tool_span(
+            tool=tool_name,
+            status=status,
+            duration_ms=duration_ms,
+            arguments=arguments,
+            timeout_seconds=timeout_seconds,
+            error=error,
+        )
+    except Exception:
+        pass
 
 
 def _call_with_timeout(
