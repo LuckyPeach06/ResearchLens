@@ -1,8 +1,8 @@
 # 端到端评测金标集
 
 `gold_set.json` 是 ResearchLens 端到端问答评测的 20 题金标集；`runner.py` 负责批量
-执行金标集并记录答案、引用、耗时与 token，结果供后续 LLM Judge、指标汇总与评测报告
-统一消费。
+执行金标集并记录答案、引用、耗时与 token；`judge.py` 负责按正确性/完整性/引用三维
+对答案打分，结果供后续指标汇总与评测报告统一消费。
 
 ## 1. 覆盖矩阵
 
@@ -138,15 +138,85 @@ python -m app.eval.e2e.runner
 python -m pytest tests/eval/test_e2e_runner.py -q
 ```
 
-## 5. 校验
+## 5. LLM Judge
+
+`app/eval/e2e/judge.py` 读取一次端到端结果文件与金标集，对每道题按正确性/完整性/引用
+三个维度打 0-5 整数分并生成评分理由，输出可复现、可审计的版本化结果：
+
+```bash
+python -m app.eval.e2e.judge --results app/eval/e2e/results/e2e_results_v4.json
+```
+
+可选参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--gold-set PATH` | 自定义金标集 JSON 路径，默认 `app/eval/e2e/gold_set.json` |
+| `--results PATH` | 待打分的端到端结果路径；默认取 `results/` 下版本号最大的 `e2e_results_v{N}.json` |
+| `--ids e01,e03` | 只评分指定题目编号子集（按金标集顺序） |
+| `--output PATH` | 自定义 Judge 结果路径；默认生成下一个 `judge_results_v{N}.json`，显式路径已存在时在调用 LLM 前拒绝 |
+
+评分量规（各维度 0-5 整数分，必须提供评分理由）：
+
+| 维度 | 权重 | 评分关注点 |
+|---|---:|---|
+| 正确性 `correctness` | 50% | 结论、关键数字、代码/名单、事实与标准答案/要点/期望数字/期望代码是否一致 |
+| 完整性 `completeness` | 30% | 是否覆盖 `key_points` 主要要点、口径与限制说明 |
+| 引用 `citation` | 20% | `citation_required=true` 时有效 `[n]` 标记与金标参考页覆盖；`false` 时无引用不扣分、不得编造引用 |
+
+- 加权总分：`round((correctness*0.5 + completeness*0.3 + citation*0.2) / 5 * 100, 2)`；
+- **引用硬门槛**：`citation_required=true` 且（答案没有范围有效的 `[n]` 标记，或结果
+  `citations` 与金标 `reference_citations` 无交集）时，代码强制引用分为 `0`，理由前追加
+  `[代码硬门槛]`；LLM 原始引用分保留在 `citation_check.llm_citation_score`；
+- `known_gap` 题仍按标准答案正常评分，不因答案说明“无法判断/能力限制”自动给高分；
+- 端到端 `status != "ok"` 或答案为空时不调用 LLM，记录 `judge_status="skipped"`；
+  LLM 异常或响应非法记录 `judge_status="error"`，不中断后续题目。
+
+可复现与偏差控制：
+
+- 固定 Prompt `JUDGE_V1`（`name=judge`、`version=v1`，位于 `app/eval/e2e/judge_prompt.py`）；
+- Judge 只读取题目、金标参考、待评答案、结果引用列表与自动引用检查，不读取
+  `verify_passed`、`intent`、`retry_count`、`usage`、`known_gap`、`notes` 等链路内部字段；
+- 默认使用 `.env` 中的 flash 模型（温度 0），结果记录实际模型、prompt 版本、usage 与
+  原始响应文本。
+
+结果文件位于 `app/eval/e2e/results/judge_results_v{N}.json`，顶层字段：
+
+| 字段 | 说明 |
+|---|---|
+| `gold_set` / `results_file` / `created_at` | 金标集、待评分结果文件和运行时间 |
+| `judge` | `prompt_name`、`prompt_version`、`temperature`、`rubric`（维度/权重/满分/总分刻度） |
+| `summary` | `total / judged / skipped / failed`、`average_scores`（三维与加权总分均值）、`total_tokens`、`total_elapsed_ms` |
+| `records` | 单题 Judge 记录列表 |
+
+单题记录字段：
+
+| 字段 | 说明 |
+|---|---|
+| `id` / `category` / `question` | 题目编号、类别与问题 |
+| `judge_status` / `error` | `ok` / `skipped` / `error` 与失败/跳过原因 |
+| `scores` | 三维分数与 `weighted_total`（0-100）；跳过/失败时为 `null` |
+| `reasons` | 三维评分理由；跳过/失败时为 `null` |
+| `citation_check` | 确定性引用检查：`citation_required`、标记列表、越界标记、金标引用交集、`hard_zero`、`hard_zero_reason` 等 |
+| `model` / `usage` / `elapsed_ms` / `raw_response` | Judge 实际模型、token 用量、耗时与原始响应文本 |
+
+离线测试（假 LLM 调用，不访问真实模型）：
+
+```bash
+python -m pytest tests/eval/test_e2e_judge.py -q
+```
+
+## 6. 校验
 
 ```bash
 python -m pytest tests/eval/test_gold_set.py -q
 python -m pytest tests/eval/test_e2e_runner.py -q
+python -m pytest tests/eval/test_e2e_judge.py -q
 ```
 
 结构校验测试检查：20 条、四类各 5 条、ID/字段类型与枚举、公司代码属于股票池、
 数值有限、`citation_required` 与引用一致、`known_gap` 数量与类别；本地
 `data/chunks` 存在时还会校验所有 `reference_citations` 的 `(doc_id, page)` 能在
 chunk 元数据中定位。runner 测试覆盖金标集读取校验、子集过滤、单题字段提取与异常
-捕获、批量隔离执行、版本化结果写入与命令行入口。
+捕获、批量隔离执行、版本化结果写入与命令行入口；Judge 测试覆盖引用硬门槛、加权分、
+JSON 解析、单题/批量执行、失败隔离、版本化写出与命令行入口。
