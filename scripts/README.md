@@ -36,13 +36,14 @@ python scripts/demo/demo_retrieval.py --top-k 5
 python scripts/demo/demo_chat.py --verbose
 ```
 
-Trace / Token / 成本查询（demo / smoke 运行后可回看链路与费用）：
+Trace / Token / 成本 / 延迟查询（demo / smoke 运行后可回看链路、费用与 P50/P95）：
 
 ```bash
 python -m app.observe.trace list
 python -m app.observe.trace show <trace_id>
 python -m app.observe.usage summary
 python -m app.observe.usage show <trace_id>
+python -m app.observe.latency summary
 ```
 
 ## 冒烟脚本

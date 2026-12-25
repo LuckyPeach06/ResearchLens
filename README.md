@@ -18,7 +18,8 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [x] 端到端评测（20 题金标集、LLM Judge、质量/延迟/Token/幻觉率指标与报告）
 - [x] Trace 记录与工具审计持久化（W9，显式开启；demo/smoke 入口已接入）
 - [x] LLM Token/成本统计（W9，按请求/节点；单价由环境变量配置）
-- [ ] P95 延迟统计与看板（W9）
+- [x] P95 延迟统计（W9，端到端与节点级 P50/P95）
+- [ ] 看板（W9）
 - [ ] FastAPI 服务 + SSE + UI（`app/main.py` 当前仅有 `/health` 占位）
 
 ## 文档导航
@@ -55,7 +56,7 @@ ResearchLens/
 │   ├── rag/            # 切块、embedding、混合检索、重排
 │   ├── data/           # AkShare/巨潮数据接入与 DuckDB
 │   ├── eval/           # 评测：retrieval/ 检索评测与 reports/；e2e/ 端到端金标、runner、Judge、指标与报告
-│   ├── observe/        # 可观测性：Trace、工具审计与 Token/成本统计（W9）
+│   ├── observe/        # 可观测性：Trace、工具审计、Token/成本与 P95 延迟统计（W9）
 │   ├── common/         # 公共参数校验与错误文案
 │   ├── llm.py          # LLM 统一调用封装
 │   ├── mcp_server.py   # 可选 MCP 适配层

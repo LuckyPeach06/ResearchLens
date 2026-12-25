@@ -2,9 +2,9 @@
 
 > 当前已落地数据层、RAG、工具层、LangGraph 编排层（含 checkpointer 短期记忆、重试闭环、
 > Prompt 模板版本化、会话内记忆压缩与多公司对比）与多轮对话 demo，端到端评测
->（20 题金标集、LLM Judge、四项核心指标与报告），以及 Trace 记录、工具审计持久化与
-> Token/成本统计（主库 `logs` schema，显式开启）；FastAPI/SSE、P95 延迟与看板属于
-> 后续阶段计划。编排层细节见 [agent-orchestration.md](agent-orchestration.md)，
+>（20 题金标集、LLM Judge、四项核心指标与报告），以及 Trace 记录、工具审计持久化、
+> Token/成本统计与 P95 延迟统计（主库 `logs` schema，显式开启）；FastAPI/SSE 与
+> 看板属于后续阶段计划。编排层细节见 [agent-orchestration.md](agent-orchestration.md)，
 > 可观测细节见 [observability.md](observability.md)。
 
 ```text
@@ -34,7 +34,7 @@ LangGraph 工作流（当前已实现）
       │
       ▼
 端到端评测（已实现）：20 题金标集 / runner / LLM Judge / 质量·延迟·Token·幻觉率 / 报告
-可观测（W9）：Trace、工具审计与 Token/成本统计已实现（显式开启）；P95 与看板计划中
+可观测（W9）：Trace、工具审计、Token/成本与 P95 延迟统计已实现（显式开启）；看板计划中
 ```
 
 ## 编排层组成
@@ -73,7 +73,7 @@ LangGraph 工作流（当前已实现）
 - `logs.trace_run(...)` — Agent 请求运行摘要（问题、thread_id、状态、耗时、校验/重试、异常）
 - `logs.trace_span(...)` — 请求内节点/工具 span（顺序号、父子关系、状态、耗时、JSON 摘要、异常）
 - `logs.llm_usage(...)` — 请求内每次 LLM 调用明细（trace_id、节点、模型、prompt/completion/total token、费用、耗时）
-- Trace / 用量表由 `init_schema` 创建，旧主库在首次持久化时也会自动补建；`reset_schema` 保留 logs schema 数据。字段、费用口径与查询见 [observability.md](observability.md)
+- Trace / 用量表由 `init_schema` 创建，旧主库在首次持久化时也会自动补建；`reset_schema` 保留 logs schema 数据。延迟统计不落新表，直接读取 `trace_run.duration_ms` 与 `trace_span.duration_ms`。字段、费用口径与查询见 [observability.md](observability.md)
 
 指标不落物理表，由工具层 `calc_metrics` / `screen_stocks` 从原始表实时计算。
 
@@ -104,6 +104,7 @@ run_factor_backtest(factor: str, start: str, end: str, top_n: int = 10) -> dict 
 | 多公司对比（按公司展开工具步骤、检索循环合并、compose:v4 对比差值） | 已实现 |
 | Trace 记录与工具审计持久化（W9，RL-061） | 已实现；`build_graph(trace_enabled=True)` 显式开启，见 `docs/observability.md` |
 | LLM Token/成本统计（W9，RL-062） | 已实现；`logs.llm_usage` 按请求/节点统计 token 与费用，`python -m app.observe.usage summary/show` 查询 |
-| P95 延迟统计与看板（W9，RL-063~064） | 计划中 |
+| P95 延迟统计（W9，RL-063） | 已实现；基于 `logs.trace_run` / `logs.trace_span` 只读聚合端到端与节点级 P50/P95，`python -m app.observe.latency summary` 查询 |
+| 看板（W9，RL-064） | 计划中 |
 | FastAPI + SSE + 前端（W10） | 计划中；`app/main.py` 当前仅有 `/health` 占位 |
 | 因子回测、工具依赖级联跳过、多年度趋势展开 | 后续扩展 |

@@ -260,6 +260,7 @@ verify ── 数字回查 + 引用校验
 | `tests/test_graph_e2e.py`、`tests/test_demo_chat.py` | 离线端到端、3 轮连续追问、演示脚本 |
 | `tests/observe/test_trace.py` | Trace 表、会话、节点/工具 span、图链路与重试链路、CLI |
 | `tests/observe/test_usage.py` | LLM 用量表、费用计算、调用记录、按请求/节点聚合与 CLI |
+| `tests/observe/test_latency.py` | 端到端与节点级 P50/P95 聚合、统计窗口、异常耗时过滤与 CLI |
 
 W7 结束时全量测试 1111 项通过；端到端与演示测试使用临时 DuckDB、mock 检索与 LLM，不访问真实外部服务。
 
@@ -270,10 +271,10 @@ W7 结束时全量测试 1111 项通过；端到端与演示测试使用临时 D
 - **评测**：检索评测与端到端评测均已实现；端到端包含 20 题金标集、runner、LLM Judge、
   质量/延迟/Token/幻觉率指标与报告（见 `app/eval/e2e/README.md` 与 `app/eval/e2e/reports/report.md`）；
 - **可观测**：Tool 审计日志走 `researchlens.tool_audit` logger；Trace 记录与工具审计
-  持久化（RL-061）以及 Token/成本统计（RL-062，`logs.llm_usage`，单价由
-  `LLM_INPUT_PRICE_PER_1M` / `LLM_OUTPUT_PRICE_PER_1M` 配置）已实现，均随 Trace 显式
-  开启记录，见 [observability.md](observability.md)；P95 延迟统计与看板在后续
-  RL-063~064 实现；
+  持久化（RL-061）、Token/成本统计（RL-062，`logs.llm_usage`，单价由
+  `LLM_INPUT_PRICE_PER_1M` / `LLM_OUTPUT_PRICE_PER_1M` 配置）以及 P95 延迟统计
+  （RL-063，`app/observe/latency.py`，端到端与节点级 P50/P95）均已实现，见
+  [observability.md](observability.md)；看板在后续 RL-064 实现；
 - **工具与检索**：因子回测、工具步骤依赖级联跳过、多年度趋势展开尚未实现；多公司对比已支持
   （参数解析按公司展开财务/指标步骤、检索按公司循环合并）；
 - **记忆**：会话内滚动摘要已实现；跨会话长期记忆（用户偏好/历史分析持久化）暂缓；

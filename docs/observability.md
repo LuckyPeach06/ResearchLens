@@ -1,27 +1,30 @@
-# 可观测性：Trace 记录、工具审计与 Token/成本统计
+# 可观测性：Trace、工具审计、Token/成本与延迟统计
 
 本文说明已落地的可观测能力：一次 Agent 请求的节点链路、工具调用、耗时、错误与
-脱敏摘要如何持久化与查询，以及每次 LLM 调用的 Token/成本如何记录、聚合与
-配置单价。P95 延迟统计与看板属于后续阶段计划（RL-063 / RL-064），不在本文范围内。
+脱敏摘要如何持久化与查询，每次 LLM 调用的 Token/成本如何记录、聚合与配置单价，
+以及最近请求的端到端 / 节点级延迟 P50 / P95 如何统计。看板属于后续阶段计划
+（RL-064），不在本文范围内。
 
 相关代码与文档：
 
 - Trace 核心：[`app/observe/trace.py`](../app/observe/trace.py)
 - Token/成本统计：[`app/observe/usage.py`](../app/observe/usage.py)
+- 延迟统计：[`app/observe/latency.py`](../app/observe/latency.py)
 - 建表 DDL：[`app/data/db.py`](../app/data/db.py)（`TRACE_SCHEMA_SQL` / `ensure_trace_schema`、`USAGE_SCHEMA_SQL` / `ensure_usage_schema`）
 - 图入口：[`app/agent/graph.py`](../app/agent/graph.py)（`build_graph`）
 - LLM 调用出口：[`app/llm.py`](../app/llm.py)（`invoke_llm` 调用 `record_llm_usage`）
 - 工具守卫：[`app/tools/guard.py`](../app/tools/guard.py)（`tool_guard` 的审计入口）
 - 演示 / 冒烟入口：[`scripts/demo/demo_chat.py`](../scripts/demo/demo_chat.py)、[`scripts/smoke/smoke_graph.py`](../scripts/smoke/smoke_graph.py)
-- 测试：[`tests/observe/test_trace.py`](../tests/observe/test_trace.py)、[`tests/observe/test_usage.py`](../tests/observe/test_usage.py)
+- 测试：[`tests/observe/test_trace.py`](../tests/observe/test_trace.py)、[`tests/observe/test_usage.py`](../tests/observe/test_usage.py)、[`tests/observe/test_latency.py`](../tests/observe/test_latency.py)
 
 ## 1. 设计目标与边界
 
 Trace 解决的问题：一次请求经过了哪些节点、每个节点和工具花了多久、哪一步
 失败、最终校验是否通过，以及失败时已经执行到哪一步。Token/成本统计在此之上
 回答：每次请求调用了哪些模型、消耗多少 token、花了多少钱、哪个节点成本最高，
-以及最近请求的单次平均成本。记录内容面向排查与性能分析，不保存完整公告原文、
-完整模型 Prompt 或 API Key。
+以及最近请求的单次平均成本。延迟统计基于已落库的 Trace 耗时做只读聚合，回答
+端到端与各节点的 P50 / P95 延迟，不新增埋点。记录内容面向排查与性能分析，
+不保存完整公告原文、完整模型 Prompt 或 API Key。
 
 核心约定：
 
@@ -381,7 +384,83 @@ GROUP BY node
 ORDER BY cost DESC;
 ```
 
-## 9. 与工具审计日志的关系
+## 9. 延迟统计（P50 / P95）
+
+### 9.1 数据来源与口径
+
+延迟统计只读查询主库已落库的 Trace 数据，不新增表、不新增埋点：
+
+- **端到端延迟**：`logs.trace_run.duration_ms`（一次请求从入口到结束的总耗时）；
+- **节点级延迟**：`logs.trace_span` 中 `kind = 'node'` 的 span 耗时
+  （`logs.trace_span.duration_ms`），按节点名分组；工具 span（`kind = 'tool'`）
+  不参与节点级统计。
+
+统计口径：
+
+1. **统计窗口**：按 `started_at DESC, trace_id DESC` 取最近 N 条 `logs.trace_run`
+   （默认 N=20），与 Trace / 用量查询窗口一致；
+2. **端到端样本**：所选请求的 `duration_ms` 中非 bool、有限且 `>= 0` 的值；
+   `status` 为 `ok` 或 `error` 的请求都计入，None / 负数 / NaN / Inf 跳过；
+3. **节点级样本**：只取上述请求对应 `trace_id` 下 `kind = 'node'` 的 span；
+   每次节点执行各算一个样本（重试产生的重复节点分别计入 `count`）；
+4. **分位数算法**：与端到端评测 metrics 一致，使用线性插值：
+   `rank = (n - 1) * p / 100`，在相邻排序值之间插值，保留 2 位小数；
+   单样本时 P50 = P95 = 该值；没有有效样本时为 `None`；
+5. **统计字段**：每组返回 `count / average_ms / p50_ms / p95_ms / min_ms / max_ms`；
+6. **排序**：`by_node` 按 `p95_ms` 降序、`average_ms` 降序、节点名升序，慢节点
+   排在前面；
+7. **空数据**：数据库文件或表不存在时返回空结果，不创建空库文件；
+   `limit` 必须为正整数（拒绝 bool），否则抛 `ValueError`。
+
+`summarize_latency(limit, db_path=None)` 返回结构：
+
+```python
+{
+    "request_count": 4,
+    "end_to_end": {
+        "count": 4,
+        "average_ms": 250.0,
+        "p50_ms": 250.0,
+        "p95_ms": 385.0,
+        "min_ms": 100.0,
+        "max_ms": 400.0,
+    },
+    "by_node": [
+        {
+            "node": "compose",
+            "count": 4,
+            "average_ms": 70.0,
+            "p50_ms": 70.0,
+            "p95_ms": 97.0,
+            "min_ms": 40.0,
+            "max_ms": 100.0,
+        },
+        # ... 其它节点
+    ],
+}
+```
+
+### 9.2 命令行与 Python API
+
+```bash
+# 最近 20 条请求的端到端与节点级延迟（含 P50 / P95）
+python -m app.observe.latency summary
+
+# 指定条数与数据库
+python -m app.observe.latency summary --limit 10 --db data/research_lens.duckdb
+```
+
+```python
+from app.observe.latency import percentile, summarize_latency
+
+summary = summarize_latency(limit=20)     # 端到端 + by_node P50/P95
+p95 = percentile([100, 200, 300, 400], 95)  # 385.0
+```
+
+单次请求各节点 / 工具的耗时可直接用 `python -m app.observe.trace show <trace_id>`
+查看；本模块只提供最近 N 条请求的汇总报告。
+
+## 10. 与工具审计日志的关系
 
 - `researchlens.tool_audit` logger：每次工具调用都输出单行 JSON（无论是否开启
   Trace），字段见 [tools.md](tools.md) 第 2.4 节；适合接文件/日志收集系统；
@@ -389,10 +468,10 @@ ORDER BY cost DESC;
   `parent_span_id` 与所属节点、`trace_id` 与整次请求关联，适合链路回溯；
 - 两者是同一份工具调用数据的两个出口，都是旁路能力，互不影响工具主流程。
 
-## 10. 测试与验证
+## 11. 测试与验证
 
 ```bash
-pytest tests/observe/test_trace.py tests/observe/test_usage.py -q
+pytest tests/observe/test_trace.py tests/observe/test_usage.py tests/observe/test_latency.py -q
 pytest tests/tools/test_guard.py tests/agent/test_llm.py tests/agent/test_graph.py -q
 pytest -q
 ```
@@ -407,11 +486,15 @@ pytest -q
 `invoke_llm` 自动记录与记忆摘要归因、单次请求按节点/模型聚合、最近 N 条请求的
 均值成本与无用量请求分母、缺库/缺表/CLI 行为。
 
-## 11. 后续计划
+`tests/observe/test_latency.py` 覆盖：线性插值分位数、最近 N 条请求窗口、
+端到端与节点级聚合、重试重复节点计数、工具 span 排除、error 请求计入、非法耗时
+过滤、缺库/缺表/缺 trace_span、真实 Trace 集成与 CLI。
 
-- **RL-063 P95 延迟统计**：基于 `trace_run.duration_ms` 与节点 span 耗时计算
-  端到端 / 节点级 P50、P95；
+## 12. 后续计划
+
 - **RL-064 看板/日志汇总**：展示最近请求与核心指标；
+- **工具 / LLM 调用级延迟**：`logs.llm_usage.latency_ms` 已落库，后续需要时
+  可扩展调用级 P95 统计；
 - **按模型差异化定价**：当前所有模型共用一组 env 单价，模型名已落库，后续可
   扩展为按模型配置单价表或从配置读取映射；
 - **流式入口**：后续 FastAPI/SSE 接入时，在流式调用入口复用同一套
