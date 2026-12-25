@@ -34,6 +34,13 @@ from typing import Any
 from app.agent.nodes.verify_citations import _extract_citation_indices
 from app.eval.e2e.judge_prompt import JUDGE_V1
 from app.eval.e2e.runner import load_gold_set, select_cases
+from app.eval.e2e.storage import (
+    display_path as _display_path,
+    latest_versioned_path,
+    load_e2e_results,
+    next_versioned_path,
+    write_versioned_json,
+)
 from app.llm import DEFAULT_TEMPERATURE, invoke_llm
 
 
@@ -45,10 +52,6 @@ RESULTS_DIR = EVAL_DIR / "results"
 E2E_PREFIX = "e2e_results_v"
 JUDGE_PREFIX = "judge_results_v"
 RESULT_SUFFIX = ".json"
-
-# 项目根目录（app/eval/e2e/judge.py 向上 4 层为仓库根），用于把仓库内路径
-# 展示成相对路径写入结果元数据。
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 # 默认金标集展示路径。
 DEFAULT_GOLD_SET_LABEL = "app/eval/e2e/gold_set.json"
@@ -95,84 +98,6 @@ __all__ = [
 # 路径、读取与写入
 # ---------------------------------------------------------------------------
 
-def _display_path(path: Path) -> str:
-    """把路径规范化为便于写入元数据的展示字符串。
-
-    参数
-    ----
-    path:
-        文件路径。
-
-    返回
-    ----
-    str
-        位于项目根目录内时返回 POSIX 风格相对路径（例如
-        ``app/eval/e2e/gold_set.json``）；项目外路径返回原字符串。
-
-    说明
-    ----
-    只用于结果元数据展示，不参与文件定位。
-    """
-    resolved = Path(path).resolve()
-    try:
-        return resolved.relative_to(PROJECT_ROOT).as_posix()
-    except ValueError:
-        return str(path)
-
-
-def load_e2e_results(path: Path) -> dict[str, Any]:
-    """读取并做最小校验后返回一次端到端评测结果文件内容。
-
-    参数
-    ----
-    path:
-        ``e2e_results_v{N}.json`` 路径。
-
-    返回
-    ----
-    dict[str, Any]
-        顶层结果字典，包含 ``results`` 列表等字段。
-
-    异常
-    ----
-    OSError
-        文件不存在或读取失败时透传。
-    ValueError
-        JSON 顶层不是对象、``results`` 不是列表、结果条目不是对象、
-        缺少非空字符串 ``id`` 或 ``id`` 重复时抛出。
-
-    说明
-    ----
-    只校验 Judge 配对所需的最小结构；待评答案、引用等字段在 ``judge_case``
-    中按缺失或非法值做安全跳过处理。
-    """
-    resolved_path = Path(path)
-    data = json.loads(resolved_path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError(f"端到端结果顶层必须是对象：{resolved_path}")
-
-    results = data.get("results")
-    if not isinstance(results, list):
-        raise ValueError(f"端到端结果 results 必须是列表：{resolved_path}")
-
-    seen_ids: set[str] = set()
-    for index, item in enumerate(results, start=1):
-        if not isinstance(item, dict):
-            raise ValueError(
-                f"端到端结果第 {index} 条必须是对象：{resolved_path}"
-            )
-        case_id = item.get("id")
-        if not isinstance(case_id, str) or not case_id.strip():
-            raise ValueError(
-                f"端到端结果第 {index} 条缺少非空字符串 id：{resolved_path}"
-            )
-        if case_id in seen_ids:
-            raise ValueError(f"端到端结果 id 重复：{case_id}")
-        seen_ids.add(case_id)
-
-    return data
-
-
 def get_latest_results_path() -> Path:
     """返回 ``RESULTS_DIR`` 下版本号最大的端到端结果文件路径。
 
@@ -189,28 +114,14 @@ def get_latest_results_path() -> Path:
     说明
     ----
     只扫描，不修改任何文件；版本号按数字比较，避免 ``v10`` 被字符串排序
-    误排在 ``v2`` 之前。
+    误排在 ``v2`` 之前；扫描逻辑复用 ``app.eval.e2e.storage``。
     """
-    pattern = re.compile(
-        rf"^{re.escape(E2E_PREFIX)}(\d+){re.escape(RESULT_SUFFIX)}$"
-    )
-    best_path: Path | None = None
-    best_version = -1
-    if RESULTS_DIR.exists():
-        for existing_path in RESULTS_DIR.glob(f"{E2E_PREFIX}*{RESULT_SUFFIX}"):
-            match = pattern.match(existing_path.name)
-            if not match:
-                continue
-            version = int(match.group(1))
-            if version > best_version:
-                best_version = version
-                best_path = existing_path
-
-    if best_path is None:
+    latest = latest_versioned_path(RESULTS_DIR, E2E_PREFIX, RESULT_SUFFIX)
+    if latest is None:
         raise FileNotFoundError(
             f"未找到端到端结果文件：{RESULTS_DIR / (E2E_PREFIX + '*')}"
         )
-    return best_path
+    return latest
 
 
 def get_next_judge_path() -> Path:
@@ -226,19 +137,7 @@ def get_next_judge_path() -> Path:
     ----
     只计算路径，不创建目录、不写文件、不修改已有结果。
     """
-    pattern = re.compile(
-        rf"^{re.escape(JUDGE_PREFIX)}(\d+){re.escape(RESULT_SUFFIX)}$"
-    )
-    max_version = 0
-    if RESULTS_DIR.exists():
-        for existing_path in RESULTS_DIR.glob(
-            f"{JUDGE_PREFIX}*{RESULT_SUFFIX}"
-        ):
-            match = pattern.match(existing_path.name)
-            if match:
-                max_version = max(max_version, int(match.group(1)))
-
-    return RESULTS_DIR / f"{JUDGE_PREFIX}{max_version + 1}{RESULT_SUFFIX}"
+    return next_versioned_path(RESULTS_DIR, JUDGE_PREFIX, RESULT_SUFFIX)
 
 
 def write_judge_results(
@@ -271,33 +170,18 @@ def write_judge_results(
 
     说明
     ----
-    先序列化 JSON 再打开文件，避免序列化失败留下空文件；使用独占创建模式
-    ``"x"``，确保不会覆盖历史版本。
+    序列化与独占写入复用 ``app.eval.e2e.storage.write_versioned_json``。
     """
     if not isinstance(judge_result, dict):
         raise ValueError("judge_result 必须是字典")
-
-    if path is None:
-        result_path = get_next_judge_path()
-    else:
-        result_path = Path(path)
-        if result_path.exists():
-            raise FileExistsError(
-                f"Judge 结果文件已存在，拒绝覆盖：{result_path}"
-            )
-
-    payload = json.dumps(judge_result, ensure_ascii=False, indent=2) + "\n"
-    result_path.parent.mkdir(parents=True, exist_ok=True)
-
-    try:
-        with result_path.open("x", encoding="utf-8") as handle:
-            handle.write(payload)
-    except FileExistsError as exc:
-        raise FileExistsError(
-            f"Judge 结果文件已存在，拒绝覆盖：{result_path}"
-        ) from exc
-
-    return result_path
+    return write_versioned_json(
+        judge_result,
+        prefix=JUDGE_PREFIX,
+        label="Judge 结果文件",
+        path=path,
+        results_dir=RESULTS_DIR,
+        suffix=RESULT_SUFFIX,
+    )
 
 
 # ---------------------------------------------------------------------------

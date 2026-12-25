@@ -15,7 +15,7 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [x] LangGraph 编排层（checkpointer 短期记忆、router/planner/parse_params/retrieve/act/compose/verify、重试闭环、Prompt 模板版本化、会话内记忆压缩）
 - [x] 多轮对话演示脚本（`scripts/demo/demo_chat.py`）
 - [ ] 因子回测工具（后续阶段）
-- [ ] 端到端评测与 LLM Judge（W8）
+- [x] 端到端评测（20 题金标集、LLM Judge、质量/延迟/Token/幻觉率指标与报告）
 - [ ] Trace / 可观测性持久化（W9）
 - [ ] FastAPI 服务 + SSE + UI（`app/main.py` 当前仅有 `/health` 占位）
 
@@ -51,7 +51,7 @@ ResearchLens/
 │   ├── tools/          # 金融工具、统一守卫与 Excel 导出
 │   ├── rag/            # 切块、embedding、混合检索、重排
 │   ├── data/           # AkShare/巨潮数据接入与 DuckDB
-│   ├── eval/           # 评测：retrieval/ 检索评测与 reports/ 历史报告；e2e/ 为 W8 端到端评测占位
+│   ├── eval/           # 评测：retrieval/ 检索评测与 reports/；e2e/ 端到端金标、runner、Judge、指标与报告
 │   ├── observe/        # 可观测性预留（W9）
 │   ├── common/         # 公共参数校验与错误文案
 │   ├── llm.py          # LLM 统一调用封装

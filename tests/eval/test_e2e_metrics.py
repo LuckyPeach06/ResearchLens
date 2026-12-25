@@ -755,8 +755,80 @@ def test_main_raises_when_no_results_or_judge_files(
 
     results_data, _ = synthetic_data()
     results_path = write_json(tmp_path / "e2e_results_v4.json", results_data)
-    with pytest.raises(FileNotFoundError, match="Judge 结果"):
+    with pytest.raises(FileNotFoundError, match="未找到与"):
         main(["--results", str(results_path)])
+
+
+def test_main_rejects_explicit_mismatched_judge_results_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """显式指定的 Judge 元数据 results_file 与实际结果不一致时拒绝计算。"""
+    results_dir = tmp_path / "results"
+    monkeypatch.setattr(metrics_module, "RESULTS_DIR", results_dir)
+    results_data, judge_data = synthetic_data()
+    results_path = write_json(tmp_path / "e2e_results_v5.json", results_data)
+    judge_data["results_file"] = "app/eval/e2e/results/e2e_results_v4.json"
+    judge_path = write_json(tmp_path / "judge_results_v2.json", judge_data)
+
+    with pytest.raises(ValueError, match="不匹配"):
+        main(["--results", str(results_path), "--judge", str(judge_path)])
+
+
+def test_main_default_judge_selection_matches_results_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """未显式传 --judge 时选择与 results_file 匹配的最新 Judge 文件。"""
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    monkeypatch.setattr(metrics_module, "RESULTS_DIR", results_dir)
+    results_data, judge_data = synthetic_data()
+
+    results_v5 = write_json(
+        results_dir / "e2e_results_v5.json",
+        results_data,
+    )
+    results_v6 = write_json(
+        results_dir / "e2e_results_v6.json",
+        results_data,
+    )
+    judge_v1_data = dict(judge_data)
+    judge_v1_data["results_file"] = metrics_module._display_path(results_v5)
+    write_json(results_dir / "judge_results_v1.json", judge_v1_data)
+    judge_v2_data = dict(judge_data)
+    judge_v2_data["results_file"] = metrics_module._display_path(results_v6)
+    write_json(results_dir / "judge_results_v2.json", judge_v2_data)
+
+    exit_code = main(["--results", str(results_v5)])
+
+    assert exit_code == 0
+    payload = json.loads(
+        (results_dir / "metrics_v1.json").read_text(encoding="utf-8")
+    )
+    assert payload["results_file"].endswith("e2e_results_v5.json")
+    assert payload["judge_results_file"].endswith("judge_results_v1.json")
+
+
+def test_main_rejects_when_no_judge_matches_results_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """默认扫描所有 Judge 文件都没有匹配 results_file 时给出明确异常。"""
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    monkeypatch.setattr(metrics_module, "RESULTS_DIR", results_dir)
+    results_data, judge_data = synthetic_data()
+    results_v5 = write_json(
+        results_dir / "e2e_results_v5.json",
+        results_data,
+    )
+    judge_v1_data = dict(judge_data)
+    judge_v1_data["results_file"] = "app/eval/e2e/results/e2e_results_v4.json"
+    write_json(results_dir / "judge_results_v1.json", judge_v1_data)
+
+    with pytest.raises(FileNotFoundError, match="未找到与"):
+        main(["--results", str(results_v5)])
 
 
 # ---------------------------------------------------------------------------

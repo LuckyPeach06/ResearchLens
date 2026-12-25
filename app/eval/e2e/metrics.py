@@ -26,15 +26,23 @@
 from __future__ import annotations
 
 import argparse
-import json
 import math
-import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from app.eval.e2e.judge import _display_path, load_e2e_results
+from app.eval.e2e.storage import (
+    PROJECT_ROOT,
+    display_path as _display_path,
+    latest_versioned_path,
+    load_e2e_results,
+    load_judge_results,
+    load_metrics,
+    next_versioned_path,
+    versioned_paths,
+    write_versioned_json,
+)
 
 
 EVAL_DIR = Path(__file__).resolve().parent
@@ -77,127 +85,28 @@ __all__ = [
 # 路径、读取与写入
 # ---------------------------------------------------------------------------
 
-def _versioned_paths(prefix: str) -> list[tuple[int, Path]]:
-    """扫描 RESULTS_DIR 下指定前缀的版本化 JSON 文件，按版本号升序返回。"""
-    pattern = re.compile(
-        rf"^{re.escape(prefix)}(\d+){re.escape(RESULT_SUFFIX)}$"
-    )
-    if not RESULTS_DIR.exists():
-        return []
-
-    found: list[tuple[int, Path]] = []
-    for existing_path in RESULTS_DIR.glob(f"{prefix}*{RESULT_SUFFIX}"):
-        match = pattern.match(existing_path.name)
-        if match:
-            found.append((int(match.group(1)), existing_path))
-    return sorted(found, key=lambda item: item[0])
-
-
-def _latest_path(prefix: str) -> Path | None:
-    """返回指定前缀中版本号最大的文件路径；不存在返回 None。"""
-    versions = _versioned_paths(prefix)
-    if not versions:
-        return None
-    return versions[-1][1]
-
-
 def get_latest_results_path() -> Path | None:
     """返回版本号最大的端到端结果文件路径；没有时返回 None。"""
-    return _latest_path(E2E_PREFIX)
+    return latest_versioned_path(RESULTS_DIR, E2E_PREFIX, RESULT_SUFFIX)
 
 
 def get_latest_judge_path() -> Path | None:
     """返回版本号最大的 Judge 结果文件路径；没有时返回 None。"""
-    return _latest_path(JUDGE_PREFIX)
+    return latest_versioned_path(RESULTS_DIR, JUDGE_PREFIX, RESULT_SUFFIX)
 
 
 def get_latest_metrics_path() -> Path | None:
     """返回版本号最大的指标文件路径；没有时返回 None（首次建立基线）。"""
-    return _latest_path(METRICS_PREFIX)
+    return latest_versioned_path(RESULTS_DIR, METRICS_PREFIX, RESULT_SUFFIX)
 
 
 def get_next_metrics_path() -> Path:
     """返回下一个可用的版本化指标文件路径，不创建目录、不写文件。"""
-    versions = _versioned_paths(METRICS_PREFIX)
-    max_version = versions[-1][0] if versions else 0
-    return RESULTS_DIR / f"{METRICS_PREFIX}{max_version + 1}{RESULT_SUFFIX}"
-
-
-def load_judge_results(path: Path) -> dict[str, Any]:
-    """读取并做最小校验后返回 Judge 结果文件内容。
-
-    参数
-    ----
-    path:
-        ``judge_results_v{N}.json`` 路径。
-
-    返回
-    ----
-    dict[str, Any]
-        顶层 Judge 结果字典，包含 ``records`` 列表。
-
-    异常
-    ----
-    OSError
-        文件不存在或读取失败时透传。
-    ValueError
-        顶层不是对象、``records`` 不是列表、条目不是对象、缺少非空字符串
-        ``id`` 或 ``id`` 重复时抛出。
-    """
-    resolved_path = Path(path)
-    data = json.loads(resolved_path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError(f"Judge 结果顶层必须是对象：{resolved_path}")
-
-    records = data.get("records")
-    if not isinstance(records, list):
-        raise ValueError(f"Judge 结果 records 必须是列表：{resolved_path}")
-
-    seen_ids: set[str] = set()
-    for index, item in enumerate(records, start=1):
-        if not isinstance(item, dict):
-            raise ValueError(
-                f"Judge 结果第 {index} 条必须是对象：{resolved_path}"
-            )
-        case_id = item.get("id")
-        if not isinstance(case_id, str) or not case_id.strip():
-            raise ValueError(
-                f"Judge 结果第 {index} 条缺少非空字符串 id：{resolved_path}"
-            )
-        if case_id in seen_ids:
-            raise ValueError(f"Judge 结果 id 重复：{case_id}")
-        seen_ids.add(case_id)
-
-    return data
-
-
-def load_metrics(path: Path) -> dict[str, Any]:
-    """读取基线条目使用的指标文件。
-
-    参数
-    ----
-    path:
-        已有 ``metrics_v{N}.json`` 路径。
-
-    返回
-    ----
-    dict[str, Any]
-        顶层指标文件内容，必须包含 ``metrics`` 字典。
-
-    异常
-    ----
-    OSError
-        文件不存在或读取失败时透传。
-    ValueError
-        JSON 顶层不是对象，或缺少 ``metrics`` 字典时抛出。
-    """
-    resolved_path = Path(path)
-    data = json.loads(resolved_path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError(f"指标文件顶层必须是对象：{resolved_path}")
-    if not isinstance(data.get("metrics"), dict):
-        raise ValueError(f"指标文件缺少 metrics 字段：{resolved_path}")
-    return data
+    return next_versioned_path(
+        RESULTS_DIR,
+        METRICS_PREFIX,
+        RESULT_SUFFIX,
+    )
 
 
 def write_metrics(
@@ -227,31 +136,21 @@ def write_metrics(
         目标文件已存在（含并发创建场景）时抛出。
     OSError
         目录创建或写入失败时抛出。
+
+    说明
+    ----
+    序列化与独占写入复用 ``app.eval.e2e.storage.write_versioned_json``。
     """
     if not isinstance(metrics_result, dict):
         raise ValueError("metrics_result 必须是字典")
-
-    if path is None:
-        result_path = get_next_metrics_path()
-    else:
-        result_path = Path(path)
-        if result_path.exists():
-            raise FileExistsError(
-                f"指标结果文件已存在，拒绝覆盖：{result_path}"
-            )
-
-    payload = json.dumps(metrics_result, ensure_ascii=False, indent=2) + "\n"
-    result_path.parent.mkdir(parents=True, exist_ok=True)
-
-    try:
-        with result_path.open("x", encoding="utf-8") as handle:
-            handle.write(payload)
-    except FileExistsError as exc:
-        raise FileExistsError(
-            f"指标结果文件已存在，拒绝覆盖：{result_path}"
-        ) from exc
-
-    return result_path
+    return write_versioned_json(
+        metrics_result,
+        prefix=METRICS_PREFIX,
+        label="指标结果文件",
+        path=path,
+        results_dir=RESULTS_DIR,
+        suffix=RESULT_SUFFIX,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -906,6 +805,137 @@ def _format_percent(value: object) -> str:
     return f"{float(value) * 100:.1f}%"
 
 
+def _results_label_matches(
+    recorded_label: object,
+    results_path: Path,
+) -> bool:
+    """判断 Judge 元数据记录的 results_file 是否指向实际 results 文件。
+
+    参数
+    ----
+    recorded_label:
+        Judge 结果文件 ``results_file`` 字段的原始值。
+    results_path:
+        本次实际读取的端到端结果文件路径。
+
+    返回
+    ----
+    bool
+        当记录值是字符串且按绝对路径、项目根相对路径、当前目录相对路径或
+        兼容旧路径（项目根下 ``app/`` 子目录）解析后与实际文件一致时返回
+        True；否则返回 False。
+    """
+    if not isinstance(recorded_label, str) or not recorded_label.strip():
+        return False
+
+    label = recorded_label.strip()
+    actual = Path(results_path).resolve()
+    raw_label = Path(label)
+    candidates: list[Path] = [raw_label]
+    if not raw_label.is_absolute():
+        candidates.extend(
+            [
+                PROJECT_ROOT / label,
+                Path.cwd() / label,
+                # 兼容早期元数据中缺少 app/ 前缀的相对路径（eval/e2e/...）。
+                PROJECT_ROOT / "app" / label,
+            ]
+        )
+
+    for candidate in candidates:
+        try:
+            if candidate.resolve() == actual:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _validate_judge_results_pairing(
+    judge_data: Mapping[str, Any],
+    results_path: Path,
+) -> None:
+    """校验 Judge 元数据中的 results_file 与实际结果文件一致。
+
+    参数
+    ----
+    judge_data:
+        已读取的 Judge 结果字典。
+    results_path:
+        实际端到端结果文件路径。
+
+    异常
+    ----
+    ValueError
+        Judge 记录的非空 ``results_file`` 与实际 results 文件不匹配时抛出。
+
+    说明
+    ----
+    - 没有 ``results_file`` 字段或字段为空时视为旧版/手写 Judge 结果，兼容
+      放行，后续仍由题目 ID 集合一致性校验兜底；
+    - 有明确元数据时必须指向同一文件，防止 v6 结果误配 v2 评分。
+    """
+    recorded = judge_data.get("results_file")
+    if recorded is None:
+        return
+    if isinstance(recorded, str) and not recorded.strip():
+        return
+    if not _results_label_matches(recorded, results_path):
+        raise ValueError(
+            "Judge 结果与端到端结果不匹配："
+            f"judge.results_file={recorded!r}，"
+            f"实际 results={_display_path(results_path)!r}"
+        )
+
+
+def _find_judge_for_results(
+    results_path: Path,
+) -> tuple[Path, dict[str, Any]]:
+    """按 results_file 元数据选择与结果匹配的最新 Judge 结果文件。
+
+    参数
+    ----
+    results_path:
+        本次实际使用的端到端结果文件路径。
+
+    返回
+    ----
+    tuple[Path, dict[str, Any]]
+        匹配到的 Judge 文件路径及其内容；优先选择版本号最大的匹配项。
+
+    异常
+    ----
+    FileNotFoundError
+        没有与结果文件匹配的 Judge 文件时抛出，并提示显式使用 ``--judge``。
+
+    说明
+    ----
+    从最新 Judge 文件向前扫描：带 ``results_file`` 的优先按路径匹配；
+    缺少元数据的旧版 Judge 文件作为兜底候选（仍由题目 ID 校验兜底）。
+    """
+    fallback: tuple[Path, dict[str, Any]] | None = None
+    judge_files = versioned_paths(
+        RESULTS_DIR,
+        JUDGE_PREFIX,
+        RESULT_SUFFIX,
+    )
+    for _, judge_path in reversed(judge_files):
+        judge_data = load_judge_results(judge_path)
+        recorded = judge_data.get("results_file")
+        if isinstance(recorded, str) and recorded.strip():
+            if _results_label_matches(recorded, results_path):
+                return judge_path, judge_data
+        elif fallback is None:
+            fallback = (judge_path, judge_data)
+
+    if fallback is not None:
+        return fallback
+    raise FileNotFoundError(
+        f"未找到与 {_display_path(results_path)} 匹配的 Judge 结果文件，"
+        "请通过 --judge 显式指定"
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """指标汇总命令行入口：读取结果与 Judge、计算四项指标、写版本化结果。
 
@@ -926,7 +956,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     FileExistsError
         显式 ``--output`` 目标文件已存在时抛出。
     ValueError
-        输入结构非法、结果与 Judge 题目 ID 不一致或基线文件非法时抛出。
+        输入结构非法、Judge 的 ``results_file`` 与实际结果不匹配、结果与
+        Judge 题目 ID 不一致或基线文件非法时抛出。
     """
     args = parse_args(argv)
 
@@ -940,15 +971,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"未找到端到端结果文件：{RESULTS_DIR / (E2E_PREFIX + '*')}"
         )
 
-    judge_path = (
-        Path(args.judge)
-        if args.judge
-        else get_latest_judge_path()
-    )
-    if judge_path is None:
-        raise FileNotFoundError(
-            f"未找到 Judge 结果文件：{RESULTS_DIR / (JUDGE_PREFIX + '*')}"
-        )
+    if args.judge:
+        judge_path = Path(args.judge)
+        judge_data = load_judge_results(judge_path)
+        _validate_judge_results_pairing(judge_data, results_path)
+    else:
+        judge_path, judge_data = _find_judge_for_results(results_path)
 
     if args.output:
         output_path = Path(args.output)
@@ -960,7 +988,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_path = get_next_metrics_path()
 
     results_data = load_e2e_results(results_path)
-    judge_data = load_judge_results(judge_path)
     computed = compute_metrics(results_data, judge_data)
 
     current_flat = extract_comparable_metrics(computed)

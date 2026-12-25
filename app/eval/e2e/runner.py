@@ -2,7 +2,7 @@
 
 目录约定：金标集位于 ``app/eval/e2e/gold_set.json``，每次运行的原始结果
 写入 ``app/eval/e2e/results/e2e_results_v{N}.json``，版本号递增且不覆盖
-历史文件，供后续 LLM Judge、指标汇总与评测报告消费。
+历史文件，供 LLM Judge、指标汇总与评测报告消费。
 
 整体流程：
     1. 读取金标集，按 ``--ids`` 可选过滤出待评测题目；
@@ -29,12 +29,13 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from app.eval.e2e.storage import next_versioned_path, write_versioned_json
 
 
 EVAL_DIR = Path(__file__).resolve().parent
@@ -602,22 +603,14 @@ def get_next_results_path() -> Path:
 
     说明
     ----
-    本函数只计算路径，不创建目录、不写文件、不修改任何已有结果，与检索
-    评测 runner 的版本化报告路径约定保持一致。
+    本函数只计算路径，不创建目录、不写文件、不修改任何已有结果，具体扫描
+    逻辑复用 ``app.eval.e2e.storage.next_versioned_path``。
     """
-    version_pattern = re.compile(
-        rf"^{re.escape(RESULTS_PREFIX)}(\d+){re.escape(RESULTS_SUFFIX)}$"
+    return next_versioned_path(
+        RESULTS_DIR,
+        RESULTS_PREFIX,
+        RESULTS_SUFFIX,
     )
-    max_version = 0
-    if RESULTS_DIR.exists():
-        for existing_path in RESULTS_DIR.glob(
-            f"{RESULTS_PREFIX}*{RESULTS_SUFFIX}"
-        ):
-            match = version_pattern.match(existing_path.name)
-            if match:
-                max_version = max(max_version, int(match.group(1)))
-
-    return RESULTS_DIR / f"{RESULTS_PREFIX}{max_version + 1}{RESULTS_SUFFIX}"
 
 
 def write_results(
@@ -651,33 +644,18 @@ def write_results(
 
     说明
     ----
-    - 先序列化 JSON 再打开文件，避免序列化失败时留下空文件；
-    - 使用独占创建模式 ``"x"``，确保并发或重复执行时也不会覆盖已有结果；
-    - 使用 ``ensure_ascii=False`` 保留中文原文，并统一以换行结尾。
+    序列化与独占写入复用 ``app.eval.e2e.storage.write_versioned_json``。
     """
     if not isinstance(eval_result, dict):
         raise ValueError("eval_result 必须是字典")
-
-    if path is None:
-        result_path = get_next_results_path()
-    else:
-        result_path = Path(path)
-        if result_path.exists():
-            raise FileExistsError(f"结果文件已存在，拒绝覆盖：{result_path}")
-
-    payload = json.dumps(eval_result, ensure_ascii=False, indent=2) + "\n"
-    result_path.parent.mkdir(parents=True, exist_ok=True)
-
-    try:
-        # 使用独占创建模式，确保并发或重复执行时也不会覆盖已有结果。
-        with result_path.open("x", encoding="utf-8") as handle:
-            handle.write(payload)
-    except FileExistsError as exc:
-        raise FileExistsError(
-            f"结果文件已存在，拒绝覆盖：{result_path}"
-        ) from exc
-
-    return result_path
+    return write_versioned_json(
+        eval_result,
+        prefix=RESULTS_PREFIX,
+        label="结果文件",
+        path=path,
+        results_dir=RESULTS_DIR,
+        suffix=RESULTS_SUFFIX,
+    )
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:

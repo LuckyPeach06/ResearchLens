@@ -3,7 +3,7 @@
 `gold_set.json` 是 ResearchLens 端到端问答评测的 20 题金标集；`runner.py` 负责批量
 执行金标集并记录答案、引用、耗时与 token；`judge.py` 负责按正确性/完整性/引用三维
 对答案打分；`metrics.py` 负责汇总质量/延迟/Token/幻觉率四项核心指标并支持基线对比，
-结果供后续评测报告统一消费。
+结果供评测报告统一消费。
 
 ## 1. 覆盖矩阵
 
@@ -145,7 +145,7 @@ python -m pytest tests/eval/test_e2e_runner.py -q
 三个维度打 0-5 整数分并生成评分理由，输出可复现、可审计的版本化结果：
 
 ```bash
-python -m app.eval.e2e.judge --results app/eval/e2e/results/e2e_results_v4.json
+python -m app.eval.e2e.judge --results app/eval/e2e/results/e2e_results_v5.json
 ```
 
 可选参数：
@@ -214,8 +214,8 @@ python -m pytest tests/eval/test_e2e_judge.py -q
 
 ```bash
 python -m app.eval.e2e.metrics \
-  --results app/eval/e2e/results/e2e_results_v4.json \
-  --judge app/eval/e2e/results/judge_results_v1.json
+  --results app/eval/e2e/results/e2e_results_v5.json \
+  --judge app/eval/e2e/results/judge_results_v2.json
 ```
 
 可选参数：
@@ -227,7 +227,10 @@ python -m app.eval.e2e.metrics \
 | `--baseline PATH` | 显式指定基线指标文件；默认自动取上一版 `metrics_v{N}.json` |
 | `--output PATH` | 自定义指标结果路径；默认生成下一个 `metrics_v{N}.json`，已存在拒绝覆盖 |
 
-结果与 Judge 的题目 `id` 集合必须一致，否则拒绝计算，避免错配。
+结果与 Judge 的题目 `id` 集合必须一致，否则拒绝计算，避免错配；未显式传入 `--judge`
+时默认按 Judge 元数据 `results_file` 选择与本次 results 匹配的最新 Judge 版本，存在
+显式 `results_file` 但指向其他结果文件时拒绝计算（缺失该字段的旧版/手写 Judge 文件仅按
+ID 校验兜底）。
 
 四项核心指标口径：
 
@@ -262,13 +265,20 @@ python -m pytest tests/eval/test_e2e_metrics.py -q
 
 ## 7. 评测报告
 
-基于当前基线（`e2e_results_v4.json` + `judge_results_v1.json` + `metrics_v1.json`）
-产出两份 Markdown 报告：
+基于当前基线（`e2e_results_v5.json` + `judge_results_v2.json` + `metrics_v2.json`）
+产出两份 Markdown 报告，保存在 `app/eval/e2e/reports/`：
 
 | 报告 | 用途 | 内容 |
 |---|---|---|
-| [report.md](report.md) | 项目正式报告 | 摘要结论、评测设计、Judge 量规与指标口径、基线结果、失败案例、改进项、复现命令与 20 题明细附录 |
-| [iteration_report.md](iteration_report.md) | 团队内部迭代记录 | W8 产物清单、v1~v4 版本演进、verify 误报排查与修复过程、Judge/指标阶段复盘、遗留事项与 20 题明细 |
+| [report.md](reports/report.md) | 项目正式报告 | 摘要结论、评测设计、Judge 量规与指标口径、当前基线结果、历史 v4 对比、失败案例、改进项、复现命令与 20 题明细附录 |
+| [iteration_report.md](reports/iteration_report.md) | 团队内部迭代记录 | W8 产物清单、v1~v5 版本演进、verify 误报修复、多公司对比实施与 compose:v4、Judge/指标复盘、遗留事项与 20 题明细 |
+
+**结果版本配对**：
+
+| 评测阶段 | 端到端结果 | Judge 结果 | 指标结果 | 说明 |
+|---|---|---|---|---|
+| 历史基线 | `e2e_results_v4.json` | `judge_results_v1.json` | `metrics_v1.json` | verify 修复完成、compose:v3；2 道多公司 `known_gap` |
+| 当前基线 | `e2e_results_v5.json` | `judge_results_v2.json` | `metrics_v2.json` | 多公司对比支持、compose:v4；质量 92.70、合格 19/20 |
 
 两份报告中的数字均来自版本化结果文件，未修改业务代码、金标集或结果文件。
 
@@ -276,6 +286,7 @@ python -m pytest tests/eval/test_e2e_metrics.py -q
 
 ```bash
 python -m pytest tests/eval/test_gold_set.py -q
+python -m pytest tests/eval/test_retrieval_runner.py -q
 python -m pytest tests/eval/test_e2e_runner.py -q
 python -m pytest tests/eval/test_e2e_judge.py -q
 python -m pytest tests/eval/test_e2e_metrics.py -q

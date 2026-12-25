@@ -1,8 +1,9 @@
 # 架构
 
-> 当前 W7 阶段已落地数据层、RAG、工具层、LangGraph 编排层（含 checkpointer 短期记忆、重试闭环、
-> Prompt 模板版本化与会话内记忆压缩）与多轮对话 demo；FastAPI/SSE、端到端评测、Trace 持久化
-> 属于后续阶段计划。编排层细节见 [agent-orchestration.md](agent-orchestration.md)。
+> 当前已落地数据层、RAG、工具层、LangGraph 编排层（含 checkpointer 短期记忆、重试闭环、
+> Prompt 模板版本化、会话内记忆压缩与多公司对比）与多轮对话 demo，以及端到端评测
+>（20 题金标集、LLM Judge、四项核心指标与报告）；FastAPI/SSE 与 Trace 持久化属于后续阶段计划。
+> 编排层细节见 [agent-orchestration.md](agent-orchestration.md)。
 
 ```text
 UI / API（计划中：FastAPI + SSE 流式 + 限流/超时重试）
@@ -16,7 +17,7 @@ LangGraph 工作流（当前已实现）
     → parse_params（公司/时间/指标/筛选 → plan.args）
     → retrieve（search_disclosures：dense + BM25 + RRF + Rerank）
     → act（工具执行：get_financials / calc_metrics / screen_stocks）
-    → compose（Prompt v2 + LLM 正文 + 代码拼装答案结构）
+    → compose（Prompt v4 + LLM 正文 + 代码拼装答案结构）
     → verify（数字回查 + 引用校验）
          ├─ pass / give_up → END
          └─ retry → prepare_retry → retrieve | act（最多 2 次重试）
@@ -30,7 +31,8 @@ LangGraph 工作流（当前已实现）
           BM25（jieba 分词稀疏检索）
       │
       ▼
-评测与可观测（计划中）：金标集 / LLM Judge / Trace / Token / P95
+端到端评测（已实现）：20 题金标集 / runner / LLM Judge / 质量·延迟·Token·幻觉率 / 报告
+可观测（W9 计划中）：Trace / Token / P95
 ```
 
 ## 编排层组成
@@ -91,7 +93,8 @@ run_factor_backtest(factor: str, start: str, end: str, top_n: int = 10) -> dict 
 | 数据层、年报 PDF 接入、混合 RAG、工具层 | 已实现 |
 | LangGraph 节点链路、checkpointer、重试闭环、Prompt 版本化、会话内记忆压缩 | 已实现 |
 | 多轮对话演示 `scripts/demo/demo_chat.py` | 已实现 |
-| 端到端金标评测 / LLM Judge（W8） | 计划中；当前 `app/eval/retrieval/` 为检索评测，`app/eval/e2e/` 为端到端评测占位 |
+| 端到端评测（金标集、runner、LLM Judge、四项指标与报告） | 已实现；说明见 `app/eval/e2e/README.md`，报告见 `app/eval/e2e/reports/report.md` |
+| 多公司对比（按公司展开工具步骤、检索循环合并、compose:v4 对比差值） | 已实现 |
 | Trace / Token 持久化（W9） | 计划中；当前工具审计仅 logging |
 | FastAPI + SSE + 前端（W10） | 计划中；`app/main.py` 当前仅有 `/health` 占位 |
-| 因子回测、工具依赖级联跳过、多公司/多年度趋势展开 | 后续扩展 |
+| 因子回测、工具依赖级联跳过、多年度趋势展开 | 后续扩展 |
