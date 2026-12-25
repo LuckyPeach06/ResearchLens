@@ -1,0 +1,1184 @@
+[
+  {
+    "id": "e01",
+    "category": "诊股",
+    "subcategory": "盈利能力与成长性",
+    "difficulty": "medium",
+    "question": "分析中国神华 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB）。",
+    "expected_intent": "analyze",
+    "expected_codes": [
+      "601088"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "中国神华 2025 年 ROE 为 10.32%，毛利率为 35.08%；营业收入 2,949.16 亿元，同比下降 13.21%；归母净利润 528.49 亿元，同比下降 5.30%；PE 约 15.23 倍，PB 约 1.57 倍。整体盈利能力较稳、毛利率较高，但营业收入和净利润同比承压。",
+    "key_points": [
+      "ROE 约 10.32%，毛利率约 35.08%",
+      "营业收入约 2,949.16 亿元，同比下降约 13.21%",
+      "归母净利润约 528.49 亿元，同比下降约 5.30%",
+      "PE 约 15.23 倍，PB 约 1.57 倍",
+      "结论：盈利能力较稳但营收和利润同比承压"
+    ],
+    "expected_numbers": [
+      {
+        "label": "ROE",
+        "value": 10.32,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "毛利率",
+        "value": 35.08,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "营业收入",
+        "value": 294916000000.0,
+        "unit": "元",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "归母净利润",
+        "value": 52849000000.0,
+        "unit": "元",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "营业收入同比",
+        "value": -13.21,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "净利润同比",
+        "value": -5.3,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "PE",
+        "value": 15.23,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "PB",
+        "value": 1.57,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [
+      {
+        "doc_id": "1225064293",
+        "page": 9
+      },
+      {
+        "doc_id": "1225064293",
+        "page": 299
+      },
+      {
+        "doc_id": "1225064293",
+        "page": 303
+      }
+    ],
+    "citation_required": true,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "指标由 calc_metrics 按 2025-12-31 报告期计算；引用页为 2025 年年度报告可接受定位。"
+  },
+  {
+    "id": "e02",
+    "category": "诊股",
+    "subcategory": "亏损与盈利能力",
+    "difficulty": "hard",
+    "question": "分析隆基绿能 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB），并说明其盈亏情况。",
+    "expected_intent": "analyze",
+    "expected_codes": [
+      "601012"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "隆基绿能 2025 年 ROE 为 -11.83%，毛利率仅 0.81%；营业收入 703.47 亿元，同比下降 14.82%；归母净利润 -64.20 亿元，处于亏损状态（按项目 calc_metrics 负基期口径，净利润同比为 -25.29%）；PE 因亏损不可用，PB 约 2.54 倍。整体盈利能力与成长性明显承压。",
+    "key_points": [
+      "归母净利润为负，处于亏损状态",
+      "ROE 约 -11.83%，毛利率约 0.81%",
+      "营业收入约 703.47 亿元，同比下降约 14.82%",
+      "净利润同比按工具口径约 -25.29%，PE 不可用，PB 约 2.54 倍",
+      "结论：盈利能力与成长性明显承压"
+    ],
+    "expected_numbers": [
+      {
+        "label": "ROE",
+        "value": -11.83,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "毛利率",
+        "value": 0.81,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "营业收入",
+        "value": 70347049950.42,
+        "unit": "元",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "归母净利润",
+        "value": -6419556843.85,
+        "unit": "元",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "营业收入同比",
+        "value": -14.82,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "净利润同比",
+        "value": -25.29,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "PB",
+        "value": 2.54,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [],
+    "citation_required": false,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "隆基绿能仅有 DuckDB 结构化数据、无 2025 年报 chunk，因此不强制引用；净利润为负，calc_metrics 按负基期公式计算 profit_yoy=-25.29%，标准答案同时说明亏损事实与工具口径。"
+  },
+  {
+    "id": "e03",
+    "category": "诊股",
+    "subcategory": "盈利能力与成长性",
+    "difficulty": "medium",
+    "question": "分析宁德时代 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB）。",
+    "expected_intent": "analyze",
+    "expected_codes": [
+      "300750"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "宁德时代 2025 年 ROE 为 21.42%，毛利率为 26.27%；营业收入 4,237.02 亿元，同比增长 17.04%；归母净利润 722.01 亿元，同比增长 42.28%；PE 约 23.21 倍，PB 约 4.97 倍。盈利能力和成长性较强，估值处于相对不低水平。",
+    "key_points": [
+      "ROE 约 21.42%，毛利率约 26.27%",
+      "营业收入约 4,237.02 亿元，同比增长约 17.04%",
+      "归母净利润约 722.01 亿元，同比增长约 42.28%",
+      "PE 约 23.21 倍，PB 约 4.97 倍",
+      "结论：盈利能力与成长性较强"
+    ],
+    "expected_numbers": [
+      {
+        "label": "ROE",
+        "value": 21.42,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "毛利率",
+        "value": 26.27,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "营业收入",
+        "value": 423701834000.0,
+        "unit": "元",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "归母净利润",
+        "value": 72201282000.0,
+        "unit": "元",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "营业收入同比",
+        "value": 17.04,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "净利润同比",
+        "value": 42.28,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "PE",
+        "value": 23.21,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "PB",
+        "value": 4.97,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [
+      {
+        "doc_id": "1225002214",
+        "page": 14
+      },
+      {
+        "doc_id": "1225002214",
+        "page": 25
+      },
+      {
+        "doc_id": "1225002214",
+        "page": 30
+      }
+    ],
+    "citation_required": true,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "指标由 calc_metrics 按 2025-12-31 报告期计算；引用页为 2025 年年度报告可接受定位。"
+  },
+  {
+    "id": "e04",
+    "category": "诊股",
+    "subcategory": "盈利能力与稳定性",
+    "difficulty": "medium",
+    "question": "分析长江电力 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB）。",
+    "expected_intent": "analyze",
+    "expected_codes": [
+      "600900"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "长江电力 2025 年 ROE 为 15.59%，毛利率为 61.67%；营业收入 862.42 亿元，同比增长 2.07%；归母净利润 345.03 亿元，同比增长 6.17%；PE 约 19.28 倍，PB 约 3.01 倍。公司盈利能力稳定、毛利率较高，成长性温和。",
+    "key_points": [
+      "ROE 约 15.59%，毛利率约 61.67%",
+      "营业收入约 862.42 亿元，同比增长约 2.07%",
+      "归母净利润约 345.03 亿元，同比增长约 6.17%",
+      "PE 约 19.28 倍，PB 约 3.01 倍",
+      "结论：盈利能力稳定、毛利率高，成长性温和"
+    ],
+    "expected_numbers": [
+      {
+        "label": "ROE",
+        "value": 15.59,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "毛利率",
+        "value": 61.67,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "营业收入",
+        "value": 86241940222.2,
+        "unit": "元",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "归母净利润",
+        "value": 34502809176.39,
+        "unit": "元",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "营业收入同比",
+        "value": 2.07,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "净利润同比",
+        "value": 6.17,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "PE",
+        "value": 19.28,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "PB",
+        "value": 3.01,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [
+      {
+        "doc_id": "1225262036",
+        "page": 7
+      },
+      {
+        "doc_id": "1225262036",
+        "page": 9
+      },
+      {
+        "doc_id": "1225262036",
+        "page": 10
+      },
+      {
+        "doc_id": "1225262036",
+        "page": 12
+      }
+    ],
+    "citation_required": true,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "指标由 calc_metrics 按 2025-12-31 报告期计算；引用页为 2025 年年度报告可接受定位。"
+  },
+  {
+    "id": "e05",
+    "category": "诊股",
+    "subcategory": "盈利能力与成长性",
+    "difficulty": "medium",
+    "question": "分析中芯国际 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB）。",
+    "expected_intent": "analyze",
+    "expected_codes": [
+      "688981"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "中芯国际 2025 年 ROE 为 3.34%，毛利率为 21.62%；营业收入 673.23 亿元，同比增长 16.49%；归母净利润 50.41 亿元，同比增长 36.29%；按项目数据口径 PE 约 5.53 倍，PB 约 0.18 倍。公司营收和净利润增速较高，但 ROE 与毛利率水平相对偏低。",
+    "key_points": [
+      "ROE 约 3.34%，毛利率约 21.62%",
+      "营业收入约 673.23 亿元，同比增长约 16.49%",
+      "归母净利润约 50.41 亿元，同比增长约 36.29%",
+      "按项目数据口径 PE 约 5.53 倍，PB 约 0.18 倍",
+      "结论：营收和利润增速较高，但 ROE 与毛利率偏低"
+    ],
+    "expected_numbers": [
+      {
+        "label": "ROE",
+        "value": 3.34,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "毛利率",
+        "value": 21.62,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "营业收入",
+        "value": 67323192000.0,
+        "unit": "元",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "归母净利润",
+        "value": 5040734000.0,
+        "unit": "元",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "营业收入同比",
+        "value": 16.49,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "净利润同比",
+        "value": 36.29,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "PE",
+        "value": 5.53,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "PB",
+        "value": 0.18,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [
+      {
+        "doc_id": "1225037057",
+        "page": 6
+      },
+      {
+        "doc_id": "1225037057",
+        "page": 8
+      },
+      {
+        "doc_id": "1225037057",
+        "page": 9
+      },
+      {
+        "doc_id": "1225037057",
+        "page": 127
+      },
+      {
+        "doc_id": "1225037057",
+        "page": 189
+      },
+      {
+        "doc_id": "1225037057",
+        "page": 190
+      }
+    ],
+    "citation_required": true,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "指标由 calc_metrics 按 2025-12-31 报告期与项目本地行情口径计算；引用页为 2025 年年度报告可接受定位。"
+  },
+  {
+    "id": "e06",
+    "category": "选股",
+    "subcategory": "条件选股-ROE",
+    "difficulty": "easy",
+    "question": "找出 2025 年 ROE 大于 15% 的股票",
+    "expected_intent": "screen",
+    "expected_codes": [
+      "300750",
+      "600519",
+      "600887",
+      "600900",
+      "601899"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "2025 年 ROE 大于 15% 的股票为：宁德时代（300750，ROE 21.42%）、贵州茅台（600519，33.65%）、伊利股份（600887，21.16%）、长江电力（600900，15.59%）、紫金矿业（601899，27.91%）。",
+    "key_points": [
+      "命中宁德时代（300750）、贵州茅台（600519）、伊利股份（600887）、长江电力（600900）、紫金矿业（601899）",
+      "命中集合与 2025-12-31 报告期 ROE 大于 15% 一致"
+    ],
+    "expected_numbers": [
+      {
+        "label": "宁德时代(300750) ROE",
+        "value": 21.42,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "贵州茅台(600519) ROE",
+        "value": 33.65,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "伊利股份(600887) ROE",
+        "value": 21.16,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "长江电力(600900) ROE",
+        "value": 15.59,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "紫金矿业(601899) ROE",
+        "value": 27.91,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [],
+    "citation_required": false,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "由 screen_stocks 在本地 9 家公司 2025-12-31 口径计算。"
+  },
+  {
+    "id": "e07",
+    "category": "选股",
+    "subcategory": "条件选股-毛利率与估值",
+    "difficulty": "medium",
+    "question": "找出 2025 年毛利率大于 30% 且 PE 小于 30 的股票",
+    "expected_intent": "screen",
+    "expected_codes": [
+      "600519",
+      "600887",
+      "600900",
+      "601088"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "2025 年毛利率大于 30% 且 PE 小于 30 的股票为：贵州茅台（600519，毛利率 91.18%，PE 20.95 倍）、伊利股份（600887，34.58%，15.64 倍）、长江电力（600900，61.67%，19.28 倍）、中国神华（601088，35.08%，15.23 倍）。",
+    "key_points": [
+      "命中贵州茅台（600519）、伊利股份（600887）、长江电力（600900）、中国神华（601088）",
+      "同时满足 2025-12-31 口径毛利率大于 30% 且 PE 小于 30"
+    ],
+    "expected_numbers": [
+      {
+        "label": "贵州茅台(600519) 毛利率",
+        "value": 91.18,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "贵州茅台(600519) PE",
+        "value": 20.95,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "伊利股份(600887) 毛利率",
+        "value": 34.58,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "伊利股份(600887) PE",
+        "value": 15.64,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "长江电力(600900) 毛利率",
+        "value": 61.67,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "长江电力(600900) PE",
+        "value": 19.28,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "中国神华(601088) 毛利率",
+        "value": 35.08,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "中国神华(601088) PE",
+        "value": 15.23,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [],
+    "citation_required": false,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "由 screen_stocks 在本地 9 家公司 2025-12-31 口径计算。"
+  },
+  {
+    "id": "e08",
+    "category": "选股",
+    "subcategory": "条件选股-成长性",
+    "difficulty": "medium",
+    "question": "找出 2025 年营业收入同比大于 0 且净利润同比大于 0 的股票",
+    "expected_intent": "screen",
+    "expected_codes": [
+      "300750",
+      "600887",
+      "600900",
+      "601899",
+      "688981"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "2025 年营业收入同比大于 0 且净利润同比大于 0 的股票为：宁德时代（300750，营收同比 17.04%，净利润同比 42.28%）、伊利股份（600887，0.21%，36.82%）、长江电力（600900，2.07%，6.17%）、紫金矿业（601899，14.96%，61.55%）、中芯国际（688981，16.49%，36.29%）。",
+    "key_points": [
+      "命中宁德时代（300750）、伊利股份（600887）、长江电力（600900）、紫金矿业（601899）、中芯国际（688981）",
+      "同时满足 2025-12-31 口径营业收入同比大于 0 且净利润同比大于 0"
+    ],
+    "expected_numbers": [
+      {
+        "label": "宁德时代(300750) 营业收入同比",
+        "value": 17.04,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "宁德时代(300750) 净利润同比",
+        "value": 42.28,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "伊利股份(600887) 营业收入同比",
+        "value": 0.21,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "伊利股份(600887) 净利润同比",
+        "value": 36.82,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "长江电力(600900) 营业收入同比",
+        "value": 2.07,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "长江电力(600900) 净利润同比",
+        "value": 6.17,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "紫金矿业(601899) 营业收入同比",
+        "value": 14.96,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "紫金矿业(601899) 净利润同比",
+        "value": 61.55,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "中芯国际(688981) 营业收入同比",
+        "value": 16.49,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "中芯国际(688981) 净利润同比",
+        "value": 36.29,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [],
+    "citation_required": false,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "由 screen_stocks 在本地 9 家公司 2025-12-31 口径计算。"
+  },
+  {
+    "id": "e09",
+    "category": "选股",
+    "subcategory": "条件选股-估值",
+    "difficulty": "easy",
+    "question": "找出 2025 年 PE 小于 15 的股票",
+    "expected_intent": "screen",
+    "expected_codes": [
+      "601899",
+      "688981"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "2025 年 PE 小于 15 的股票为：紫金矿业（601899，PE 1.77 倍）、中芯国际（688981，PE 5.53 倍）。",
+    "key_points": [
+      "命中紫金矿业（601899）、中芯国际（688981）",
+      "命中集合与 2025-12-31 报告期 PE 小于 15 一致"
+    ],
+    "expected_numbers": [
+      {
+        "label": "紫金矿业(601899) PE",
+        "value": 1.77,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "中芯国际(688981) PE",
+        "value": 5.53,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [],
+    "citation_required": false,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "由 screen_stocks 在本地 9 家公司 2025-12-31 口径计算。"
+  },
+  {
+    "id": "e10",
+    "category": "选股",
+    "subcategory": "条件选股-ROE与估值",
+    "difficulty": "medium",
+    "question": "找出 2025 年 ROE 大于 10% 且 PB 小于 3 的股票",
+    "expected_intent": "screen",
+    "expected_codes": [
+      "601088",
+      "601899"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "2025 年 ROE 大于 10% 且 PB 小于 3 的股票为：中国神华（601088，ROE 10.32%，PB 1.57 倍）、紫金矿业（601899，ROE 27.91%，PB 0.49 倍）。",
+    "key_points": [
+      "命中中国神华（601088）、紫金矿业（601899）",
+      "同时满足 2025-12-31 口径 ROE 大于 10% 且 PB 小于 3"
+    ],
+    "expected_numbers": [
+      {
+        "label": "中国神华(601088) ROE",
+        "value": 10.32,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "中国神华(601088) PB",
+        "value": 1.57,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "紫金矿业(601899) ROE",
+        "value": 27.91,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "紫金矿业(601899) PB",
+        "value": 0.49,
+        "unit": "倍",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [],
+    "citation_required": false,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "由 screen_stocks 在本地 9 家公司 2025-12-31 口径计算。"
+  },
+  {
+    "id": "e11",
+    "category": "公告",
+    "subcategory": "经营数据",
+    "difficulty": "easy",
+    "question": "中国神华 2025 年商品煤产量是多少？",
+    "expected_intent": "fact",
+    "expected_codes": [
+      "601088"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "2025 年中国神华商品煤产量为 3.321 亿吨（332.1 百万吨），同比下降约 1.7%。",
+    "key_points": [
+      "商品煤产量 3.321 亿吨（332.1 百万吨）",
+      "可补充同比下降约 1.7%"
+    ],
+    "expected_numbers": [
+      {
+        "label": "商品煤产量",
+        "value": 3.321,
+        "unit": "亿吨",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [
+      {
+        "doc_id": "1225064293",
+        "page": 16
+      },
+      {
+        "doc_id": "1225064293",
+        "page": 19
+      },
+      {
+        "doc_id": "1225064293",
+        "page": 21
+      },
+      {
+        "doc_id": "1225064293",
+        "page": 27
+      },
+      {
+        "doc_id": "1225064293",
+        "page": 46
+      },
+      {
+        "doc_id": "1225064293",
+        "page": 303
+      }
+    ],
+    "citation_required": true,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "事实与页码来自中国神华 2025 年年度报告 chunk 原文。"
+  },
+  {
+    "id": "e12",
+    "category": "公告",
+    "subcategory": "财务指标",
+    "difficulty": "medium",
+    "question": "贵州茅台 2025 年茅台酒产品的营业收入是多少？",
+    "expected_intent": "fact",
+    "expected_codes": [
+      "600519"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "2025 年贵州茅台茅台酒产品的营业收入为 146,499,906,480.49 元（约 1,465.00 亿元），毛利率为 93.53%。",
+    "key_points": [
+      "茅台酒产品营业收入 146,499,906,480.49 元",
+      "可补充毛利率约 93.53%"
+    ],
+    "expected_numbers": [
+      {
+        "label": "茅台酒营业收入",
+        "value": 146499906480.49,
+        "unit": "元",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [
+      {
+        "doc_id": "1225114741",
+        "page": 10
+      },
+      {
+        "doc_id": "1225114741",
+        "page": 18
+      },
+      {
+        "doc_id": "1225114741",
+        "page": 107
+      }
+    ],
+    "citation_required": true,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "事实与页码来自贵州茅台 2025 年年度报告 chunk 原文。"
+  },
+  {
+    "id": "e13",
+    "category": "公告",
+    "subcategory": "研发投入",
+    "difficulty": "easy",
+    "question": "宁德时代 2025 年研发投入占营业收入的比例是多少？",
+    "expected_intent": "fact",
+    "expected_codes": [
+      "300750"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "2025 年宁德时代研发投入占营业收入的比例为 5.23%（2024 年为 5.14%）。",
+    "key_points": [
+      "研发投入占营业收入比例 5.23%"
+    ],
+    "expected_numbers": [
+      {
+        "label": "研发投入占营业收入比例",
+        "value": 5.23,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [
+      {
+        "doc_id": "1225002214",
+        "page": 30
+      }
+    ],
+    "citation_required": true,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "事实与页码来自宁德时代 2025 年年度报告 chunk 原文。"
+  },
+  {
+    "id": "e14",
+    "category": "公告",
+    "subcategory": "经营数据",
+    "difficulty": "easy",
+    "question": "长江电力 2025 年境内六座流域梯级电站发电量是多少？",
+    "expected_intent": "fact",
+    "expected_codes": [
+      "600900"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "2025 年长江电力境内所属六座流域梯级电站发电量为 3,071.94 亿千瓦时，同比增长 3.82%。",
+    "key_points": [
+      "发电量 3,071.94 亿千瓦时",
+      "同比增长 3.82%"
+    ],
+    "expected_numbers": [
+      {
+        "label": "境内六座梯级电站发电量",
+        "value": 3071.94,
+        "unit": "亿千瓦时",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "发电量同比增长",
+        "value": 3.82,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [
+      {
+        "doc_id": "1225262036",
+        "page": 9
+      },
+      {
+        "doc_id": "1225262036",
+        "page": 10
+      },
+      {
+        "doc_id": "1225262036",
+        "page": 12
+      }
+    ],
+    "citation_required": true,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "事实与页码来自长江电力 2025 年年度报告 chunk 原文。"
+  },
+  {
+    "id": "e15",
+    "category": "公告",
+    "subcategory": "研发专利",
+    "difficulty": "easy",
+    "question": "截至 2025 年底，中芯国际累计申请了多少件专利？",
+    "expected_intent": "fact",
+    "expected_codes": [
+      "688981"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "截至 2025 年底，中芯国际累计申请专利 20,403 件，累计授权 14,511 件。",
+    "key_points": [
+      "累计申请专利 20,403 件",
+      "可补充累计授权专利 14,511 件"
+    ],
+    "expected_numbers": [
+      {
+        "label": "累计申请专利",
+        "value": 20403,
+        "unit": "件",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [
+      {
+        "doc_id": "1225037057",
+        "page": 80
+      }
+    ],
+    "citation_required": true,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "事实与页码来自中芯国际 2025 年年度报告 chunk 原文。"
+  },
+  {
+    "id": "e16",
+    "category": "对比",
+    "subcategory": "指标对比",
+    "difficulty": "easy",
+    "question": "对比中国神华 2025 年的毛利率和 ROE，哪个更高？",
+    "expected_intent": "compare",
+    "expected_codes": [
+      "601088"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "中国神华 2025 年毛利率为 35.08%，ROE 为 10.32%，毛利率更高，约高 24.76 个百分点。",
+    "key_points": [
+      "毛利率 35.08% 高于 ROE 10.32%",
+      "两者相差约 24.76 个百分点"
+    ],
+    "expected_numbers": [
+      {
+        "label": "中国神华 毛利率",
+        "value": 35.08,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "中国神华 ROE",
+        "value": 10.32,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [],
+    "citation_required": false,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "指标由 calc_metrics 按 2025-12-31 报告期计算。"
+  },
+  {
+    "id": "e17",
+    "category": "对比",
+    "subcategory": "指标对比",
+    "difficulty": "easy",
+    "question": "对比宁德时代 2025 年营业收入同比和净利润同比，哪个增速更高？",
+    "expected_intent": "compare",
+    "expected_codes": [
+      "300750"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "宁德时代 2025 年营业收入同比为 17.04%，净利润同比为 42.28%，净利润同比增速更高，约高 25.24 个百分点。",
+    "key_points": [
+      "净利润同比 42.28% 高于营业收入同比 17.04%",
+      "两者相差约 25.24 个百分点"
+    ],
+    "expected_numbers": [
+      {
+        "label": "宁德时代 营业收入同比",
+        "value": 17.04,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "宁德时代 净利润同比",
+        "value": 42.28,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [],
+    "citation_required": false,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "指标由 calc_metrics 按 2025-12-31 报告期计算。"
+  },
+  {
+    "id": "e18",
+    "category": "对比",
+    "subcategory": "指标对比",
+    "difficulty": "medium",
+    "question": "对比隆基绿能 2025 年的毛利率和 ROE，哪个更高？",
+    "expected_intent": "compare",
+    "expected_codes": [
+      "601012"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "隆基绿能 2025 年毛利率为 0.81%，ROE 为 -11.83%，毛利率高于 ROE（高约 12.64 个百分点），但两者均反映盈利能力偏弱。",
+    "key_points": [
+      "毛利率 0.81% 高于 ROE -11.83%",
+      "两者相差约 12.64 个百分点，且整体盈利能力偏弱"
+    ],
+    "expected_numbers": [
+      {
+        "label": "隆基绿能 毛利率",
+        "value": 0.81,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "隆基绿能 ROE",
+        "value": -11.83,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [],
+    "citation_required": false,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "指标由 calc_metrics 按 2025-12-31 报告期计算。"
+  },
+  {
+    "id": "e19",
+    "category": "对比",
+    "subcategory": "跨公司对比",
+    "difficulty": "hard",
+    "question": "对比中国神华和长江电力 2025 年的 ROE，谁更高？",
+    "expected_intent": "compare",
+    "expected_codes": [
+      "601088",
+      "600900"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "2025 年中国神华 ROE 为 10.32%，长江电力 ROE 为 15.59%，长江电力更高，约高 5.27 个百分点。",
+    "key_points": [
+      "长江电力 ROE 15.59% 高于中国神华 ROE 10.32%",
+      "两者相差约 5.27 个百分点"
+    ],
+    "expected_numbers": [
+      {
+        "label": "中国神华 ROE",
+        "value": 10.32,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "长江电力 ROE",
+        "value": 15.59,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [],
+    "citation_required": false,
+    "known_gap": true,
+    "expected_behavior": "answer",
+    "notes": "当前 parse_params 对多公司问题只写 codes、不填充单公司 code，get_financials/calc_metrics 缺少 code 参数会失败，因此本链路预期无法正确完成跨公司对比；标准答案由本地 DuckDB 2025-12-31 指标计算。"
+  },
+  {
+    "id": "e20",
+    "category": "对比",
+    "subcategory": "跨公司对比",
+    "difficulty": "hard",
+    "question": "对比隆基绿能和五粮液 2025 年的毛利率，谁更高？",
+    "expected_intent": "compare",
+    "expected_codes": [
+      "601012",
+      "000858"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "2025 年隆基绿能毛利率为 0.81%，五粮液毛利率为 77.54%，五粮液更高，约高 76.73 个百分点。",
+    "key_points": [
+      "五粮液毛利率 77.54% 高于隆基绿能毛利率 0.81%",
+      "两者相差约 76.73 个百分点"
+    ],
+    "expected_numbers": [
+      {
+        "label": "隆基绿能 毛利率",
+        "value": 0.81,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "五粮液 毛利率",
+        "value": 77.54,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [],
+    "citation_required": false,
+    "known_gap": true,
+    "expected_behavior": "answer",
+    "notes": "当前 parse_params 对多公司问题只写 codes、不填充单公司 code，get_financials/calc_metrics 缺少 code 参数会失败，因此本链路预期无法正确完成跨公司对比；标准答案由本地 DuckDB 2025-12-31 指标计算。"
+  }
+]
