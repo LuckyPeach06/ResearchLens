@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     app_host: str = "127.0.0.1"
     app_port: int = Field(default=8000, ge=1, le=65535)
 
+    # API / SSE 流式
+    # 单次 /chat SSE 请求的最长持续时间（秒）与心跳间隔（秒）
+    chat_timeout_seconds: float = Field(default=120.0, gt=0)
+    chat_heartbeat_seconds: float = Field(default=10.0, gt=0)
+
     # Rerank（DashScope 原生 text-rerank 接口）
     # rerank_api_key 为空时回退使用 embed_api_key，便于复用同一个 DashScope 账号。
     rerank_api_key: str = ""

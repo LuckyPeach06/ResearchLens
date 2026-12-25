@@ -4,12 +4,13 @@
 > Prompt 模板版本化、会话内记忆压缩与多公司对比）与多轮对话 demo，端到端评测
 >（20 题金标集、LLM Judge、四项核心指标与报告），Trace 记录、工具审计持久化、
 > Token/成本统计与 P95 延迟统计（主库 `logs` schema，显式开启），以及 FastAPI 服务
-> 骨架（应用工厂、配置加载、`/health`）；SSE 流式、会话 API、UI 与看板属于后续阶段
-> 计划。编排层细节见 [agent-orchestration.md](agent-orchestration.md)，可观测细节见
+> 骨架（应用工厂、配置加载、`/health`）与 `/chat` SSE 流式接口；请求校验/限流/超时
+> 守卫、会话 API、UI 与看板属于后续阶段计划。编排层细节见
+> [agent-orchestration.md](agent-orchestration.md)，可观测细节见
 > [observability.md](observability.md)，API 服务见 [api.md](api.md)。
 
 ```text
-UI / API（已实现 FastAPI 骨架 /health；计划中：/chat SSE + 限流 + 会话 + 前端）
+UI / API（已实现 FastAPI 骨架与 /chat SSE；计划中：限流/超时守卫 + 会话 API + 前端）
       │
       ▼
 LangGraph 工作流（当前已实现）
@@ -108,5 +109,6 @@ run_factor_backtest(factor: str, start: str, end: str, top_n: int = 10) -> dict 
 | P95 延迟统计（W9，RL-063） | 已实现；基于 `logs.trace_run` / `logs.trace_span` 只读聚合端到端与节点级 P50/P95，`python -m app.observe.latency summary` 查询 |
 | 看板（W9，RL-064） | 延后到 W10 页面阶段；见私有 BACKLOG EXT-007 |
 | FastAPI 服务骨架（W10，RL-065） | 已实现；`create_app()` 工厂、配置加载、`/health` 与 `/`，`uvicorn app.main:app` 或 `python -m app.main` 启动，见 `docs/api.md` |
-| SSE 对话接口、请求校验/限流/超时、会话管理、UI（W10，RL-066~069） | 计划中 |
+| `/chat` SSE 流式接口（W10，RL-066） | 已实现；`start / progress / answer / done / error` 事件 + 心跳/断连/超时，见 `docs/api.md` |
+| 请求校验/限流/超时守卫、会话管理、UI（W10，RL-067~069） | 计划中 |
 | 因子回测、工具依赖级联跳过、多年度趋势展开 | 后续扩展 |

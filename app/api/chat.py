@@ -1,0 +1,735 @@
+"""`/chat` SSE 流式接口。
+
+本模块是服务化阶段的最小 SSE 骨架：接收用户问题，通过 LangGraph
+``graph.stream(stream_mode="updates")`` 按节点完成情况推送进度，整张图结束后
+一次性下发最终答案，并处理心跳、客户端断连、流式超时与图执行异常。
+
+SSE 协议（线格式统一为 ``event: <name>\\ndata: <json>\\n\\n``）
+------------------------------------------------------------
+- ``start``：请求开始，data 为 ``{"thread_id": "..."}``；
+- ``progress``：节点执行完成，data 为
+  ``{"node": "router", "status": "ok", "summary": {...}}``；
+  summary 只包含安全摘要（如 intent、工具名、计数、verify_passed），
+  不包含公告原文、Prompt 或完整答案；
+- ``answer``：整张图结束且 verify 流程结束后下发一次最终答案，data 包含
+  ``answer / citations / notices / verify_passed / retry_count / intent /
+  thread_id``（如状态中有 ``trace_id`` 也会附带）；
+- ``done``：正常结束，data 为 ``{"status": "ok", "thread_id": "..."}``；
+- ``error``：超时或图执行异常，data 为
+  ``{"status": "error", "code": "timeout" | "stream_error", "message": "..."}``；
+- 心跳：长时间没有事件时输出 SSE 注释行 ``: keep-alive``。
+
+设计说明
+--------
+1. **不阻塞事件循环**：LangGraph 节点是同步函数（LLM / 检索 / DuckDB 均为
+   同步调用），因此在后台 daemon 线程中消费 ``graph.stream``，通过
+   ``asyncio.Queue`` + ``call_soon_threadsafe`` 把 SSE 文本交给异步生成器；
+2. **心跳与断连**：异步生成器在等待事件时按心跳间隔输出注释行，并检查
+   ``request.is_disconnected()``；客户端断连或超时后设置 ``stop_event``，
+   后台线程不再向队列写入；Python 无法强制终止正在执行的节点线程，
+   这一限制与工具守卫一致；
+3. **答案只在最终状态发送**：``answer`` 节点可能在 verify 失败后重试，
+   进度事件只报告 ``answer_length``，最终答案统一从图结束后的
+   ``graph.get_state(config).values`` 读取，避免把未校验草稿当最终答案；
+4. **基础校验**：请求 JSON 由 Pydantic 校验 question / thread_id；更严格的
+   参数白名单、限流、超时守卫由后续接口守卫任务负责；
+5. **当前边界**：本任务不实现逐字 token 流式（delta 事件），也不在流式入口
+   开启 Trace；两者已分别记录为后续扩展任务。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import threading
+import time
+from collections.abc import AsyncIterator, Mapping
+from typing import Any
+from uuid import uuid4
+
+from fastapi import APIRouter, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field, field_validator
+
+from app.config import Settings, settings
+
+logger = logging.getLogger(__name__)
+
+# 问题与 thread_id 的基础长度限制；更严格规则由后续接口守卫任务统一处理。
+MAX_QUESTION_LENGTH = 2000
+MAX_THREAD_ID_LENGTH = 128
+
+# SSE 响应头：禁用缓存与代理缓冲，保持长连接。
+SSE_MEDIA_TYPE = "text/event-stream"
+SSE_HEADERS: dict[str, str] = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
+
+# 心跳注释行：SSE 规范以 ":" 开头的行是注释，客户端会忽略。
+HEARTBEAT_COMMENT = ": keep-alive\n\n"
+
+# 错误信息最大展示长度，避免把过长异常文本整段返回给客户端。
+MAX_ERROR_MESSAGE_LENGTH = 500
+
+__all__ = [
+    "ChatRequest",
+    "HEARTBEAT_COMMENT",
+    "MAX_QUESTION_LENGTH",
+    "MAX_THREAD_ID_LENGTH",
+    "SSE_HEADERS",
+    "SSE_MEDIA_TYPE",
+    "build_answer_payload",
+    "build_error_payload",
+    "chat_stream",
+    "format_sse_event",
+    "generate_thread_id",
+    "get_graph",
+    "router",
+    "summarize_node_update",
+]
+
+
+# ---------------------------------------------------------------------------
+# 请求模型
+# ---------------------------------------------------------------------------
+
+
+class ChatRequest(BaseModel):
+    """`/chat` 请求体。
+
+    属性
+    ----
+    question:
+        用户问题；去除首尾空白后必须非空，最大长度 2000 字符。
+    thread_id:
+        可选的会话 ID；不传时由服务端生成 ``chat-<12位十六进制>`` 并在
+        ``start`` 事件中返回；显式传入时必须是非空字符串，最长 128 字符。
+    """
+
+    question: str = Field(min_length=1, max_length=MAX_QUESTION_LENGTH)
+    thread_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_THREAD_ID_LENGTH,
+    )
+
+    @field_validator("question")
+    @classmethod
+    def _validate_question(cls, value: str) -> str:
+        """去除问题首尾空白并拒绝纯空白问题。"""
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("question 不能为空")
+        return stripped
+
+    @field_validator("thread_id")
+    @classmethod
+    def _validate_thread_id(cls, value: str | None) -> str | None:
+        """去除 thread_id 首尾空白并拒绝纯空白；None 保持 None。"""
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("thread_id 不能为空字符串")
+        return stripped
+
+
+def generate_thread_id() -> str:
+    """生成一个临时的会话 ID（``chat-`` + 12 位随机十六进制）。"""
+    return f"chat-{uuid4().hex[:12]}"
+
+
+# ---------------------------------------------------------------------------
+# SSE 文本格式化与事件摘要
+# ---------------------------------------------------------------------------
+
+
+def format_sse_event(event: str, data: Mapping[str, Any]) -> str:
+    """把事件名与数据字典格式化为一条 SSE 文本块。
+
+    参数
+    ----
+    event:
+        SSE 事件名，必须是非空字符串且不能包含换行。
+    data:
+        事件数据映射；序列化为单行 JSON（中文不转义）。
+
+    返回
+    ----
+    str
+        形如 ``event: <name>\\ndata: <json>\\n\\n`` 的文本块。
+
+    异常
+    ----
+    ValueError
+        事件名为空、不是字符串或包含换行符时抛出。
+    TypeError
+        ``data`` 不是 Mapping 时抛出。
+    """
+    if (
+        not isinstance(event, str)
+        or not event.strip()
+        or "\n" in event
+        or "\r" in event
+    ):
+        raise ValueError("SSE 事件名必须是非空单行字符串")
+    if not isinstance(data, Mapping):
+        raise TypeError("SSE 事件数据必须是映射")
+    payload = json.dumps(
+        dict(data),
+        ensure_ascii=False,
+        default=str,
+        allow_nan=False,
+    )
+    return f"event: {event}\ndata: {payload}\n\n"
+
+
+def _truncate_text(text: str, limit: int) -> str:
+    """把文本截断到指定长度；发生截断时末尾保留 ``"..."``。"""
+    if len(text) <= limit:
+        return text
+    if limit <= 3:
+        return text[:limit]
+    return text[: limit - 3] + "..."
+
+
+def _summarize_time_scope(value: Any) -> dict[str, Any]:
+    """提取时间口径的安全摘要，只保留约定字段并截断说明文案。"""
+    if not isinstance(value, Mapping):
+        return {}
+    summary: dict[str, Any] = {}
+    mode = value.get("mode")
+    if isinstance(mode, str):
+        summary["mode"] = mode
+    years = value.get("years")
+    if isinstance(years, (list, tuple)):
+        summary["years"] = [
+            item
+            for item in years[:10]
+            if isinstance(item, int) and not isinstance(item, bool)
+        ]
+    periods = value.get("periods")
+    if isinstance(periods, (list, tuple)):
+        summary["periods"] = [
+            item for item in periods[:10] if isinstance(item, str)
+        ]
+    assumption = value.get("assumption")
+    if isinstance(assumption, str):
+        summary["assumption"] = _truncate_text(assumption, 200)
+    return summary
+
+
+def summarize_node_update(node: str, update: Any) -> dict[str, Any]:
+    """把节点增量更新转换为适合 SSE ``progress`` 事件的安全摘要。
+
+    参数
+    ----
+    node:
+        节点名（``prepare_turn`` / ``router`` / ``plan`` / ``parse_params`` /
+        ``retrieve`` / ``act`` / ``answer`` / ``verify`` / ``prepare_retry``）。
+    update:
+        节点返回的增量字典；非 Mapping 时返回空摘要。
+
+    返回
+    ----
+    dict[str, Any]
+        只包含可对外展示的计数、状态、意图、工具名等安全字段：
+
+        - ``router`` → ``intent``；
+        - ``plan`` → ``tools``（计划中非空工具名列表）；
+        - ``parse_params`` → ``code / codes / time_scope``；
+        - ``retrieve`` → ``docs_count / citations_count``；
+        - ``act`` → ``tool_results_count / tools``（工具名与状态）；
+        - ``answer`` → ``answer_length``（不发送正文）；
+        - ``verify`` → ``verify_passed / verify_errors_count / retry_target``；
+        - ``prepare_retry`` → ``retry_target / retry_count``；
+        - 其他节点返回空字典。
+
+    说明
+    ----
+    不返回公告原文、Prompt、答案正文或错误详情，避免 SSE 进度事件泄露
+    中间内容；未知节点统一返回空摘要。
+    """
+    if not isinstance(update, Mapping):
+        return {}
+
+    if node == "router":
+        intent = update.get("intent")
+        return {"intent": intent} if isinstance(intent, str) else {}
+
+    if node == "plan":
+        raw_plan = update.get("plan")
+        tools: list[str] = []
+        if isinstance(raw_plan, (list, tuple)):
+            for step in raw_plan:
+                if not isinstance(step, Mapping):
+                    continue
+                tool = step.get("tool")
+                if isinstance(tool, str) and tool.strip():
+                    tools.append(tool)
+        return {"tools": tools}
+
+    if node == "parse_params":
+        summary: dict[str, Any] = {}
+        code = update.get("code")
+        if isinstance(code, str) and code:
+            summary["code"] = code
+        codes = update.get("codes")
+        if isinstance(codes, (list, tuple)):
+            summary["codes"] = [
+                item for item in codes[:20] if isinstance(item, str)
+            ]
+        time_scope = _summarize_time_scope(update.get("time_scope"))
+        if time_scope:
+            summary["time_scope"] = time_scope
+        return summary
+
+    if node == "retrieve":
+        summary = {}
+        docs = update.get("docs")
+        if isinstance(docs, (list, tuple)):
+            summary["docs_count"] = len(docs)
+        citations = update.get("citations")
+        if isinstance(citations, (list, tuple)):
+            summary["citations_count"] = len(citations)
+        return summary
+
+    if node == "act":
+        raw_results = update.get("tool_results")
+        results = (
+            raw_results if isinstance(raw_results, (list, tuple)) else []
+        )
+        tools: list[dict[str, str]] = []
+        for item in results[:20]:
+            if not isinstance(item, Mapping):
+                continue
+            tool = item.get("tool")
+            status = item.get("status")
+            tools.append(
+                {
+                    "name": tool if isinstance(tool, str) else "unknown",
+                    "status": status if isinstance(status, str) else "unknown",
+                }
+            )
+        return {
+            "tool_results_count": len(results),
+            "tools": tools,
+        }
+
+    if node == "answer":
+        answer = update.get("answer")
+        if isinstance(answer, str):
+            return {"answer_length": len(answer)}
+        return {}
+
+    if node == "verify":
+        summary = {}
+        if "verify_passed" in update:
+            summary["verify_passed"] = bool(update.get("verify_passed"))
+        errors = update.get("verify_errors")
+        if isinstance(errors, (list, tuple)):
+            summary["verify_errors_count"] = len(errors)
+        retry_target = update.get("retry_target")
+        if isinstance(retry_target, str):
+            summary["retry_target"] = retry_target
+        return summary
+
+    if node == "prepare_retry":
+        summary = {}
+        retry_target = update.get("retry_target")
+        if isinstance(retry_target, str):
+            summary["retry_target"] = retry_target
+        retry_count = update.get("retry_count")
+        if isinstance(retry_count, int) and not isinstance(retry_count, bool):
+            summary["retry_count"] = retry_count
+        return summary
+
+    return {}
+
+
+def build_answer_payload(
+    state: Mapping[str, Any],
+    *,
+    thread_id: str,
+) -> dict[str, Any]:
+    """从图最终状态构造 ``answer`` 事件数据。
+
+    参数
+    ----
+    state:
+        图执行结束后的最终状态（``graph.get_state(config).values``）。
+    thread_id:
+        本次请求使用的会话 ID。
+
+    返回
+    ----
+    dict[str, Any]
+        包含 ``answer / citations / notices / verify_passed / retry_count /
+        intent / thread_id``；状态中存在非空字符串 ``trace_id`` 时一并附带。
+    """
+    raw_answer = state.get("answer")
+    answer = raw_answer if isinstance(raw_answer, str) else ""
+
+    raw_citations = state.get("citations")
+    citations = (
+        list(raw_citations)
+        if isinstance(raw_citations, (list, tuple))
+        else []
+    )
+    raw_notices = state.get("notices")
+    notices = (
+        [str(item) for item in raw_notices]
+        if isinstance(raw_notices, (list, tuple))
+        else []
+    )
+
+    raw_retry_count = state.get("retry_count")
+    retry_count = (
+        raw_retry_count
+        if isinstance(raw_retry_count, int)
+        and not isinstance(raw_retry_count, bool)
+        and raw_retry_count >= 0
+        else 0
+    )
+    raw_intent = state.get("intent")
+    intent = raw_intent if isinstance(raw_intent, str) else ""
+
+    payload: dict[str, Any] = {
+        "answer": answer,
+        "citations": citations,
+        "notices": notices,
+        "verify_passed": bool(state.get("verify_passed")),
+        "retry_count": retry_count,
+        "intent": intent,
+        "thread_id": thread_id,
+    }
+    trace_id = state.get("trace_id")
+    if isinstance(trace_id, str) and trace_id:
+        payload["trace_id"] = trace_id
+    return payload
+
+
+def build_error_payload(
+    code: str,
+    *,
+    error: BaseException | None = None,
+    message: str | None = None,
+) -> dict[str, Any]:
+    """构造 ``error`` 事件数据。
+
+    参数
+    ----
+    code:
+        错误码：``timeout`` 表示流式超时，``stream_error`` 表示图执行失败。
+    error:
+        可选异常对象；未传 ``message`` 时使用异常文本（截断到 500 字符）。
+    message:
+        可选的直接错误信息（同样截断）；优先于 ``error``。
+
+    返回
+    ----
+    dict[str, Any]
+        ``{"status": "error", "code": code, "message": "..."}``。
+    """
+    if message is None:
+        if error is not None:
+            text = str(error).strip() or type(error).__name__
+        else:
+            text = ""
+    else:
+        text = str(message).strip()
+    return {
+        "status": "error",
+        "code": code,
+        "message": _truncate_text(text, MAX_ERROR_MESSAGE_LENGTH),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 图获取与配置
+# ---------------------------------------------------------------------------
+
+
+def get_graph(request: Request) -> Any:
+    """从 FastAPI 应用状态中获取工作流图实例。
+
+    参数
+    ----
+    request:
+        当前请求；应用创建时（``create_app``）已把图实例挂在
+        ``app.state.graph``。
+
+    返回
+    ----
+    Any
+        已编译的 LangGraph 图或测试注入的假图对象。
+    """
+    return request.app.state.graph
+
+
+def _get_chat_settings(request: Request) -> Settings:
+    """读取应用当前生效配置（优先 ``app.state.settings``，回退全局 settings）。"""
+    current = getattr(request.app.state, "settings", None)
+    return current if current is not None else settings
+
+
+# ---------------------------------------------------------------------------
+# 流式执行：后台线程消费 graph.stream + 异步生成器发送 SSE
+# ---------------------------------------------------------------------------
+
+
+def _format_payload_exception(exc: BaseException) -> str:
+    """把图执行异常转换为单行错误文本（不含 traceback，截断长度）。"""
+    text = str(exc).strip() or type(exc).__name__
+    return _truncate_text(text, MAX_ERROR_MESSAGE_LENGTH)
+
+
+async def _stream_chat_events(
+    *,
+    request: Request,
+    graph: Any,
+    question: str,
+    thread_id: str,
+    timeout_seconds: float,
+    heartbeat_seconds: float,
+) -> AsyncIterator[str]:
+    """执行工作流并异步产出 SSE 文本块。
+
+    参数
+    ----
+    request:
+        FastAPI 请求对象，用于检测客户端断连（``request.is_disconnected()``）。
+    graph:
+        带 ``stream`` 与 ``get_state`` 方法的图对象；测试可注入假图。
+    question:
+        已校验的用户问题文本。
+    thread_id:
+        会话 ID；写入 LangGraph ``configurable.thread_id``。
+    timeout_seconds:
+        本次流式请求的最长持续时间（秒）。
+    heartbeat_seconds:
+        无事件时输出心跳注释的间隔（秒）。
+
+    生成
+    ----
+    str
+        SSE 文本块：``start`` / ``progress`` / ``answer`` / ``done`` /
+        ``error`` 事件或心跳注释行。
+
+    说明
+    ----
+    - 后台 daemon 线程执行同步 ``graph.stream(..., stream_mode="updates")``，
+      每个节点更新格式化为 ``progress`` 事件放入 asyncio 队列；
+    - 图正常结束后读取 ``graph.get_state(config)`` 的最终状态，发送一次
+      ``answer`` 与 ``done``；
+    - 图执行异常发送 ``error``（``code="stream_error"``）并结束；
+    - 客户端断连或超过 ``timeout_seconds`` 时设置 ``stop_event`` 并结束生成器；
+      超时会先发送 ``error``（``code="timeout"``）；
+    - 后台线程无法被强制终止，超时/断连后它在当前节点结束后自行退出，
+      期间不再向队列写入任何内容。
+    """
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[str | None] = asyncio.Queue()
+    stop_event = threading.Event()
+
+    def enqueue(item: str | None) -> None:
+        """线程安全地向队列放入 SSE 文本或结束哨兵。"""
+        if item is not None and stop_event.is_set():
+            return
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, item)
+        except RuntimeError:
+            # 事件循环已关闭（例如客户端已断开）：忽略后台线程的迟到写入。
+            return
+
+    def worker() -> None:
+        """后台线程入口：消费 graph.stream 并逐条转换为 SSE 事件。"""
+        stream_iterator: Any = None
+        try:
+            enqueue(
+                format_sse_event(
+                    "start",
+                    {"thread_id": thread_id},
+                )
+            )
+            if stop_event.is_set():
+                return
+
+            config = {"configurable": {"thread_id": thread_id}}
+            stream_iterator = graph.stream(
+                {"question": question},
+                config=config,
+                stream_mode="updates",
+            )
+            for chunk in stream_iterator:
+                if stop_event.is_set():
+                    break
+                if not isinstance(chunk, Mapping):
+                    continue
+                for node_name, update in chunk.items():
+                    if stop_event.is_set():
+                        break
+                    node = str(node_name)
+                    enqueue(
+                        format_sse_event(
+                            "progress",
+                            {
+                                "node": node,
+                                "status": "ok",
+                                "summary": summarize_node_update(
+                                    node,
+                                    update,
+                                ),
+                            },
+                        )
+                    )
+            if not stop_event.is_set():
+                snapshot = graph.get_state(config)
+                state = getattr(snapshot, "values", snapshot)
+                if not isinstance(state, Mapping):
+                    state = {}
+                enqueue(
+                    format_sse_event(
+                        "answer",
+                        build_answer_payload(state, thread_id=thread_id),
+                    )
+                )
+                enqueue(
+                    format_sse_event(
+                        "done",
+                        {"status": "ok", "thread_id": thread_id},
+                    )
+                )
+        except BaseException as exc:  # noqa: BLE001 - 后台线程异常需转成 SSE 错误事件
+            if not stop_event.is_set():
+                logger.warning(
+                    "Chat 流式执行失败（thread_id=%s）：%s: %s",
+                    thread_id,
+                    type(exc).__name__,
+                    _format_payload_exception(exc),
+                )
+                enqueue(
+                    format_sse_event(
+                        "error",
+                        build_error_payload("stream_error", error=exc),
+                    )
+                )
+        finally:
+            close = getattr(stream_iterator, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001 - 关闭生成器失败不影响清理
+                    pass
+            enqueue(None)
+
+    worker_thread = threading.Thread(
+        target=worker,
+        name=f"chat-stream-{thread_id}",
+        daemon=True,
+    )
+    worker_thread.start()
+
+    deadline = time.monotonic() + timeout_seconds
+    try:
+        while True:
+            if await request.is_disconnected():
+                stop_event.set()
+                break
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                stop_event.set()
+                yield format_sse_event(
+                    "error",
+                    build_error_payload(
+                        "timeout",
+                        message=(
+                            f"请求处理超时（timeout={timeout_seconds:g}s）"
+                        ),
+                    ),
+                )
+                break
+
+            wait_timeout = min(heartbeat_seconds, remaining)
+            try:
+                item = await asyncio.wait_for(
+                    queue.get(),
+                    timeout=wait_timeout,
+                )
+            except asyncio.TimeoutError:
+                if await request.is_disconnected():
+                    stop_event.set()
+                    break
+                if time.monotonic() >= deadline:
+                    stop_event.set()
+                    yield format_sse_event(
+                        "error",
+                        build_error_payload(
+                            "timeout",
+                            message=(
+                                f"请求处理超时（timeout={timeout_seconds:g}s）"
+                            ),
+                        ),
+                    )
+                    break
+                yield HEARTBEAT_COMMENT
+                continue
+
+            if item is None:
+                break
+            yield item
+    except asyncio.CancelledError:
+        # 客户端主动断开时 Starlette 可能取消生成器，确保通知后台线程停止。
+        stop_event.set()
+        raise
+    finally:
+        stop_event.set()
+
+
+# ---------------------------------------------------------------------------
+# 路由
+# ---------------------------------------------------------------------------
+
+
+router = APIRouter(tags=["chat"])
+
+
+@router.post("/chat")
+async def chat_stream(
+    request: Request,
+    payload: ChatRequest,
+) -> StreamingResponse:
+    """接收问题并以 SSE 流式返回处理进度与最终答案。
+
+    参数
+    ----
+    request:
+        FastAPI 请求对象，用于读取应用配置 / 图实例与检测客户端断连。
+    payload:
+        已校验的请求体（``question`` 必填，``thread_id`` 可选）。
+
+    返回
+    ----
+    StreamingResponse
+        ``text/event-stream`` 流式响应；事件格式见模块顶部说明。
+    """
+    chat_settings = _get_chat_settings(request)
+    graph = get_graph(request)
+    thread_id = payload.thread_id or generate_thread_id()
+
+    return StreamingResponse(
+        _stream_chat_events(
+            request=request,
+            graph=graph,
+            question=payload.question,
+            thread_id=thread_id,
+            timeout_seconds=chat_settings.chat_timeout_seconds,
+            heartbeat_seconds=chat_settings.chat_heartbeat_seconds,
+        ),
+        media_type=SSE_MEDIA_TYPE,
+        headers=dict(SSE_HEADERS),
+    )

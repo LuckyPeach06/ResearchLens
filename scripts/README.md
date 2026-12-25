@@ -25,9 +25,14 @@ python scripts/build_chunks.py
 ## API 服务
 
 ```bash
-# 启动 FastAPI 骨架（应用工厂、配置加载、/health）；启动方式与配置见 docs/api.md
+# 启动 FastAPI 服务（应用工厂、配置加载、/health、/chat SSE）；启动方式与配置见 docs/api.md
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 python -m app.main
+
+# SSE 流式问答（需要真实 LLM / 检索 / DuckDB 可用）
+curl -N -X POST http://127.0.0.1:8000/chat \
+  -H "Content-Type: application/json" \
+  -d '{"question": "贵州茅台 2024 年 ROE 是多少？"}'
 ```
 
 ## 演示脚本

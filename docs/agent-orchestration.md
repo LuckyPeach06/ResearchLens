@@ -261,14 +261,16 @@ verify ── 数字回查 + 引用校验
 | `tests/observe/test_trace.py` | Trace 表、会话、节点/工具 span、图链路与重试链路、CLI |
 | `tests/observe/test_usage.py` | LLM 用量表、费用计算、调用记录、按请求/节点聚合与 CLI |
 | `tests/observe/test_latency.py` | 端到端与节点级 P50/P95 聚合、统计窗口、异常耗时过滤与 CLI |
+| `tests/test_main.py`、`tests/test_chat.py` | FastAPI 骨架、`/health`、`/chat` SSE 事件流/心跳/超时/断连 |
 
 W7 结束时全量测试 1111 项通过；端到端与演示测试使用临时 DuckDB、mock 检索与 LLM，不访问真实外部服务。
 
 ### 6.2 当前边界与后续计划
 
-- **服务化/流式**：FastAPI 骨架已实现（`app/main.py` 应用工厂、配置加载、`/health` 与
-  `/`，`uvicorn app.main:app` / `python -m app.main` 启动，见 `docs/api.md`）；SSE 流式
-  输出（`/chat`）、会话 API、限流/超时重试与简单 UI 在后续 W10 任务实现；
+- **服务化/流式**：FastAPI 骨架与 `/chat` SSE 流式接口已实现（`app/main.py`、`app/api/chat.py`：
+  `start / progress / answer / done / error` 事件、心跳、断连与超时处理，见 `docs/api.md`）；
+  请求校验/限流/超时守卫、会话 API 与简单 UI 在后续 W10 任务实现；逐字 Token 流式与
+  流式 Trace 接入已分别记录为后续扩展任务；
 - **评测**：检索评测与端到端评测均已实现；端到端包含 20 题金标集、runner、LLM Judge、
   质量/延迟/Token/幻觉率指标与报告（见 `app/eval/e2e/README.md` 与 `app/eval/e2e/reports/report.md`）；
 - **可观测**：Tool 审计日志走 `researchlens.tool_audit` logger；Trace 记录与工具审计
