@@ -87,6 +87,15 @@ def _step_args(result: dict[str, Any], tool: str) -> dict[str, Any]:
     raise AssertionError(f"计划中未找到 act 工具：{tool}")
 
 
+def _step_args_list(result: dict[str, Any], tool: str) -> list[dict[str, Any]]:
+    """从解析结果的新计划中按顺序取出指定 act 工具的所有 args。"""
+    return [
+        step.get("args", {})
+        for step in result["plan"]
+        if step.get("step") == "act" and step.get("tool") == tool
+    ]
+
+
 # ---------------------------------------------------------------------------
 # 公司代码解析
 # ---------------------------------------------------------------------------
@@ -133,8 +142,8 @@ def test_parse_name_and_code_of_same_company_is_deduplicated():
     assert result["codes"] == ["601088"]
 
 
-def test_parse_multiple_companies_populates_codes_without_code():
-    """多家公司按出现顺序写入 codes，不写单一 code，也不给工具填 code。"""
+def test_parse_multiple_companies_expands_plan_steps_per_code():
+    """多家公司按出现顺序写入 codes，并把财务/指标步骤按公司展开。"""
     result = parse_params(
         {
             "question": "对比中国神华和贵州茅台的毛利率",
@@ -146,11 +155,87 @@ def test_parse_multiple_companies_populates_codes_without_code():
     assert result["codes"] == ["601088", "600519"]
     assert "code" not in result
 
-    calc_args = _step_args(result, "calc_metrics")
-    assert "code" not in calc_args
-    assert calc_args["metrics"] == ["gross_margin"]
-    assert calc_args["period"] == "2025-12-31"
-    assert _step_args(result, "get_financials") == {}
+    assert _step_args_list(result, "get_financials") == [
+        {"code": "601088"},
+        {"code": "600519"},
+    ]
+    assert _step_args_list(result, "calc_metrics") == [
+        {
+            "code": "601088",
+            "metrics": ["gross_margin"],
+            "period": "2025-12-31",
+        },
+        {
+            "code": "600519",
+            "metrics": ["gross_margin"],
+            "period": "2025-12-31",
+        },
+    ]
+    assert [(step["step"], step.get("tool")) for step in result["plan"]] == [
+        ("retrieve", "search_disclosures"),
+        ("act", "get_financials"),
+        ("act", "get_financials"),
+        ("act", "calc_metrics"),
+        ("act", "calc_metrics"),
+        ("compose", None),
+    ]
+
+
+def test_parse_three_companies_preserves_existing_args_and_forces_code():
+    """三家公司按顺序展开；已有 args 保留且 code 强制为当前公司。"""
+    plan = _fact_plan()
+    plan[2]["args"] = {
+        "metrics": ["pe"],
+        "period": "2023-12-31",
+        "code": "000001",
+    }
+
+    result = parse_params(
+        {
+            "question": (
+                "对比中国神华、贵州茅台和长江电力 2025 年的 ROE，"
+                "查询最近 6 期财务数据"
+            ),
+            "intent": "compare",
+            "plan": plan,
+        }
+    )
+
+    assert result["codes"] == ["601088", "600519", "600900"]
+    assert "code" not in result
+    assert _step_args_list(result, "get_financials") == [
+        {"code": "601088", "periods": 6},
+        {"code": "600519", "periods": 6},
+        {"code": "600900", "periods": 6},
+    ]
+    assert _step_args_list(result, "calc_metrics") == [
+        {
+            "code": "601088",
+            "metrics": ["pe"],
+            "period": "2023-12-31",
+        },
+        {
+            "code": "600519",
+            "metrics": ["pe"],
+            "period": "2023-12-31",
+        },
+        {
+            "code": "600900",
+            "metrics": ["pe"],
+            "period": "2023-12-31",
+        },
+    ]
+    step_tools = [(step["step"], step.get("tool")) for step in result["plan"]]
+    assert step_tools == [
+        ("retrieve", "search_disclosures"),
+        ("act", "get_financials"),
+        ("act", "get_financials"),
+        ("act", "get_financials"),
+        ("act", "calc_metrics"),
+        ("act", "calc_metrics"),
+        ("act", "calc_metrics"),
+        ("compose", None),
+    ]
 
 
 def test_parse_falls_back_to_state_code_when_question_has_no_company():

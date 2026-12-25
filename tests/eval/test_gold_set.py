@@ -5,7 +5,7 @@
 1. 20 条记录、ID 唯一且为 e01~e20、四类各 5 条；
 2. 必需字段类型、枚举值、数值有限性与容差合法性；
 3. 公司代码属于股票池、引用元数据格式合法；
-4. 公告题必须要求引用，选股题不要求引用；known_gap 恰好 2 条且属于对比题；
+4. 公告题必须要求引用，选股题不要求引用；known_gap 当前为 0 条（若出现必须属于对比题）；
 5. 本地 data/chunks 存在时校验所有 reference_citations 都能在 chunk 元数据定位。
 """
 
@@ -168,8 +168,7 @@ def test_category_contracts_and_citation_rules(gold_set):
             assert category == "对比", item_id
             assert item["expected_behavior"] == "answer", item_id
 
-    assert len(known_gap_ids) == 2
-    assert known_gap_ids == ["e19", "e20"]
+    assert known_gap_ids == []
 
 
 def test_reference_citations_exist_in_local_chunks(gold_set):

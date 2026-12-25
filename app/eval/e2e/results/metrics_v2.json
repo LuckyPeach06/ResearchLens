@@ -1,0 +1,134 @@
+{
+  "created_at": "2026-12-25T02:41:22+00:00",
+  "results_file": "app/eval/e2e/results/e2e_results_v5.json",
+  "judge_results_file": "app/eval/e2e/results/judge_results_v2.json",
+  "definitions": {
+    "quality": {
+      "source": "judge_results(records[].scores)",
+      "average": "judge_status=ok 记录的 weighted_total 均值（0-100）",
+      "pass_rule": "weighted_total >= 80 且 correctness >= 4",
+      "pass_rate_denominator": "全部配对题目（skip/error 记不合格）"
+    },
+    "latency": {
+      "source": "e2e_results(records[].elapsed_ms)",
+      "unit": "ms",
+      "statistics": [
+        "average_ms",
+        "p50_ms",
+        "p95_ms"
+      ],
+      "percentile_method": "linear_interpolation: rank=(n-1)*p/100"
+    },
+    "token": {
+      "source": "e2e_results(records[].usage)",
+      "unit": "tokens",
+      "per_question_rule": "total_tokens；缺失或为 0 时用 prompt_tokens + completion_tokens 兜底"
+    },
+    "hallucination": {
+      "source": "e2e_results(records[].verify_passed / verify_errors)",
+      "evaluable_rule": "status == ok 且答案为非空字符串",
+      "definition": "有效答案中 verify_passed 非 True 或 verify_errors 非空的题目占比"
+    }
+  },
+  "metrics": {
+    "quality": {
+      "average_weighted_total": 92.7,
+      "pass_rate": 0.95,
+      "pass_count": 19,
+      "total": 20,
+      "pass_threshold": {
+        "weighted_total": 80,
+        "correctness": 4
+      },
+      "average_correctness": 4.85,
+      "average_completeness": 4.7,
+      "average_citation": 4.0
+    },
+    "latency": {
+      "average_ms": 11681.21,
+      "p50_ms": 8146.69,
+      "p95_ms": 24446.11,
+      "count": 20
+    },
+    "token": {
+      "total_tokens": 109265,
+      "total_prompt_tokens": 83108,
+      "total_completion_tokens": 26157,
+      "average_tokens": 5463.25,
+      "average_prompt_tokens": 4155.4,
+      "average_completion_tokens": 1307.85,
+      "p95_tokens": 8843.05,
+      "count": 20
+    },
+    "hallucination": {
+      "hallucination_rate": 0.0,
+      "hallucination_count": 0,
+      "evaluable_count": 20,
+      "failed_ids": []
+    }
+  },
+  "auxiliary": {
+    "execution_success_count": 20,
+    "execution_success_rate": 1.0,
+    "judge_ok_count": 20,
+    "judge_coverage": 1.0,
+    "citation_hard_zero_count": 0,
+    "citation_hard_zero_rate": 0.0,
+    "low_correctness_count": 0,
+    "low_correctness_rate": 0.0
+  },
+  "quality_passed_ids": [
+    "e01",
+    "e02",
+    "e03",
+    "e04",
+    "e06",
+    "e07",
+    "e08",
+    "e09",
+    "e10",
+    "e11",
+    "e12",
+    "e13",
+    "e14",
+    "e15",
+    "e16",
+    "e17",
+    "e18",
+    "e19",
+    "e20"
+  ],
+  "quality_failed_ids": [
+    "e05"
+  ],
+  "verify_failed_ids": [],
+  "baseline": {
+    "is_baseline": false,
+    "source": "app/eval/e2e/results/metrics_v1.json",
+    "metrics": {
+      "quality_average_weighted_total": 82.4,
+      "quality_pass_rate": 0.8,
+      "latency_average_ms": 12261.11,
+      "latency_p50_ms": 7945.43,
+      "latency_p95_ms": 27813.72,
+      "token_total_tokens": 98978.0,
+      "token_average_tokens": 4948.9,
+      "token_p95_tokens": 8836.2,
+      "hallucination_rate": 0.0
+    }
+  },
+  "comparison_to_baseline": {
+    "baseline_source": "app/eval/e2e/results/metrics_v1.json",
+    "deltas": {
+      "quality_average_weighted_total": 10.3,
+      "quality_pass_rate": 0.15,
+      "latency_average_ms": -579.9,
+      "latency_p50_ms": 201.26,
+      "latency_p95_ms": -3367.61,
+      "token_total_tokens": 10287.0,
+      "token_average_tokens": 514.35,
+      "token_p95_tokens": 6.85,
+      "hallucination_rate": 0.0
+    }
+  }
+}

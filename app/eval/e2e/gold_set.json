@@ -1138,9 +1138,9 @@
     ],
     "reference_citations": [],
     "citation_required": false,
-    "known_gap": true,
+    "known_gap": false,
     "expected_behavior": "answer",
-    "notes": "当前 parse_params 对多公司问题只写 codes、不填充单公司 code，get_financials/calc_metrics 缺少 code 参数会失败，因此本链路预期无法正确完成跨公司对比；标准答案由本地 DuckDB 2025-12-31 指标计算。"
+    "notes": "多公司对比已支持：parse_params 将 get_financials/calc_metrics 按公司展开并各自填充 code，retrieve 按公司循环检索合并；标准答案由本地 DuckDB 2025-12-31 指标计算。"
   },
   {
     "id": "e20",
@@ -1177,8 +1177,8 @@
     ],
     "reference_citations": [],
     "citation_required": false,
-    "known_gap": true,
+    "known_gap": false,
     "expected_behavior": "answer",
-    "notes": "当前 parse_params 对多公司问题只写 codes、不填充单公司 code，get_financials/calc_metrics 缺少 code 参数会失败，因此本链路预期无法正确完成跨公司对比；标准答案由本地 DuckDB 2025-12-31 指标计算。"
+    "notes": "多公司对比已支持：parse_params 将 get_financials/calc_metrics 按公司展开并各自填充 code，retrieve 按公司循环检索合并；标准答案由本地 DuckDB 2025-12-31 指标计算。"
   }
 ]

@@ -169,6 +169,18 @@ def write_json(path: Path, data: Any) -> Path:
 # ---------------------------------------------------------------------------
 
 
+def test_display_path_uses_project_relative_path() -> None:
+    """仓库内路径展示为 app/... 相对路径，避免元数据路径缺少 app 前缀。"""
+    assert (
+        judge_module._display_path(judge_module.GOLD_SET_PATH)
+        == "app/eval/e2e/gold_set.json"
+    )
+    assert (
+        judge_module._display_path(judge_module.RESULTS_DIR / "metrics_v1.json")
+        == "app/eval/e2e/results/metrics_v1.json"
+    )
+
+
 def test_load_e2e_results_valid(tmp_path: Path) -> None:
     """合法的端到端结果可以读取。"""
     path = write_json(tmp_path / "results.json", {"results": [make_result()]})

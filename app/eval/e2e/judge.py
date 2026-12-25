@@ -46,8 +46,9 @@ E2E_PREFIX = "e2e_results_v"
 JUDGE_PREFIX = "judge_results_v"
 RESULT_SUFFIX = ".json"
 
-# 项目根目录，用于把仓库内路径展示成相对路径写入结果元数据。
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# 项目根目录（app/eval/e2e/judge.py 向上 4 层为仓库根），用于把仓库内路径
+# 展示成相对路径写入结果元数据。
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 # 默认金标集展示路径。
 DEFAULT_GOLD_SET_LABEL = "app/eval/e2e/gold_set.json"

@@ -110,12 +110,17 @@ verify ── 数字回查 + 引用校验
   `calc_metrics` 默认使用全部支持指标；
 - 筛选：解析中缀/后缀比较条件、数值与百分号、`limit`/`top N` 等；
 - 把解析结果填入 `plan` 中 `get_financials / calc_metrics / screen_stocks` 步骤的 `args`；
+- 多公司问题：按公司顺序把 `get_financials / calc_metrics` 的 act 步骤展开为每公司
+  一个独立步骤，各自填入 `args.code`；state 仍写 `codes`，不写单一 `code`；
 - **当前边界**：不解析中文数字，多年度区间/“近 N 年”不展开（交由后续多年度扩展）。
 
 ### 3.5 `retrieve`
 
 - 调用工具层 `search_disclosures(query, code, year, top_k=5)`（内部为 dense + BM25 + RRF + Rerank）；
 - 仅当 `time_scope.years` 是单一明确年份时，把年份下推为公告检索过滤条件；
+- 多公司问题（`codes` 去重后多于 1 个）时按公司顺序循环调用 `search_disclosures`，
+  透传各自 `code`，合并 docs 并按 `(code, doc_id, page, chunk_index, text)` 去重；
+  单公司/无多公司列表时保持原有单次检索；
 - `docs` 原样透传工具返回片段；`citations` 按 `(doc_id, page)` 去重并保留首次出现顺序，只保留
   `doc_id / code / company_name / report_year / page` 定位字段；
 - 问题缺失或检索为空时不伪造文档，返回空 `docs / citations` 并写入 `notices`；
@@ -126,20 +131,22 @@ verify ── 数字回查 + 引用校验
 - 只执行 `plan` 中 `step == "act"` 且工具名非空的步骤，按顺序通过工具注册表分发；
 - 每次调用生成一条 `ToolResult`：`tool / code / period / args / result / status / error / duration_ms`；
 - 单个步骤失败（参数错误、运行期异常、超时、未知工具）记录为 `status="error"`、`result=None`
-  并继续后续独立步骤；
+  并继续后续独立步骤；多公司展开后的 per-company 工具步骤也按该策略互不阻塞；
 - 所有 act 步骤结束后若有失败，在 `notices` 写入面向用户的汇总提示；完整错误只保留在
   `tool_results.error` 中；
 - 当前假设工具步骤相互独立，步骤间数据依赖与失败级联跳过尚未实现。
 
 ### 3.7 `compose`
 
-- 通过注册表渲染默认 `compose:v3` 模板，变量为：
+- 通过注册表渲染默认 `compose:v4` 模板，变量为：
   `question / assumption / memory_context / docs_context / tool_results / notices`；
 - `memory_context` 由 `memory_summary` + 更早轮次消息组成（`previous_turn_messages` 排除当前问题与
   重试草稿）；Prompt 明确约束“历史对话仅用于理解指代、用户偏好和时间口径，不得作为本轮数字或事实依据”；
 - `compose:v3` 在 v2 基础上约束展示精度：百分比类保留 2 位小数，倍数类至少保留 4 位有效数字
   （PB 小于 1 时保留 4 位小数），金额类优先沿用工具/公告原文单位、确需换算成亿元时核对数量级；
   verify 额外保留按答案书写精度的舍入半步容差（如 `0.18` 对应 `[0.175, 0.185)`）；
+- `compose:v4` 在 v3 基础上增加对比类问题要求：先列出各对象数值与口径，明确谁更高/更低，
+  同口径可相减时给出差值（如“高约 5.27 个百分点”），比较以工具同口径数据为准；
 - LLM 只生成结论正文；答案结构由代码按固定顺序拼装：
   `正文 → 口径说明（有 assumption 时）→ 提示（有 notices 时）→ 参考引用 → 免责声明`；
 - 引用编号严格等于 `citations` 下标 + 1，与 `docs_context` 标注、verify 引用校验一致；
@@ -179,7 +186,7 @@ verify ── 数字回查 + 引用校验
 | `template.py` | `PromptTemplate`（frozen dataclass）：元数据校验、自动解析 `{变量名}`、严格校验缺失/多余变量、渲染 |
 | `registry.py` | `PromptRegistry`：多版本注册、默认版本（首版自动默认，新版本不自动切换）、`set_default`、`render`、`diff` |
 | `router.py` | `ROUTER_V1`（name=`router`，version=`v1`） |
-| `compose.py` | `COMPOSE_V1` / `COMPOSE_V2` / `COMPOSE_V3`（v2 增加 `{memory_context}` 与历史使用约束；v3 增加按指标类型的展示精度规则，当前默认版本） |
+| `compose.py` | `COMPOSE_V1` / `COMPOSE_V2` / `COMPOSE_V3` / `COMPOSE_V4`（v2 增加 `{memory_context}` 与历史使用约束；v3 增加展示精度规则；v4 增加对比差值规则，当前默认版本） |
 | `memory.py` | `MEMORY_SUMMARY_V1`（name=`memory_summary`，version=`v1`） |
 | `__init__.py` | `default_registry` 装配、`render_prompt / get_template / diff_prompt / list_prompt_*` 便捷函数 |
 | `__main__.py` | 命令行：`python -m app.agent.prompts list / show / diff` |
@@ -190,8 +197,8 @@ verify ── 数字回查 + 引用校验
 - 旧版本模板保留不删除，新版本显式注册并通过 `set_default(name, version)` 切换默认版本；
 - 版本差异用 `difflib.unified_diff` 对比模板原文，便于配合评测判断改动效果；
 - 节点只调用 `render_prompt("router", ...)` / `render_prompt("compose", ...)`，不感知版本号；
-- 新增版本示例：在对应模块新增 `COMPOSE_V3 = PromptTemplate(...)` → 在 `__init__.py` 注册 →
-  需要时 `set_default("compose", "v3")`，节点代码无需修改。
+- 新增版本示例：在对应模块新增 `COMPOSE_V4 = PromptTemplate(...)` → 在 `__init__.py` 注册 →
+  需要时 `set_default("compose", "v4")`，节点代码无需修改。
 
 ## 5. 会话内记忆与多轮对话
 
@@ -257,6 +264,7 @@ W7 结束时全量测试 1111 项通过；端到端与演示测试使用临时 D
   限流/超时重试在前端与服务化阶段实现；
 - **评测**：当前只有检索评测；端到端金标集、LLM Judge、质量/延迟/token/幻觉率与成本报告在 W8 实现；
 - **可观测**：Tool 审计当前走 logging，Trace 持久化与 token/延迟看板在 W9 实现；
-- **工具与检索**：因子回测、工具步骤依赖级联跳过、多公司/多年度趋势展开尚未实现；
+- **工具与检索**：因子回测、工具步骤依赖级联跳过、多年度趋势展开尚未实现；多公司对比已支持
+  （参数解析按公司展开财务/指标步骤、检索按公司循环合并）；
 - **记忆**：会话内滚动摘要已实现；跨会话长期记忆（用户偏好/历史分析持久化）暂缓；
 - **安全**：`.env` 是唯一密钥位置，代码/文档/日志/测试不写入密钥。

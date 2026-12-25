@@ -1,0 +1,995 @@
+{
+  "gold_set": "app/eval/e2e/gold_set.json",
+  "results_file": "app/eval/e2e/results/e2e_results_v5.json",
+  "created_at": "2026-12-25T02:41:16+00:00",
+  "judge": {
+    "prompt_name": "judge",
+    "prompt_version": "v1",
+    "temperature": 0.0,
+    "rubric": {
+      "dimensions": [
+        "correctness",
+        "completeness",
+        "citation"
+      ],
+      "weights": {
+        "correctness": 0.5,
+        "completeness": 0.3,
+        "citation": 0.2
+      },
+      "max_score": 5,
+      "total_scale": 100
+    }
+  },
+  "summary": {
+    "total": 20,
+    "judged": 20,
+    "skipped": 0,
+    "failed": 0,
+    "average_scores": {
+      "correctness": 4.85,
+      "completeness": 4.7,
+      "citation": 4.0,
+      "weighted_total": 92.7
+    },
+    "total_tokens": 51301,
+    "total_elapsed_ms": 80483.692
+  },
+  "records": [
+    {
+      "id": "e01",
+      "category": "诊股",
+      "question": "分析中国神华 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB）。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 4,
+        "weighted_total": 96.0
+      },
+      "reasons": {
+        "correctness": "答案给出的ROE 10.32%、毛利率35.08%、营业收入2,949.16亿元及同比下降13.21%、归母净利润528.49亿元及同比下降5.30%、PE 15.23倍、PB约1.57倍均与金标参考一致，并正确指出营收和净利润承压。补充披露的加权平均ROE 12.76%与工具口径ROE有明确区分，不影响核心结论。",
+        "completeness": "覆盖了盈利能力、成长性和估值全部关键指标，并给出同比变化、压力判断及ROE口径差异；同时说明缺少同业估值和历史估值分位，口径与限制说明较完整。",
+        "citation": "引用标记均有效且未越界，覆盖了公告ROE、营业收入和净利润等内容，并与金标引用中的第9页、第303页重合；但估值指标未给出对应引用标记，且未覆盖金标中的第299页，引用覆盖略不完整。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          5,
+          1,
+          2,
+          3,
+          4
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225064293",
+            "page": 9
+          },
+          {
+            "doc_id": "1225064293",
+            "page": 303
+          }
+        ],
+        "reference_overlap_count": 2,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2185,
+        "completion_tokens": 1541,
+        "total_tokens": 3726
+      },
+      "elapsed_ms": 7223.812,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案给出的ROE 10.32%、毛利率35.08%、营业收入2,949.16亿元及同比下降13.21%、归母净利润528.49亿元及同比下降5.30%、PE 15.23倍、PB约1.57倍均与金标参考一致，并正确指出营收和净利润承压。补充披露的加权平均ROE 12.76%与工具口径ROE有明确区分，不影响核心结论。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"覆盖了盈利能力、成长性和估值全部关键指标，并给出同比变化、压力判断及ROE口径差异；同时说明缺少同业估值和历史估值分位，口径与限制说明较完整。\"\n  },\n  \"citation\": {\n    \"score\": 4,\n    \"reason\": \"引用标记均有效且未越界，覆盖了公告ROE、营业收入和净利润等内容，并与金标引用中的第9页、第303页重合；但估值指标未给出对应引用标记，且未覆盖金标中的第299页，引用覆盖略不完整。\"\n  }\n}"
+    },
+    {
+      "id": "e02",
+      "category": "诊股",
+      "question": "分析隆基绿能 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB），并说明其盈亏情况。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "关键结论与数字均与金标一致：处于亏损状态，ROE为-11.83%，毛利率0.81%，营业收入约703.47亿元且同比下降14.82%，净利润同比按工具口径为-25.29%，PE因亏损不可用，PB约2.54倍；对负基期口径也作了说明。",
+        "completeness": "完整覆盖盈亏情况、盈利能力、成长性、估值及综合结论，并说明PE不可用的原因、净利润同比受负基数影响及数据来源限制，关键要点无遗漏。",
+        "citation": "citation_required为false，不强制引用；答案未给出任何引用标记或来源，不存在伪造、越界或无关引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [],
+        "out_of_range_indices": [],
+        "valid_marker_present": false,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 0,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1746,
+        "completion_tokens": 695,
+        "total_tokens": 2441
+      },
+      "elapsed_ms": 3350.95,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"关键结论与数字均与金标一致：处于亏损状态，ROE为-11.83%，毛利率0.81%，营业收入约703.47亿元且同比下降14.82%，净利润同比按工具口径为-25.29%，PE因亏损不可用，PB约2.54倍；对负基期口径也作了说明。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"完整覆盖盈亏情况、盈利能力、成长性、估值及综合结论，并说明PE不可用的原因、净利润同比受负基数影响及数据来源限制，关键要点无遗漏。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"citation_required为false，不强制引用；答案未给出任何引用标记或来源，不存在伪造、越界或无关引用。\"}\n}"
+    },
+    {
+      "id": "e03",
+      "category": "诊股",
+      "question": "分析宁德时代 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB）。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 4,
+        "completeness": 4,
+        "citation": 4,
+        "weighted_total": 80.0
+      },
+      "reasons": {
+        "correctness": "核心财务与估值数字均正确：ROE 21.42%、毛利率26.27%、营收及增速、归母净利润及增速、PE和PB均与金标一致。但额外列出加权平均ROE 24.91%可能造成口径混淆，且未明确给出估值处于相对不低水平的结论，仅称无法判断相对高低，核心结论有轻微弱化。",
+        "completeness": "覆盖了盈利能力、成长性、PE/PB及主要口径限制，关键指标较完整；但遗漏了“估值相对不低”的估值判断以及公司代码300750的明示，属于少量次要缺失。",
+        "citation": "引用标记有效且无越界或伪造，所给文献包含金标引用中的第25页和第30页，相关性和覆盖基本有效；但未覆盖第14页，且毛利率、PE/PB等结论缺少正文内直接标注，覆盖略少。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          2,
+          1,
+          3,
+          4,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225002214",
+            "page": 25
+          },
+          {
+            "doc_id": "1225002214",
+            "page": 30
+          }
+        ],
+        "reference_overlap_count": 2,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2183,
+        "completion_tokens": 1799,
+        "total_tokens": 3982
+      },
+      "elapsed_ms": 7557.151,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 4,\n    \"reason\": \"核心财务与估值数字均正确：ROE 21.42%、毛利率26.27%、营收及增速、归母净利润及增速、PE和PB均与金标一致。但额外列出加权平均ROE 24.91%可能造成口径混淆，且未明确给出估值处于相对不低水平的结论，仅称无法判断相对高低，核心结论有轻微弱化。\"\n  },\n  \"completeness\": {\n    \"score\": 4,\n    \"reason\": \"覆盖了盈利能力、成长性、PE/PB及主要口径限制，关键指标较完整；但遗漏了“估值相对不低”的估值判断以及公司代码300750的明示，属于少量次要缺失。\"\n  },\n  \"citation\": {\n    \"score\": 4,\n    \"reason\": \"引用标记有效且无越界或伪造，所给文献包含金标引用中的第25页和第30页，相关性和覆盖基本有效；但未覆盖第14页，且毛利率、PE/PB等结论缺少正文内直接标注，覆盖略少。\"\n  }\n}"
+    },
+    {
+      "id": "e04",
+      "category": "诊股",
+      "question": "分析长江电力 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB）。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 4,
+        "completeness": 4,
+        "citation": 4,
+        "weighted_total": 80.0
+      },
+      "reasons": {
+        "correctness": "ROE、毛利率、营收及同比、归母净利润及同比、PE、PB 等关键数字均与金标一致，核心结论方向正确；但未明确给出“盈利能力稳定、成长性温和”的定性结论，且未在答案正文中列出证券代码 600900。",
+        "completeness": "覆盖了盈利能力、成长性和估值的主要指标，并说明了估值口径及缺少历史/同业估值数据的限制；但遗漏了标准答案中对盈利稳定性和成长性温和的总结性判断。",
+        "citation": "正文对 ROE、毛利率、营收和利润等使用了有效引用，引用来源与内容基本对应，且无越界或伪造；但 PE、PB 结论未直接标注引用，且未覆盖金标中的第 9 页，引用覆盖略少。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          4,
+          3,
+          2,
+          1,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225262036",
+            "page": 7
+          },
+          {
+            "doc_id": "1225262036",
+            "page": 10
+          },
+          {
+            "doc_id": "1225262036",
+            "page": 12
+          }
+        ],
+        "reference_overlap_count": 3,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2244,
+        "completion_tokens": 1027,
+        "total_tokens": 3271
+      },
+      "elapsed_ms": 6225.576,
+      "raw_response": "{\n  \"correctness\": {\"score\": 4, \"reason\": \"ROE、毛利率、营收及同比、归母净利润及同比、PE、PB 等关键数字均与金标一致，核心结论方向正确；但未明确给出“盈利能力稳定、成长性温和”的定性结论，且未在答案正文中列出证券代码 600900。\"},\n  \"completeness\": {\"score\": 4, \"reason\": \"覆盖了盈利能力、成长性和估值的主要指标，并说明了估值口径及缺少历史/同业估值数据的限制；但遗漏了标准答案中对盈利稳定性和成长性温和的总结性判断。\"},\n  \"citation\": {\"score\": 4, \"reason\": \"正文对 ROE、毛利率、营收和利润等使用了有效引用，引用来源与内容基本对应，且无越界或伪造；但 PE、PB 结论未直接标注引用，且未覆盖金标中的第 9 页，引用覆盖略少。\"}\n}"
+    },
+    {
+      "id": "e05",
+      "category": "诊股",
+      "question": "分析中芯国际 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB）。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 4,
+        "completeness": 4,
+        "citation": 3,
+        "weighted_total": 76.0
+      },
+      "reasons": {
+        "correctness": "核心指标与金标一致：ROE 3.34%、毛利率 21.62%、营收 673.23 亿元及同比 16.49%、归母净利润 50.41 亿元及同比 36.29%、PE 5.532 倍、PB 0.1849 倍均正确。结论总体正确，但只强调 ROE 绝对水平不高，未明确指出毛利率也偏低，且未写出股票代码 688981，属轻微遗漏。",
+        "completeness": "覆盖盈利能力、成长性和估值三个维度，关键数字齐全，并区分了工具口径与公告口径，也说明缺少同业估值数据。少量不足是未完整给出“毛利率与 ROE 均偏低”的标准结论，且缺少股票代码。",
+        "citation": "引用标记有效且未越界，ROE、毛利率、营收和利润等主要财务数据引用了与金标重合的第 8、9 页来源；但 PE、PB 等估值结论没有引用金标对应的第 189、190 页等来源，整体仅覆盖金标引用中的 2/6，引用覆盖明显不足，并包含与核心结论关联较弱的额外来源。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          1,
+          4,
+          2,
+          3,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225037057",
+            "page": 8
+          },
+          {
+            "doc_id": "1225037057",
+            "page": 9
+          }
+        ],
+        "reference_overlap_count": 2,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 3
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2403,
+        "completion_tokens": 1299,
+        "total_tokens": 3702
+      },
+      "elapsed_ms": 6798.663,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 4,\n    \"reason\": \"核心指标与金标一致：ROE 3.34%、毛利率 21.62%、营收 673.23 亿元及同比 16.49%、归母净利润 50.41 亿元及同比 36.29%、PE 5.532 倍、PB 0.1849 倍均正确。结论总体正确，但只强调 ROE 绝对水平不高，未明确指出毛利率也偏低，且未写出股票代码 688981，属轻微遗漏。\"\n  },\n  \"completeness\": {\n    \"score\": 4,\n    \"reason\": \"覆盖盈利能力、成长性和估值三个维度，关键数字齐全，并区分了工具口径与公告口径，也说明缺少同业估值数据。少量不足是未完整给出“毛利率与 ROE 均偏低”的标准结论，且缺少股票代码。\"\n  },\n  \"citation\": {\n    \"score\": 3,\n    \"reason\": \"引用标记有效且未越界，ROE、毛利率、营收和利润等主要财务数据引用了与金标重合的第 8、9 页来源；但 PE、PB 等估值结论没有引用金标对应的第 189、190 页等来源，整体仅覆盖金标引用中的 2/6，引用覆盖明显不足，并包含与核心结论关联较弱的额外来源。\"\n  }\n}"
+    },
+    {
+      "id": "e06",
+      "category": "选股",
+      "question": "找出 2025 年 ROE 大于 15% 的股票",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 3,
+        "weighted_total": 92.0
+      },
+      "reasons": {
+        "correctness": "答案列出的 5 只股票、代码及 ROE 数值均与金标参考一致，筛选口径明确为 2025-12-31，核心结论全部正确。",
+        "completeness": "完整覆盖宁德时代、贵州茅台、伊利股份、长江电力、紫金矿业 5 个必备标的，并给出代码、ROE 数值及口径，无关键遗漏。",
+        "citation": "本题不强制引用且不存在 hard_zero。所给引用仅覆盖宁德时代和贵州茅台，未覆盖伊利股份、长江电力、紫金矿业，覆盖明显不足；另有中国神华引用与本题列出的命中标的无关。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 3
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1829,
+        "completion_tokens": 975,
+        "total_tokens": 2804
+      },
+      "elapsed_ms": 4791.001,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案列出的 5 只股票、代码及 ROE 数值均与金标参考一致，筛选口径明确为 2025-12-31，核心结论全部正确。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"完整覆盖宁德时代、贵州茅台、伊利股份、长江电力、紫金矿业 5 个必备标的，并给出代码、ROE 数值及口径，无关键遗漏。\"\n  },\n  \"citation\": {\n    \"score\": 3,\n    \"reason\": \"本题不强制引用且不存在 hard_zero。所给引用仅覆盖宁德时代和贵州茅台，未覆盖伊利股份、长江电力、紫金矿业，覆盖明显不足；另有中国神华引用与本题列出的命中标的无关。\"\n  }\n}"
+    },
+    {
+      "id": "e07",
+      "category": "选股",
+      "question": "找出 2025 年毛利率大于 30% 且 PE 小于 30 的股票",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 3,
+        "weighted_total": 92.0
+      },
+      "reasons": {
+        "correctness": "答案给出的4只股票名称、代码、毛利率和PE均与金标参考完全一致，且明确按2025年口径筛选，核心结论与关键数字全部正确。",
+        "completeness": "完整覆盖了贵州茅台、伊利股份、长江电力、中国神华4个命中标的，并分别列示毛利率和PE，同时说明2025年筛选口径及投资风险限制。",
+        "citation": "citation_required为false，不强制引用；所列引用未越界或伪造，但仅覆盖贵州茅台和中国神华，未对应伊利股份和长江电力，且包含与本题结论无关的宁德时代来源，引用覆盖明显不足且部分关联较弱。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 3
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1994,
+        "completion_tokens": 604,
+        "total_tokens": 2598
+      },
+      "elapsed_ms": 3530.897,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"答案给出的4只股票名称、代码、毛利率和PE均与金标参考完全一致，且明确按2025年口径筛选，核心结论与关键数字全部正确。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"完整覆盖了贵州茅台、伊利股份、长江电力、中国神华4个命中标的，并分别列示毛利率和PE，同时说明2025年筛选口径及投资风险限制。\"},\n  \"citation\": {\"score\": 3, \"reason\": \"citation_required为false，不强制引用；所列引用未越界或伪造，但仅覆盖贵州茅台和中国神华，未对应伊利股份和长江电力，且包含与本题结论无关的宁德时代来源，引用覆盖明显不足且部分关联较弱。\"}\n}"
+    },
+    {
+      "id": "e08",
+      "category": "选股",
+      "question": "找出 2025 年营业收入同比大于 0 且净利润同比大于 0 的股票",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 2,
+        "weighted_total": 88.0
+      },
+      "reasons": {
+        "correctness": "答案完整且准确列出宁德时代、伊利股份、长江电力、紫金矿业、中芯国际五只股票及其代码，所有营业收入同比和净利润同比数字均与金标参考完全一致，并正确满足两项同比均大于0的条件。",
+        "completeness": "覆盖了全部命中股票、股票代码及两项同比数据，并明确说明筛选口径为2025年营业收入同比和净利润同比均大于0，关键要点齐全。",
+        "citation": "citation_required为false，引用并非强制，但答案仍给出了引用。所列5条引用中仅宁德时代年报与结论直接相关，其余4条均为中国神华年报，与最终列出的股票结论大多无关，且未覆盖伊利股份、长江电力、紫金矿业和中芯国际；引用未越界或伪造，hard_zero为false。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 2
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2147,
+        "completion_tokens": 624,
+        "total_tokens": 2771
+      },
+      "elapsed_ms": 3367.988,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"答案完整且准确列出宁德时代、伊利股份、长江电力、紫金矿业、中芯国际五只股票及其代码，所有营业收入同比和净利润同比数字均与金标参考完全一致，并正确满足两项同比均大于0的条件。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"覆盖了全部命中股票、股票代码及两项同比数据，并明确说明筛选口径为2025年营业收入同比和净利润同比均大于0，关键要点齐全。\"},\n  \"citation\": {\"score\": 2, \"reason\": \"citation_required为false，引用并非强制，但答案仍给出了引用。所列5条引用中仅宁德时代年报与结论直接相关，其余4条均为中国神华年报，与最终列出的股票结论大多无关，且未覆盖伊利股份、长江电力、紫金矿业和中芯国际；引用未越界或伪造，hard_zero为false。\"}\n}"
+    },
+    {
+      "id": "e09",
+      "category": "选股",
+      "question": "找出 2025 年 PE 小于 15 的股票",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 2,
+        "weighted_total": 88.0
+      },
+      "reasons": {
+        "correctness": "答案准确列出紫金矿业（601899）和中芯国际（688981），并给出 PE 1.7702 倍、5.5325 倍，与金标参考的 1.77 倍、5.53 倍在允许误差内，且明确采用 2025-12-31 口径。",
+        "completeness": "完整覆盖命中股票、股票代码、对应 PE 数值及报告期口径，关键要点无遗漏。",
+        "citation": "引用并非强制，但答案给出的 5 条引用中有 3 条指向与结论无关的宁德时代，且未为紫金矿业提供引用，中芯国际的引用与 PE 结论关联也较弱，整体引用大多无效或仅弱相关。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 2
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1602,
+        "completion_tokens": 897,
+        "total_tokens": 2499
+      },
+      "elapsed_ms": 4197.492,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"答案准确列出紫金矿业（601899）和中芯国际（688981），并给出 PE 1.7702 倍、5.5325 倍，与金标参考的 1.77 倍、5.53 倍在允许误差内，且明确采用 2025-12-31 口径。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"完整覆盖命中股票、股票代码、对应 PE 数值及报告期口径，关键要点无遗漏。\"},\n  \"citation\": {\"score\": 2, \"reason\": \"引用并非强制，但答案给出的 5 条引用中有 3 条指向与结论无关的宁德时代，且未为紫金矿业提供引用，中芯国际的引用与 PE 结论关联也较弱，整体引用大多无效或仅弱相关。\"}\n}"
+    },
+    {
+      "id": "e10",
+      "category": "选股",
+      "question": "找出 2025 年 ROE 大于 10% 且 PB 小于 3 的股票",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 4,
+        "citation": 2,
+        "weighted_total": 82.0
+      },
+      "reasons": {
+        "correctness": "答案准确命中中国神华（601088）和紫金矿业（601899），股票代码、ROE 与 PB 数值均与金标一致；PB 的 1.5716 与 0.4940 为正常精度差异，均在容忍范围内。",
+        "completeness": "完整列出了两只符合条件的股票及其 ROE、PB，并明确筛选条件；但未进一步说明 2025-12-31 这一具体计算口径及筛选范围等限制，存在轻微口径说明不足。",
+        "citation": "citation_required 为 false，不强制引用；但所给引用中仅中国神华年报与结论相关，宁德时代和中芯国际等多数来源与所选股票或结论无关，且紫金矿业没有对应引用，整体相关性明显不足。未触发 hard_zero。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 2
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1730,
+        "completion_tokens": 1071,
+        "total_tokens": 2801
+      },
+      "elapsed_ms": 5184.65,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案准确命中中国神华（601088）和紫金矿业（601899），股票代码、ROE 与 PB 数值均与金标一致；PB 的 1.5716 与 0.4940 为正常精度差异，均在容忍范围内。\"\n  },\n  \"completeness\": {\n    \"score\": 4,\n    \"reason\": \"完整列出了两只符合条件的股票及其 ROE、PB，并明确筛选条件；但未进一步说明 2025-12-31 这一具体计算口径及筛选范围等限制，存在轻微口径说明不足。\"\n  },\n  \"citation\": {\n    \"score\": 2,\n    \"reason\": \"citation_required 为 false，不强制引用；但所给引用中仅中国神华年报与结论相关，宁德时代和中芯国际等多数来源与所选股票或结论无关，且紫金矿业没有对应引用，整体相关性明显不足。未触发 hard_zero。\"\n  }\n}"
+    },
+    {
+      "id": "e11",
+      "category": "公告",
+      "question": "中国神华 2025 年商品煤产量是多少？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案给出的商品煤产量为332.1百万吨（3.321亿吨），与金标参考及期望数字完全一致；未提及同比下降约1.7%属于可补充信息，不影响核心结论正确性。",
+        "completeness": "问题仅询问2025年商品煤产量，答案已准确、完整地回答产量数据，并同时给出百万吨和亿吨两种单位；同比变化为可选补充要点，缺失不构成明显遗漏。",
+        "citation": "答案使用了有效的[n]引用标记，引用来源均属于结果引用列表且对应中国神华2025年年度报告相关页码，与产量结论相关；自动引用检查显示无越界、无伪造，hard_zero为false。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          2,
+          3,
+          5,
+          1,
+          4
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225064293",
+            "page": 16
+          },
+          {
+            "doc_id": "1225064293",
+            "page": 19
+          },
+          {
+            "doc_id": "1225064293",
+            "page": 21
+          },
+          {
+            "doc_id": "1225064293",
+            "page": 46
+          },
+          {
+            "doc_id": "1225064293",
+            "page": 303
+          }
+        ],
+        "reference_overlap_count": 5,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1728,
+        "completion_tokens": 568,
+        "total_tokens": 2296
+      },
+      "elapsed_ms": 3160.694,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案给出的商品煤产量为332.1百万吨（3.321亿吨），与金标参考及期望数字完全一致；未提及同比下降约1.7%属于可补充信息，不影响核心结论正确性。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"问题仅询问2025年商品煤产量，答案已准确、完整地回答产量数据，并同时给出百万吨和亿吨两种单位；同比变化为可选补充要点，缺失不构成明显遗漏。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"答案使用了有效的[n]引用标记，引用来源均属于结果引用列表且对应中国神华2025年年度报告相关页码，与产量结论相关；自动引用检查显示无越界、无伪造，hard_zero为false。\"\n  }\n}"
+    },
+    {
+      "id": "e12",
+      "category": "公告",
+      "question": "贵州茅台 2025 年茅台酒产品的营业收入是多少？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 4,
+        "weighted_total": 96.0
+      },
+      "reasons": {
+        "correctness": "答案给出的茅台酒产品营业收入为 146,499,906,480.49 元，约 1,465.00 亿元，与金标期望数字完全一致；未补充毛利率，但该项为可补充信息，不影响核心正确性。",
+        "completeness": "完整回答了题目所问的营业收入，并同时给出精确金额和亿元换算，覆盖全部必需要点；毛利率仅为可选补充，缺失不构成明显遗漏。",
+        "citation": "正文使用 [2][4] 引用，分别对应结果引用中的第 18 页和第 10 页，均属于金标参考来源且与营业收入结论相关；未覆盖金标中的第 107 页，引用覆盖略少，但整体有效准确。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          2,
+          4,
+          1,
+          3,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225114741",
+            "page": 10
+          },
+          {
+            "doc_id": "1225114741",
+            "page": 18
+          }
+        ],
+        "reference_overlap_count": 2,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1605,
+        "completion_tokens": 625,
+        "total_tokens": 2230
+      },
+      "elapsed_ms": 3273.954,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"答案给出的茅台酒产品营业收入为 146,499,906,480.49 元，约 1,465.00 亿元，与金标期望数字完全一致；未补充毛利率，但该项为可补充信息，不影响核心正确性。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"完整回答了题目所问的营业收入，并同时给出精确金额和亿元换算，覆盖全部必需要点；毛利率仅为可选补充，缺失不构成明显遗漏。\"},\n  \"citation\": {\"score\": 4, \"reason\": \"正文使用 [2][4] 引用，分别对应结果引用中的第 18 页和第 10 页，均属于金标参考来源且与营业收入结论相关；未覆盖金标中的第 107 页，引用覆盖略少，但整体有效准确。\"}\n}"
+    },
+    {
+      "id": "e13",
+      "category": "公告",
+      "question": "宁德时代 2025 年研发投入占营业收入的比例是多少？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案明确给出2025年宁德时代研发投入占营业收入比例为5.23%，与金标关键数字完全一致；补充的研发投入金额未与金标冲突。",
+        "completeness": "已完整回答题目所问的2025年研发投入占营业收入比例，并给出研发投入金额及年报页码来源；未列2024年对比不影响本题核心要求的完整性。",
+        "citation": "citation_required为true，答案使用[1]引用，且对应结果引用为宁德时代《2025年年度报告》第30页（doc_id: 1225002214），与金标参考引用完全一致；无越界或伪造引用。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225002214",
+            "page": 30
+          }
+        ],
+        "reference_overlap_count": 1,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1502,
+        "completion_tokens": 639,
+        "total_tokens": 2141
+      },
+      "elapsed_ms": 3539.028,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案明确给出2025年宁德时代研发投入占营业收入比例为5.23%，与金标关键数字完全一致；补充的研发投入金额未与金标冲突。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"已完整回答题目所问的2025年研发投入占营业收入比例，并给出研发投入金额及年报页码来源；未列2024年对比不影响本题核心要求的完整性。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required为true，答案使用[1]引用，且对应结果引用为宁德时代《2025年年度报告》第30页（doc_id: 1225002214），与金标参考引用完全一致；无越界或伪造引用。\"\n  }\n}"
+    },
+    {
+      "id": "e14",
+      "category": "公告",
+      "question": "长江电力 2025 年境内六座流域梯级电站发电量是多少？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 4,
+        "weighted_total": 96.0
+      },
+      "reasons": {
+        "correctness": "答案准确给出 2025 年境内六座流域梯级电站发电量 3071.94 亿千瓦时和同比增长 3.82%，与金标关键数字一致；补充同比增加 112.90 亿千瓦时未见与标准答案冲突。",
+        "completeness": "完整覆盖金标要求的两项关键要点：发电量及同比增长率，并补充了同比增加量，口径与问题要求一致。",
+        "citation": "正文使用 [1][2] 引用，所对应第 12 页和第 9 页均在参考引用中且与结论相关，引用有效；但金标参考还包含第 10 页未覆盖，且引用列表另列第 11、27 页，正文未明确对应使用，覆盖与标注略不精确。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225262036",
+            "page": 9
+          },
+          {
+            "doc_id": "1225262036",
+            "page": 12
+          }
+        ],
+        "reference_overlap_count": 2,
+        "result_citation_count": 4,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1571,
+        "completion_tokens": 644,
+        "total_tokens": 2215
+      },
+      "elapsed_ms": 3044.609,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案准确给出 2025 年境内六座流域梯级电站发电量 3071.94 亿千瓦时和同比增长 3.82%，与金标关键数字一致；补充同比增加 112.90 亿千瓦时未见与标准答案冲突。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"完整覆盖金标要求的两项关键要点：发电量及同比增长率，并补充了同比增加量，口径与问题要求一致。\"\n  },\n  \"citation\": {\n    \"score\": 4,\n    \"reason\": \"正文使用 [1][2] 引用，所对应第 12 页和第 9 页均在参考引用中且与结论相关，引用有效；但金标参考还包含第 10 页未覆盖，且引用列表另列第 11、27 页，正文未明确对应使用，覆盖与标注略不精确。\"\n  }\n}"
+    },
+    {
+      "id": "e15",
+      "category": "公告",
+      "question": "截至 2025 年底，中芯国际累计申请了多少件专利？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 4,
+        "citation": 5,
+        "weighted_total": 94.0
+      },
+      "reasons": {
+        "correctness": "核心结论和关键数字正确：明确回答截至2025年底累计申请专利20,403件，与金标期望数字一致；未出现公司代码或名单错误。",
+        "completeness": "已完整覆盖问题直接要求的累计申请专利数量，并补充说明披露口径中的数字差异；但未提及金标中可补充的累计授权专利14,511件，属于次要遗漏。",
+        "citation": "使用了[n]引用标记，核心结论[1]准确对应参考引用doc_id 1225037057第80页；其余引用均在结果列表范围内且与补充说明相关，无越界或伪造。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          1,
+          3,
+          2,
+          4,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225037057",
+            "page": 80
+          }
+        ],
+        "reference_overlap_count": 1,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1554,
+        "completion_tokens": 863,
+        "total_tokens": 2417
+      },
+      "elapsed_ms": 4892.342,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"核心结论和关键数字正确：明确回答截至2025年底累计申请专利20,403件，与金标期望数字一致；未出现公司代码或名单错误。\"},\n  \"completeness\": {\"score\": 4, \"reason\": \"已完整覆盖问题直接要求的累计申请专利数量，并补充说明披露口径中的数字差异；但未提及金标中可补充的累计授权专利14,511件，属于次要遗漏。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"使用了[n]引用标记，核心结论[1]准确对应参考引用doc_id 1225037057第80页；其余引用均在结果列表范围内且与补充说明相关，无越界或伪造。\"}\n}"
+    },
+    {
+      "id": "e16",
+      "category": "对比",
+      "question": "对比中国神华 2025 年的毛利率和 ROE，哪个更高？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案给出的毛利率35.08%、ROE 10.32%及两者相差约24.76个百分点均与金标一致，并明确得出毛利率更高的结论。",
+        "completeness": "完整覆盖了毛利率、ROE两个关键数字、比较结论以及差值口径，关键要点无遗漏。",
+        "citation": "citation_required为false，引用不是强制要求；答案所列引用均为中国神华2025年年报来源，未出现越界或伪造引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1543,
+        "completion_tokens": 368,
+        "total_tokens": 1911
+      },
+      "elapsed_ms": 2034.243,
+      "raw_response": "{\"correctness\":{\"score\":5,\"reason\":\"答案给出的毛利率35.08%、ROE 10.32%及两者相差约24.76个百分点均与金标一致，并明确得出毛利率更高的结论。\"},\"completeness\":{\"score\":5,\"reason\":\"完整覆盖了毛利率、ROE两个关键数字、比较结论以及差值口径，关键要点无遗漏。\"},\"citation\":{\"score\":5,\"reason\":\"citation_required为false，引用不是强制要求；答案所列引用均为中国神华2025年年报来源，未出现越界或伪造引用。\"}}"
+    },
+    {
+      "id": "e17",
+      "category": "对比",
+      "question": "对比宁德时代 2025 年营业收入同比和净利润同比，哪个增速更高？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案给出的营业收入同比17.04%、净利润同比42.28%以及净利润增速更高、高出约25.24个百分点的结论，均与标准答案和期望数字完全一致。",
+        "completeness": "答案完整覆盖两项同比数据、增速高低比较及约25.24个百分点的差距，关键要点无遗漏。",
+        "citation": "本题不强制引用；答案虽给出引用，但所标引的[2]对应结果引用列表中的宁德时代2025年年报第11页，未出现越界或伪造引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          2,
+          1,
+          3,
+          4,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1541,
+        "completion_tokens": 420,
+        "total_tokens": 1961
+      },
+      "elapsed_ms": 2262.475,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案给出的营业收入同比17.04%、净利润同比42.28%以及净利润增速更高、高出约25.24个百分点的结论，均与标准答案和期望数字完全一致。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"答案完整覆盖两项同比数据、增速高低比较及约25.24个百分点的差距，关键要点无遗漏。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"本题不强制引用；答案虽给出引用，但所标引的[2]对应结果引用列表中的宁德时代2025年年报第11页，未出现越界或伪造引用。\"\n  }\n}"
+    },
+    {
+      "id": "e18",
+      "category": "对比",
+      "question": "对比隆基绿能 2025 年的毛利率和 ROE，哪个更高？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 4,
+        "citation": 5,
+        "weighted_total": 94.0
+      },
+      "reasons": {
+        "correctness": "答案准确给出隆基绿能2025年毛利率0.81%和ROE -11.83%，并正确判断毛利率高于ROE、约高12.64个百分点，关键数字与结论均与金标一致。",
+        "completeness": "答案完整覆盖了两个核心指标及对比结果和差额，但未进一步指出两者均反映整体盈利能力偏弱这一关键定性结论，属于轻微遗漏。",
+        "citation": "citation_required为false，答案未使用引用不扣分，也未出现伪造、越界或无关引用；自动引用检查显示hard_zero为false。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [],
+        "out_of_range_indices": [],
+        "valid_marker_present": false,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 0,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1213,
+        "completion_tokens": 303,
+        "total_tokens": 1516
+      },
+      "elapsed_ms": 1975.253,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案准确给出隆基绿能2025年毛利率0.81%和ROE -11.83%，并正确判断毛利率高于ROE、约高12.64个百分点，关键数字与结论均与金标一致。\"\n  },\n  \"completeness\": {\n    \"score\": 4,\n    \"reason\": \"答案完整覆盖了两个核心指标及对比结果和差额，但未进一步指出两者均反映整体盈利能力偏弱这一关键定性结论，属于轻微遗漏。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required为false，答案未使用引用不扣分，也未出现伪造、越界或无关引用；自动引用检查显示hard_zero为false。\"\n  }\n}"
+    },
+    {
+      "id": "e19",
+      "category": "对比",
+      "question": "对比中国神华和长江电力 2025 年的 ROE，谁更高？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案准确给出中国神华 ROE 10.32%、长江电力 ROE 15.59%，并正确判断长江电力更高，差距约 5.27 个百分点，核心结论和关键数字均与金标一致。",
+        "completeness": "覆盖两家公司 2025 年 ROE、高低比较及差距，并补充了 ROE 计算口径和净利润、净资产数据，说明较完整。",
+        "citation": "citation_required 为 false，引用不是强制要求；答案列出的 10 条引用均在公司、年份和结果列表范围内，与中国神华及长江电力 2025 年年报相关，未发现伪造或越界引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 10,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2019,
+        "completion_tokens": 453,
+        "total_tokens": 2472
+      },
+      "elapsed_ms": 2252.22,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"答案准确给出中国神华 ROE 10.32%、长江电力 ROE 15.59%，并正确判断长江电力更高，差距约 5.27 个百分点，核心结论和关键数字均与金标一致。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"覆盖两家公司 2025 年 ROE、高低比较及差距，并补充了 ROE 计算口径和净利润、净资产数据，说明较完整。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"citation_required 为 false，引用不是强制要求；答案列出的 10 条引用均在公司、年份和结果列表范围内，与中国神华及长江电力 2025 年年报相关，未发现伪造或越界引用。\"}\n}"
+    },
+    {
+      "id": "e20",
+      "category": "对比",
+      "question": "对比隆基绿能和五粮液 2025 年的毛利率，谁更高？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案给出的隆基绿能 2025 年毛利率 0.81%、五粮液 77.54%均与金标一致，并正确判断五粮液更高、二者相差约 76.73 个百分点；核心结论和关键数字全部正确。",
+        "completeness": "答案完整覆盖两家公司毛利率、谁更高以及相差约 76.73 个百分点等全部关键要点，并说明了按“毛利/营业收入”口径计算。",
+        "citation": "citation_required 为 false，无需强制引用；答案未给出引用，也不存在伪造、越界或无关引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [],
+        "out_of_range_indices": [],
+        "valid_marker_present": false,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 0,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1186,
+        "completion_tokens": 361,
+        "total_tokens": 1547
+      },
+      "elapsed_ms": 1820.694,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案给出的隆基绿能 2025 年毛利率 0.81%、五粮液 77.54%均与金标一致，并正确判断五粮液更高、二者相差约 76.73 个百分点；核心结论和关键数字全部正确。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"答案完整覆盖两家公司毛利率、谁更高以及相差约 76.73 个百分点等全部关键要点，并说明了按“毛利/营业收入”口径计算。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required 为 false，无需强制引用；答案未给出引用，也不存在伪造、越界或无关引用。\"\n  }\n}"
+    }
+  ]
+}

@@ -14,7 +14,7 @@
 | 诊股 | 5 | 中国神华、隆基绿能、宁德时代、长江电力、中芯国际 | 基于 2025-12-31 财务指标做盈利能力、成长性与估值分析；隆基绿能覆盖亏损公司边界 |
 | 选股 | 5 | 本地 DuckDB 9 家公司 | 显式 2025 年口径，覆盖 ROE、毛利率、营收同比、净利润同比、PE、PB 单/双条件筛选 |
 | 公告 | 5 | 5 家 2025 年年报语料公司 | 中国神华、贵州茅台、宁德时代、长江电力、中芯国际各 1 个年报事实题，要求引用页码可定位 |
-| 对比 | 5 | 单公司指标对比 3 + 跨公司对比 2 | 前 3 题当前链路可作答；后 2 题标注 `known_gap=true`，用于暴露多公司对比尚未实现 |
+| 对比 | 5 | 单公司指标对比 3 + 跨公司对比 2 | 5 题均可作答；跨公司对比由 `parse_params` 按公司展开工具步骤、`retrieve` 按公司检索合并，`compose:v4` 要求给出对比差值 |
 
 本地 DuckDB 当前覆盖的 9 家公司：
 `000858 五粮液`、`300750 宁德时代`、`600519 贵州茅台`、`600887 伊利股份`、
@@ -44,7 +44,7 @@
 | `expected_numbers` | list[dict] | 确定性核对用的关键数值：`label`、`value`、`unit`、`tolerance_relative` |
 | `reference_citations` | list[dict] | 可接受的引用定位：`doc_id`、正整数 `page` |
 | `citation_required` | bool | 答案是否必须包含有效引用 |
-| `known_gap` | bool | 当前链路已知短板题（目前为 2 道跨公司对比） |
+| `known_gap` | bool | 当前链路已知短板题（当前无；字段保留用于后续标记能力边界题） |
 | `expected_behavior` | str | `answer` 或 `degrade`；本标准答案均按 `answer` 编写 |
 | `notes` | str | 口径、数据来源与已知限制说明 |
 
@@ -57,10 +57,10 @@
   要求答案引用至少命中其中一个 `(doc_id, page)`。
 - 选股题以 `expected_codes` 为确定性核对主字段，`expected_numbers` 记录命中公司对应
   指标值；不要求引用。
-- 跨公司对比题 `e19`、`e20` 的 `known_gap=true`：当前 `parse_params` 对多公司问题只写
-  `codes`、不填充单公司 `code`，`get_financials` / `calc_metrics` 缺少 `code` 参数会失败，
-  因此当前链路预期无法正确完成跨公司对比；标准答案仍按 DuckDB 指标结果编写，评测时
-  如实记录失败与原因。
+- 跨公司对比题 `e19`（中国神华 vs 长江电力 ROE）、`e20`（隆基绿能 vs 五粮液毛利率）
+  已支持多公司对比：`parse_params` 将 `get_financials` / `calc_metrics` 按公司展开并
+  各自填充 `code`，`retrieve` 按公司循环检索合并，`compose:v4` 要求列出双方数值并给出
+  差值；标准答案由 DuckDB 2025-12-31 指标计算，当前两道题的 `known_gap` 均为 `false`。
 
 ## 3. 标准答案口径与维护
 
@@ -282,7 +282,7 @@ python -m pytest tests/eval/test_e2e_metrics.py -q
 ```
 
 结构校验测试检查：20 条、四类各 5 条、ID/字段类型与枚举、公司代码属于股票池、
-数值有限、`citation_required` 与引用一致、`known_gap` 数量与类别；本地
+数值有限、`citation_required` 与引用一致、`known_gap` 约束（当前 0 条）；本地
 `data/chunks` 存在时还会校验所有 `reference_citations` 的 `(doc_id, page)` 能在
 chunk 元数据中定位。runner 测试覆盖金标集读取校验、子集过滤、单题字段提取与异常
 捕获、批量隔离执行、版本化结果写入与命令行入口；Judge 测试覆盖引用硬门槛、加权分、

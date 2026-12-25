@@ -1,6 +1,6 @@
 {
   "gold_set": "app/eval/e2e/gold_set.json",
-  "results_file": "eval/e2e/results/e2e_results_v4.json",
+  "results_file": "app/eval/e2e/results/e2e_results_v4.json",
   "created_at": "2026-12-25T02:00:23+00:00",
   "judge": {
     "prompt_name": "judge",

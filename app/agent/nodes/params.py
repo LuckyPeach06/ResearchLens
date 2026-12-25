@@ -7,11 +7,13 @@
 2. ``time_scope``：解析显式年份/报告期，未指定时间时按投研默认口径取
    最新年报期，并在 ``assumption`` 中记录口径说明；
 3. ``plan``：给 planner 生成的 ``act`` 步骤补齐 ``args``（``get_financials``、
-   ``calc_metrics``、``screen_stocks``），供 act 节点直接调用工具。
+   ``calc_metrics``、``screen_stocks``），供 act 节点直接调用工具；多公司对比
+   问题会把 ``get_financials`` / ``calc_metrics`` 按公司展开为多个 act 步骤，
+   每个步骤带各自的公司 ``code``。
 
 当前阶段采用确定性规则解析，不调用 LLM；无法识别的字段保持缺失，
-由后续工具参数校验失败后在 act 节点记录并降级。多公司循环执行和多年度
-趋势展开不在本节点处理，留给后续多公司/多年度扩展。
+由后续工具参数校验失败后在 act 节点记录并降级。多年度趋势展开不在本节点
+处理，留给后续多年度扩展。
 """
 
 from __future__ import annotations
@@ -64,6 +66,10 @@ _RATIO_METRICS = frozenset(
         "profit_yoy",
     }
 )
+
+# 支持按公司展开为多个 act 步骤的工具：它们都以单公司 code 为必需参数。
+# 多公司问题会为每家公司复制一份步骤，各自填入对应 code，由 act 顺序执行。
+_MULTI_COMPANY_TOOLS = frozenset({"get_financials", "calc_metrics"})
 
 # 筛选比较词到工具层比较符的映射。
 _OPERATOR_MAP: dict[str, str] = {
@@ -611,21 +617,22 @@ def _build_tool_args(
 def _fill_plan_args(
     plan: list[PlanStep] | None,
     *,
-    code: str | None,
+    codes: list[str],
     metrics: list[str],
     period: str | None,
     filters: list[dict[str, Any]],
     limit: int | None,
     periods: int | None,
 ) -> list[PlanStep]:
-    """为计划中的 act 步骤补齐工具调用参数，返回新的计划列表。
+    """为计划中的 act 步骤补齐工具调用参数，并在多公司时按公司展开步骤。
 
     参数
     ----
     plan:
         planner 生成的计划步骤列表；可能为空或 None。
-    code:
-        单一公司代码；存在多家公司或未识别时为 None。
+    codes:
+        解析出的公司代码列表：仅 1 个时按单公司填充；多个时对
+        ``_MULTI_COMPANY_TOOLS`` 中的工具按公司逐个展开 act 步骤。
     metrics:
         标准指标名列表。
     period:
@@ -641,30 +648,81 @@ def _fill_plan_args(
     ----
     list[PlanStep]
         深拷贝后的新计划列表。仅对 ``step == "act"`` 且工具名可识别的
-        步骤补充/合并 ``args``；已有 ``args`` 中的字段优先于解析结果。
-        不修改传入的计划和步骤字典。
+        步骤补充/合并 ``args``；已有 ``args`` 中的非 ``code`` 字段优先于
+        解析结果。
+
+    说明
+    ----
+    - 单公司（或未识别公司）时保持原有行为：只填单个 ``code``（未识别时
+      不填 ``code``），不改变计划步骤数量；
+    - 多公司时，对 ``get_financials`` / ``calc_metrics`` 每个原步骤按
+      ``codes`` 顺序展开为多个步骤，每个步骤独立填入当前公司 ``code``，
+      其余参数（指标、报告期、已有 args）一致；``code`` 字段始终以当前
+      展开公司为准，避免原步骤中的旧 code 覆盖；
+    - 非 act 步骤、未知工具、``screen_stocks`` 等不展开；
+    - 不修改传入的计划和步骤字典。
     """
+    normalized_codes: list[str] = []
+    for item in codes:
+        if not isinstance(item, str):
+            continue
+        stripped = item.strip()
+        if stripped and stripped not in normalized_codes:
+            normalized_codes.append(stripped)
+
+    single_code = (
+        normalized_codes[0] if len(normalized_codes) == 1 else None
+    )
     updated_plan: list[PlanStep] = []
+
     for step in plan or []:
         new_step = deepcopy(step)
         tool = new_step.get("tool")
-        if new_step.get("step") == "act" and isinstance(tool, str):
-            parsed_args = _build_tool_args(
-                tool,
-                code=code,
-                metrics=metrics,
-                period=period,
-                filters=filters,
-                limit=limit,
-                periods=periods,
-            )
-            existing_args = new_step.get("args")
-            if not isinstance(existing_args, dict):
-                existing_args = {}
-            merged_args = {**parsed_args, **existing_args}
-            if merged_args:
-                new_step["args"] = merged_args
+        if new_step.get("step") != "act" or not isinstance(tool, str):
+            updated_plan.append(new_step)
+            continue
+
+        existing_args = new_step.get("args")
+        if not isinstance(existing_args, dict):
+            existing_args = {}
+
+        # 多公司问题：按公司顺序把支持的 act 工具展开为独立步骤，
+        # 每个步骤使用各自的 code，由 act 顺序执行并独立记录结果。
+        if len(normalized_codes) > 1 and tool in _MULTI_COMPANY_TOOLS:
+            for case_code in normalized_codes:
+                parsed_args = _build_tool_args(
+                    tool,
+                    code=case_code,
+                    metrics=metrics,
+                    period=period,
+                    filters=filters,
+                    limit=limit,
+                    periods=periods,
+                )
+                merged_args = {
+                    **parsed_args,
+                    **existing_args,
+                    "code": case_code,
+                }
+                expanded_step = deepcopy(new_step)
+                expanded_step["args"] = merged_args
+                updated_plan.append(expanded_step)
+            continue
+
+        parsed_args = _build_tool_args(
+            tool,
+            code=single_code,
+            metrics=metrics,
+            period=period,
+            filters=filters,
+            limit=limit,
+            periods=periods,
+        )
+        merged_args = {**parsed_args, **existing_args}
+        if merged_args:
+            new_step["args"] = merged_args
         updated_plan.append(new_step)
+
     return updated_plan
 
 
@@ -692,8 +750,9 @@ def parse_params(state: ResearchState) -> dict[str, Any]:
     ----
     - 不调用 LLM、不调用工具，也不修改传入的 state；
     - 问题未提到任何指标时，calc_metrics 参数使用全部支持指标；
-    - 问题存在多家公司时不填工具 ``code``，避免把多公司结论错误地
-      限定为第一家公司，多公司循环执行由后续扩展实现。
+    - 问题存在多家公司时仍不写单一 ``code``，而是把 ``get_financials`` /
+      ``calc_metrics`` 的 act 步骤按公司展开，每个步骤的 ``args.code``
+      指向对应公司，由 act 顺序执行。
     """
     raw_question = state.get("question")
     if not isinstance(raw_question, str) or not raw_question.strip():
@@ -729,7 +788,7 @@ def parse_params(state: ResearchState) -> dict[str, Any]:
     plan = state.get("plan")
     updated_plan = _fill_plan_args(
         plan if isinstance(plan, list) else [],
-        code=single_code,
+        codes=codes,
         metrics=metrics,
         period=period,
         filters=filters,

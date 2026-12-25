@@ -426,6 +426,127 @@ def test_act_node_in_graph_after_planner_and_parse_params(monkeypatch):
     assert result["answer"] == "下游节点已读取工具结果"
 
 
+def test_act_executes_multi_company_plan_per_code_in_order(monkeypatch):
+    """多公司计划按公司顺序执行，各自 ToolResult.code 正确且无失败提示。"""
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_get_financials(**kwargs: Any) -> dict[str, Any]:
+        calls.append(("get_financials", kwargs))
+        return {
+            "code": kwargs.get("code"),
+            "company_name": f"公司{kwargs.get('code')}",
+            "periods": [],
+        }
+
+    def fake_calc_metrics(**kwargs: Any) -> dict[str, Any]:
+        calls.append(("calc_metrics", kwargs))
+        return {
+            "code": kwargs.get("code"),
+            "period": kwargs.get("period"),
+            "metrics": {"roe": {"value": 0.1}},
+        }
+
+    monkeypatch.setitem(
+        ACT_TOOL_REGISTRY, "get_financials", fake_get_financials
+    )
+    monkeypatch.setitem(ACT_TOOL_REGISTRY, "calc_metrics", fake_calc_metrics)
+
+    state: dict[str, Any] = {
+        "question": "对比中国神华和长江电力 2025 年的 ROE，谁更高？",
+        "intent": "compare",
+    }
+    state.update(plan_node(state))
+    state.update(parse_params(state))
+
+    result = act(state)
+
+    assert calls == [
+        ("get_financials", {"code": "601088"}),
+        ("get_financials", {"code": "600900"}),
+        (
+            "calc_metrics",
+            {
+                "code": "601088",
+                "metrics": ["roe"],
+                "period": "2025-12-31",
+            },
+        ),
+        (
+            "calc_metrics",
+            {
+                "code": "600900",
+                "metrics": ["roe"],
+                "period": "2025-12-31",
+            },
+        ),
+    ]
+    tool_results = result["tool_results"]
+    assert [
+        (item["tool"], item["code"], item["status"])
+        for item in tool_results
+    ] == [
+        ("get_financials", "601088", "ok"),
+        ("get_financials", "600900", "ok"),
+        ("calc_metrics", "601088", "ok"),
+        ("calc_metrics", "600900", "ok"),
+    ]
+    assert "notices" not in result
+
+
+def test_act_multi_company_partial_failure_isolates_failed_company(monkeypatch):
+    """一家公司工具失败时另一家仍成功，并写入部分失败提示。"""
+    calls: list[tuple[str, str | None]] = []
+
+    def fake_get_financials(**kwargs: Any) -> dict[str, Any]:
+        calls.append(("get_financials", kwargs.get("code")))
+        if kwargs.get("code") == "600900":
+            raise ValueError("长江电力数据缺失")
+        return {"code": kwargs.get("code"), "periods": []}
+
+    def fake_calc_metrics(**kwargs: Any) -> dict[str, Any]:
+        calls.append(("calc_metrics", kwargs.get("code")))
+        if kwargs.get("code") == "600900":
+            raise ValueError("长江电力指标失败")
+        return {"code": kwargs.get("code"), "metrics": {"roe": {"value": 0.1}}}
+
+    monkeypatch.setitem(
+        ACT_TOOL_REGISTRY, "get_financials", fake_get_financials
+    )
+    monkeypatch.setitem(ACT_TOOL_REGISTRY, "calc_metrics", fake_calc_metrics)
+
+    state: dict[str, Any] = {
+        "question": "对比中国神华和长江电力 2025 年的 ROE，谁更高？",
+        "intent": "compare",
+    }
+    state.update(plan_node(state))
+    state.update(parse_params(state))
+
+    result = act(state)
+
+    assert calls == [
+        ("get_financials", "601088"),
+        ("get_financials", "600900"),
+        ("calc_metrics", "601088"),
+        ("calc_metrics", "600900"),
+    ]
+    tool_results = result["tool_results"]
+    assert [
+        (item["tool"], item["code"], item["status"])
+        for item in tool_results
+    ] == [
+        ("get_financials", "601088", "ok"),
+        ("get_financials", "600900", "error"),
+        ("calc_metrics", "601088", "ok"),
+        ("calc_metrics", "600900", "error"),
+    ]
+    assert "长江电力数据缺失" in tool_results[1]["error"]
+    assert result["notices"] == [
+        PARTIAL_FAILURE_NOTICE_TEMPLATE.format(
+            tools="财务数据查询、指标计算"
+        )
+    ]
+
+
 def test_act_node_merges_failure_notice_into_graph_state(monkeypatch):
     """act 失败时 notices 合并进共享状态并被下游节点读取。"""
 

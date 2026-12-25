@@ -216,6 +216,142 @@ def test_retrieve_forwards_query_code_year_and_top_k(
     ]
 
 
+def test_retrieve_multi_codes_calls_per_company_and_merges_docs(monkeypatch):
+    """多 codes 按公司顺序检索，合并 docs 去重且 citations 按页去重。"""
+    captured: list[dict[str, Any]] = []
+
+    doc_shenhua = _make_doc(
+        "doc-a",
+        9,
+        code="601088",
+        company_name="中国神华",
+        chunk_index=1,
+        text="中国神华第9页",
+    )
+    doc_shenhua_dup = deepcopy(doc_shenhua)
+    doc_shenhua_other_chunk = _make_doc(
+        "doc-a",
+        9,
+        code="601088",
+        company_name="中国神华",
+        chunk_index=2,
+        text="中国神华第9页另一片段",
+    )
+    doc_changjiang = _make_doc(
+        "doc-b",
+        12,
+        code="600900",
+        company_name="长江电力",
+        chunk_index=1,
+        text="长江电力第12页",
+    )
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        captured.append(kwargs)
+        if kwargs["code"] == "601088":
+            return [doc_shenhua, doc_shenhua_dup, doc_shenhua_other_chunk]
+        if kwargs["code"] == "600900":
+            return [doc_changjiang]
+        return []
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    result = retrieve(
+        {
+            "question": "对比中国神华和长江电力 2025 年的 ROE，谁更高？",
+            "codes": [" 601088 ", "601088", "600900", "", None],
+            "code": "600519",
+            "time_scope": {"years": [2025]},
+        }
+    )
+
+    assert captured == [
+        {
+            "query": "对比中国神华和长江电力 2025 年的 ROE，谁更高？",
+            "code": "601088",
+            "year": 2025,
+            "top_k": DEFAULT_TOP_K,
+        },
+        {
+            "query": "对比中国神华和长江电力 2025 年的 ROE，谁更高？",
+            "code": "600900",
+            "year": 2025,
+            "top_k": DEFAULT_TOP_K,
+        },
+    ]
+    assert result["docs"] == [
+        doc_shenhua,
+        doc_shenhua_other_chunk,
+        doc_changjiang,
+    ]
+    assert result["citations"] == [
+        {
+            "doc_id": "doc-a",
+            "code": "601088",
+            "company_name": "中国神华",
+            "report_year": 2025,
+            "page": 9,
+        },
+        {
+            "doc_id": "doc-b",
+            "code": "600900",
+            "company_name": "长江电力",
+            "report_year": 2025,
+            "page": 12,
+        },
+    ]
+    assert "notices" not in result
+
+
+def test_retrieve_multi_codes_all_empty_returns_notice(monkeypatch):
+    """多公司检索全部为空时返回空列表与 EMPTY_RESULTS_NOTICE。"""
+    captured: list[dict[str, Any]] = []
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        captured.append(kwargs)
+        return []
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    result = retrieve(
+        {
+            "question": "对比隆基绿能和五粮液 2025 年的毛利率",
+            "codes": ["601012", "000858"],
+        }
+    )
+
+    assert [call["code"] for call in captured] == ["601012", "000858"]
+    assert result == {
+        "docs": [],
+        "citations": [],
+        "notices": [EMPTY_RESULTS_NOTICE],
+    }
+
+
+def test_retrieve_multi_codes_partial_empty_keeps_other_company_docs(monkeypatch):
+    """部分公司检索为空时不伪造占位文档，保留其他公司结果且不写空结果提示。"""
+    doc = _make_doc("doc-a", 9, code="601088", company_name="中国神华")
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        if kwargs["code"] == "601088":
+            return [doc]
+        return []
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    result = retrieve(
+        {
+            "question": "对比中国神华和长江电力的 ROE",
+            "codes": ["601088", "600900"],
+        }
+    )
+
+    assert result["docs"] == [doc]
+    assert len(result["citations"]) == 1
+    assert result["citations"][0]["code"] == "601088"
+    assert "notices" not in result
+
+
 def test_retrieve_does_not_mutate_input_state(monkeypatch):
     """节点只返回增量字段，不修改传入的 state。"""
     monkeypatch.setattr(

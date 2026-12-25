@@ -19,6 +19,7 @@ from app.agent.prompts import (
     COMPOSE_V1,
     COMPOSE_V2,
     COMPOSE_V3,
+    COMPOSE_V4,
     MEMORY_SUMMARY_V1,
     ROUTER_V1,
     default_registry,
@@ -46,19 +47,20 @@ def _response(content: str, usage: dict | None = None) -> LLMResponse:
 # ---------------------------------------------------------------------------
 
 def test_default_registry_contains_builtin_templates():
-    """默认注册表装配 router、compose（v1/v2/v3）与 memory_summary 模板。"""
+    """默认注册表装配 router、compose（v1~v4）与 memory_summary 模板。"""
     assert list_prompt_names() == ("router", "compose", "memory_summary")
     assert list_prompt_versions("router") == ("v1",)
-    assert list_prompt_versions("compose") == ("v1", "v2", "v3")
+    assert list_prompt_versions("compose") == ("v1", "v2", "v3", "v4")
     assert list_prompt_versions("memory_summary") == ("v1",)
     assert default_registry.default_version("router") == "v1"
-    assert default_registry.default_version("compose") == "v3"
+    assert default_registry.default_version("compose") == "v4"
     assert default_registry.default_version("memory_summary") == "v1"
     assert get_template("router") is ROUTER_V1
-    assert get_template("compose") is COMPOSE_V3
+    assert get_template("compose") is COMPOSE_V4
     assert get_template("compose", "v1") is COMPOSE_V1
     assert get_template("compose", "v2") is COMPOSE_V2
     assert get_template("compose", "v3") is COMPOSE_V3
+    assert get_template("compose", "v4") is COMPOSE_V4
     assert get_template("memory_summary") is MEMORY_SUMMARY_V1
 
 
@@ -204,6 +206,19 @@ def test_compose_v3_template_adds_display_precision_rules():
     assert "+   - 金额类：优先沿用工具结果或公告原文的单位与口径" in diff
 
 
+def test_compose_v4_template_adds_compare_difference_rule():
+    """compose:v4 在 v3 基础上增加对比类问题差值输出要求。"""
+    assert COMPOSE_V4.variables == COMPOSE_V3.variables
+    assert (
+        "8. 对比类问题（公司或指标对比）：先分别列出各对比对象的数值与口径，"
+        "再明确给出谁更高/更低；若两个数值同口径且可以相减，给出差值"
+        "（例如“高约 5.27 个百分点”）；比较时以工具结果同口径数据为准。"
+    ) in COMPOSE_V4.template
+    diff = diff_prompt("compose", "v3", "v4")
+    assert diff.startswith("--- compose:v3\n+++ compose:v4\n")
+    assert "+8. 对比类问题（公司或指标对比）" in diff
+
+
 def test_memory_summary_v1_template_renders_existing_summary_and_messages():
     """memory_summary:v1 变量齐全，可渲染已有摘要和新增历史对话。"""
     assert MEMORY_SUMMARY_V1.variables == (
@@ -234,7 +249,7 @@ def test_router_prompt_renders_question_and_labels():
 
 
 def test_compose_prompt_renders_all_variables():
-    """通过默认注册表渲染 compose v3 Prompt，替换全部六个变量。"""
+    """通过默认注册表渲染 compose v4 Prompt，替换全部六个变量。"""
     prompt = render_prompt(
         "compose",
         question="中国神华 ROE 多少？",

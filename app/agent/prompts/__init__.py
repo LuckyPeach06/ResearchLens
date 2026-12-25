@@ -7,8 +7,9 @@
 默认注册表内容
 --------------
 - ``router:v1``：Router 节点 LLM 兜底意图分类；
-- ``compose:v1`` / ``compose:v2`` / ``compose:v3``：Compose 节点答案生成，
-  v2 增加历史对话上下文变量，v3 增加按指标类型的展示精度规则；
+- ``compose:v1`` / ``compose:v2`` / ``compose:v3`` / ``compose:v4``：Compose 节点
+  答案生成，v2 增加历史对话上下文变量，v3 增加按指标类型的展示精度规则，
+  v4 增加对比类问题差值输出要求；
 - ``memory_summary:v1``：会话内历史对话滚动摘要。
 
 后续新增版本时，只需在本包对应模块注册新版本并显式切换默认版本，
@@ -17,7 +18,12 @@
 
 from __future__ import annotations
 
-from app.agent.prompts.compose import COMPOSE_V1, COMPOSE_V2, COMPOSE_V3
+from app.agent.prompts.compose import (
+    COMPOSE_V1,
+    COMPOSE_V2,
+    COMPOSE_V3,
+    COMPOSE_V4,
+)
 from app.agent.prompts.memory import MEMORY_SUMMARY_V1
 from app.agent.prompts.registry import PromptRegistry
 from app.agent.prompts.router import ROUTER_V1
@@ -32,9 +38,10 @@ default_registry.register(ROUTER_V1)
 default_registry.register(COMPOSE_V1)
 default_registry.register(COMPOSE_V2)
 default_registry.register(COMPOSE_V3)
+default_registry.register(COMPOSE_V4)
 default_registry.register(MEMORY_SUMMARY_V1)
-# compose v3 增加按指标类型的展示精度规则，显式切换为默认版本。
-default_registry.set_default("compose", "v3")
+# compose v4 在 v3 精度规则基础上增加对比类问题差值要求，显式切换为默认版本。
+default_registry.set_default("compose", "v4")
 
 
 def get_template(name: str, version: str | None = None) -> PromptTemplate:
@@ -148,6 +155,7 @@ __all__ = [
     "COMPOSE_V1",
     "COMPOSE_V2",
     "COMPOSE_V3",
+    "COMPOSE_V4",
     "MEMORY_SUMMARY_V1",
     "ROUTER_V1",
     "PromptRegistry",

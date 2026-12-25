@@ -1,7 +1,7 @@
 {
   "created_at": "2026-12-25T02:11:47+00:00",
-  "results_file": "eval/e2e/results/e2e_results_v4.json",
-  "judge_results_file": "eval/e2e/results/judge_results_v1.json",
+  "results_file": "app/eval/e2e/results/e2e_results_v4.json",
+  "judge_results_file": "app/eval/e2e/results/judge_results_v1.json",
   "definitions": {
     "quality": {
       "source": "judge_results(records[].scores)",
