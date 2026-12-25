@@ -1,7 +1,8 @@
 # 端到端评测金标集
 
-`gold_set.json` 是 ResearchLens 端到端问答评测的 20 题金标集，供后续评测 runner、
-LLM Judge、指标汇总与评测报告统一消费。
+`gold_set.json` 是 ResearchLens 端到端问答评测的 20 题金标集；`runner.py` 负责批量
+执行金标集并记录答案、引用、耗时与 token，结果供后续 LLM Judge、指标汇总与评测报告
+统一消费。
 
 ## 1. 覆盖矩阵
 
@@ -72,13 +73,80 @@ LLM Judge、指标汇总与评测报告统一消费。
 - 若本地 DuckDB 数据、年报 chunk 或工具口径更新，需要同步重算 `reference_answer`、
   `expected_numbers`、`expected_codes` 与 `reference_citations`。
 
-## 4. 校验
+## 4. 评测 runner
+
+`app/eval/e2e/runner.py` 提供批量执行入口，默认跑完整 20 题并写入新的版本化结果文件：
+
+```bash
+python -m app.eval.e2e.runner
+```
+
+可选参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--gold-set PATH` | 自定义金标集 JSON 路径，默认 `app/eval/e2e/gold_set.json` |
+| `--ids e01,e03` | 只运行指定题目编号子集（按金标集顺序），用于调试 |
+| `--output PATH` | 自定义结果文件路径；默认生成下一个版本文件，显式路径已存在时拒绝运行 |
+
+执行方式与边界：
+
+- 每道题都创建独立的图实例，并使用独立 `thread_id = e2e-{id}` 执行单轮问答，
+  避免跨题会话历史污染与 `usage` 累加；
+- 单题执行异常（例如 LLM 调用失败）不会中断后续题目，记录为 `status="error"`
+  并写入 `error` 字段；`verify_passed=false` 仍算执行成功，单独记录校验结果；
+- 每题完成后实时打印一行进度；全部结束后打印成功/失败数、总耗时、总 token 与
+  结果文件路径；
+- 命令行返回码：全部题目执行成功（`status="ok"`）返回 0，存在 `status="error"`
+  的题目返回 1。
+
+结果文件位于 `app/eval/e2e/results/e2e_results_v{N}.json`，版本号递增且不覆盖历史。
+顶层字段：
+
+| 字段 | 说明 |
+|---|---|
+| `gold_set` | 本次使用的金标集路径 |
+| `created_at` | 运行时间（UTC，ISO 秒级） |
+| `summary` | 汇总统计：`total`、`succeeded`、`failed`、`prompt_tokens`、`completion_tokens`、`total_tokens`、`total_elapsed_ms` |
+| `results` | 单题结果列表，保持执行顺序 |
+
+单题结果字段：
+
+| 字段 | 说明 |
+|---|---|
+| `id` / `category` / `question` | 题目编号、类别与问题文本 |
+| `status` / `error` | 图执行状态（`ok` / `error`）与错误文本（成功为 `null`） |
+| `intent` / `answer` | 实际路由意图与最终答案正文 |
+| `citations` | 最终状态中的引用定位列表（`doc_id`、`page` 等） |
+| `verify_passed` / `verify_errors` / `retry_count` | 校验结果、校验错误与重试次数 |
+| `notices` | 面向用户的提示信息列表 |
+| `usage` | 本轮 LLM token 用量（`prompt_tokens`、`completion_tokens`、`total_tokens`） |
+| `elapsed_ms` | 单题图执行墙钟耗时（毫秒），包含检索、工具、LLM、verify 与重试 |
+
+口径说明：
+
+- `usage` 取自本轮最终状态的 `state.usage`，由各节点累加，包含 router LLM 兜底、
+  compose 与重试产生的 token；
+- `summary` 的 token 统计优先使用每题 `usage.total_tokens`，缺失或为 0 时用
+  `prompt_tokens + completion_tokens` 兜底；
+- 结果文件只保存上述轻量字段，不保存完整 `docs` / `tool_results`，也不包含
+  `.env` 或 API Key 等敏感配置。
+
+离线测试（假图工厂，不调用真实模型/检索）：
+
+```bash
+python -m pytest tests/eval/test_e2e_runner.py -q
+```
+
+## 5. 校验
 
 ```bash
 python -m pytest tests/eval/test_gold_set.py -q
+python -m pytest tests/eval/test_e2e_runner.py -q
 ```
 
 结构校验测试检查：20 条、四类各 5 条、ID/字段类型与枚举、公司代码属于股票池、
 数值有限、`citation_required` 与引用一致、`known_gap` 数量与类别；本地
 `data/chunks` 存在时还会校验所有 `reference_citations` 的 `(doc_id, page)` 能在
-chunk 元数据中定位。
+chunk 元数据中定位。runner 测试覆盖金标集读取校验、子集过滤、单题字段提取与异常
+捕获、批量隔离执行、版本化结果写入与命令行入口。

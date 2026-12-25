@@ -23,6 +23,7 @@
 | [009](009-langgraph-append-list-reset.md) | LangGraph append_list 字段返回空列表无法清空旧值 | LangGraph, append_list, Overwrite, reducer | 已解决 |
 | [010](010-verify-number-false-positive.md) | verify 数字回查把 doc_id 与量词片段误判为无依据数字 | verify, 数字回查, doc_id, 百分点, 屏蔽规则 | 已解决 |
 | [011](011-retry-draft-message-duplicate.md) | compose 重试时草稿 AIMessage 重复写入多轮消息历史 | LangGraph, RemoveMessage, 重试, AIMessage, 草稿 | 已解决 |
+| [012](012-verify-table-number-false-positive.md) | verify 数字回查未识别年报表格单位、跨行“个百分点”与括号负数导致误报 | verify, 数字回查, 表头单位, 个百分点, 括号负数, 派生数字 | 待解决 |
 
 > `000-template.md` 为模板，不列入索引。
 
