@@ -2,7 +2,8 @@
 
 `gold_set.json` 是 ResearchLens 端到端问答评测的 20 题金标集；`runner.py` 负责批量
 执行金标集并记录答案、引用、耗时与 token；`judge.py` 负责按正确性/完整性/引用三维
-对答案打分，结果供后续指标汇总与评测报告统一消费。
+对答案打分；`metrics.py` 负责汇总质量/延迟/Token/幻觉率四项核心指标并支持基线对比，
+结果供后续评测报告统一消费。
 
 ## 1. 覆盖矩阵
 
@@ -206,12 +207,66 @@ python -m app.eval.e2e.judge --results app/eval/e2e/results/e2e_results_v4.json
 python -m pytest tests/eval/test_e2e_judge.py -q
 ```
 
-## 6. 校验
+## 6. 指标汇总
+
+`app/eval/e2e/metrics.py` 读取一次端到端结果与对应 Judge 结果，汇总四项核心指标并
+版本化写入 `app/eval/e2e/results/metrics_v{N}.json`：
+
+```bash
+python -m app.eval.e2e.metrics \
+  --results app/eval/e2e/results/e2e_results_v4.json \
+  --judge app/eval/e2e/results/judge_results_v1.json
+```
+
+可选参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--results PATH` | 端到端结果路径；默认取 `results/` 下版本号最大的 `e2e_results_v{N}.json` |
+| `--judge PATH` | Judge 结果路径；默认取 `results/` 下版本号最大的 `judge_results_v{N}.json` |
+| `--baseline PATH` | 显式指定基线指标文件；默认自动取上一版 `metrics_v{N}.json` |
+| `--output PATH` | 自定义指标结果路径；默认生成下一个 `metrics_v{N}.json`，已存在拒绝覆盖 |
+
+结果与 Judge 的题目 `id` 集合必须一致，否则拒绝计算，避免错配。
+
+四项核心指标口径：
+
+| 指标 | 口径 |
+|---|---|
+| 质量 `quality` | LLM Judge `judge_status="ok"` 记录的 `weighted_total` 均值（0-100）；合格率 = 单题 `weighted_total >= 80` 且 `correctness >= 4` 的题数 / 总题数（skip/error 计不合格）；同时输出三维均值 |
+| 延迟 `latency` | 端到端结果 `elapsed_ms` 的平均值、P50、P95（线性插值：`rank=(n-1)*p/100`） |
+| Token `token` | 端到端结果 `usage` 的 `total_tokens`（缺失或为 0 时用 prompt+completion 兜底）总量、每题均值、P95，以及 prompt/completion 拆分 |
+| 幻觉率 `hallucination` | 有效答案（`status=="ok"` 且答案非空）中 `verify_passed` 非 True 或 `verify_errors` 非空的题目占比 |
+
+辅助指标（不混入幻觉率）：`execution_success_rate`、`judge_coverage`、
+`citation_hard_zero_count/rate`、`low_correctness_count/rate`（Judge 正确性 ≤ 2）；
+顶层另列 `quality_passed_ids`、`quality_failed_ids`、`verify_failed_ids`。
+
+基线规则：
+
+- 首次生成（无历史 `metrics_v*.json` 且未指定 `--baseline`）：本次即基线
+  （`baseline.is_baseline=true`、`source="self"`、`comparison_to_baseline=null`）；
+- 后续生成：`baseline.is_baseline=false`，`baseline.metrics` 为基线扁平核心指标，
+  `comparison_to_baseline.deltas` 为当前减基线的差值（质量均分、合格率、延迟均值/P50/P95、
+  Token 总量/均值/P95、幻觉率）。
+
+输出文件顶层字段：`created_at`、`results_file`、`judge_results_file`、`definitions`、
+`metrics`（四项核心指标）、`auxiliary`、`quality_passed_ids`、`quality_failed_ids`、
+`verify_failed_ids`、`baseline`、`comparison_to_baseline`。
+
+离线测试：
+
+```bash
+python -m pytest tests/eval/test_e2e_metrics.py -q
+```
+
+## 7. 校验
 
 ```bash
 python -m pytest tests/eval/test_gold_set.py -q
 python -m pytest tests/eval/test_e2e_runner.py -q
 python -m pytest tests/eval/test_e2e_judge.py -q
+python -m pytest tests/eval/test_e2e_metrics.py -q
 ```
 
 结构校验测试检查：20 条、四类各 5 条、ID/字段类型与枚举、公司代码属于股票池、
@@ -219,4 +274,5 @@ python -m pytest tests/eval/test_e2e_judge.py -q
 `data/chunks` 存在时还会校验所有 `reference_citations` 的 `(doc_id, page)` 能在
 chunk 元数据中定位。runner 测试覆盖金标集读取校验、子集过滤、单题字段提取与异常
 捕获、批量隔离执行、版本化结果写入与命令行入口；Judge 测试覆盖引用硬门槛、加权分、
-JSON 解析、单题/批量执行、失败隔离、版本化写出与命令行入口。
+JSON 解析、单题/批量执行、失败隔离、版本化写出与命令行入口；metrics 测试覆盖分位数、
+Token 拆分、四项指标与辅助指标、ID 配对校验、基线比较与命令行入口。
