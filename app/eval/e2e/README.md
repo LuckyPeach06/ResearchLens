@@ -260,7 +260,19 @@ python -m app.eval.e2e.metrics \
 python -m pytest tests/eval/test_e2e_metrics.py -q
 ```
 
-## 7. 校验
+## 7. 评测报告
+
+基于当前基线（`e2e_results_v4.json` + `judge_results_v1.json` + `metrics_v1.json`）
+产出两份 Markdown 报告：
+
+| 报告 | 用途 | 内容 |
+|---|---|---|
+| [report.md](report.md) | 项目正式报告 | 摘要结论、评测设计、Judge 量规与指标口径、基线结果、失败案例、改进项、复现命令与 20 题明细附录 |
+| [iteration_report.md](iteration_report.md) | 团队内部迭代记录 | W8 产物清单、v1~v4 版本演进、verify 误报排查与修复过程、Judge/指标阶段复盘、遗留事项与 20 题明细 |
+
+两份报告中的数字均来自版本化结果文件，未修改业务代码、金标集或结果文件。
+
+## 8. 校验
 
 ```bash
 python -m pytest tests/eval/test_gold_set.py -q
