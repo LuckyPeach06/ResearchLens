@@ -266,8 +266,9 @@ W7 结束时全量测试 1111 项通过；端到端与演示测试使用临时 D
 
 ### 6.2 当前边界与后续计划
 
-- **服务化/流式**：`app/main.py` 目前只有 FastAPI 占位与 `/health`；SSE 流式输出、会话 API、
-  限流/超时重试在前端与服务化阶段实现；
+- **服务化/流式**：FastAPI 骨架已实现（`app/main.py` 应用工厂、配置加载、`/health` 与
+  `/`，`uvicorn app.main:app` / `python -m app.main` 启动，见 `docs/api.md`）；SSE 流式
+  输出（`/chat`）、会话 API、限流/超时重试与简单 UI 在后续 W10 任务实现；
 - **评测**：检索评测与端到端评测均已实现；端到端包含 20 题金标集、runner、LLM Judge、
   质量/延迟/Token/幻觉率指标与报告（见 `app/eval/e2e/README.md` 与 `app/eval/e2e/reports/report.md`）；
 - **可观测**：Tool 审计日志走 `researchlens.tool_audit` logger；Trace 记录与工具审计

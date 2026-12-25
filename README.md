@@ -19,14 +19,16 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [x] Trace 记录与工具审计持久化（W9，显式开启；demo/smoke 入口已接入）
 - [x] LLM Token/成本统计（W9，按请求/节点；单价由环境变量配置）
 - [x] P95 延迟统计（W9，端到端与节点级 P50/P95）
-- [ ] 看板（W9）
-- [ ] FastAPI 服务 + SSE + UI（`app/main.py` 当前仅有 `/health` 占位）
+- [ ] 看板（W9，延后到 W10 页面阶段）
+- [x] FastAPI 服务骨架（应用工厂、配置加载、`/health`、uvicorn 启动入口）
+- [ ] SSE 对话接口（`/chat`）、请求校验/限流/超时、会话管理、简单 UI（W10）
 
 ## 文档导航
 
 - 项目文档入口：[docs/README.md](docs/README.md)
 - 编排层说明：[docs/agent-orchestration.md](docs/agent-orchestration.md)
 - 可观测性说明：[docs/observability.md](docs/observability.md)
+- API 服务说明：[docs/api.md](docs/api.md)
 - 脚本说明：[scripts/README.md](scripts/README.md)
 
 ## 技术栈
@@ -61,7 +63,7 @@ ResearchLens/
 │   ├── llm.py          # LLM 统一调用封装
 │   ├── mcp_server.py   # 可选 MCP 适配层
 │   ├── config.py       # 环境配置
-│   └── main.py         # FastAPI 占位（/health）
+│   └── main.py         # FastAPI 应用入口（应用工厂、配置加载、/health、uvicorn 启动）
 ├── scripts/            # 生产脚本（顶层）及 demo/、smoke/、debug/、probes/ 子目录
 ├── tests/              # pytest
 ├── data/               # 本地数据（gitignore）
@@ -95,6 +97,11 @@ python scripts/demo/demo_chat.py --interactive
 # 6. 冒烟脚本
 python scripts/smoke/smoke_graph.py   # 真实图流程：检索与 LLM 由 .env 决定，需要对应外部服务
 python scripts/smoke/smoke_llm.py     # LLM 连通性测试，需要 LLM Key
+
+# 7. 启动 FastAPI 服务骨架（离线可启动，不依赖外部服务）
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+# 或：python -m app.main（读取 APP_HOST / APP_PORT）
+# 健康检查：curl http://127.0.0.1:8000/health
 ```
 
 > MCP 是可选扩展点：普通运行不需要启动 MCP，也不需要安装 `requirements-mcp.txt`；需要让外部 MCP 客户端调用工具时再安装，见 [docs/mcp.md](docs/mcp.md)。

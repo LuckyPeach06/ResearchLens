@@ -1,5 +1,6 @@
 """全局配置：从 .env 读取，字段名与 ENV 变量大小写不敏感。"""
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -31,6 +32,9 @@ class Settings(BaseSettings):
     # App
     app_name: str = "ResearchLens"
     app_version: str = "0.1.0"
+    # API 服务监听地址与端口（用于 python -m app.main / uvicorn 启动）
+    app_host: str = "127.0.0.1"
+    app_port: int = Field(default=8000, ge=1, le=65535)
 
     # Rerank（DashScope 原生 text-rerank 接口）
     # rerank_api_key 为空时回退使用 embed_api_key，便于复用同一个 DashScope 账号。

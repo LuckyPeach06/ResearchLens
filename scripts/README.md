@@ -22,6 +22,14 @@ python scripts/backfill_stock_info.py --all
 python scripts/build_chunks.py
 ```
 
+## API 服务
+
+```bash
+# 启动 FastAPI 骨架（应用工厂、配置加载、/health）；启动方式与配置见 docs/api.md
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+python -m app.main
+```
+
 ## 演示脚本
 
 | 脚本 | 用途 |

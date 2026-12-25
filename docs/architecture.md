@@ -2,13 +2,14 @@
 
 > 当前已落地数据层、RAG、工具层、LangGraph 编排层（含 checkpointer 短期记忆、重试闭环、
 > Prompt 模板版本化、会话内记忆压缩与多公司对比）与多轮对话 demo，端到端评测
->（20 题金标集、LLM Judge、四项核心指标与报告），以及 Trace 记录、工具审计持久化、
-> Token/成本统计与 P95 延迟统计（主库 `logs` schema，显式开启）；FastAPI/SSE 与
-> 看板属于后续阶段计划。编排层细节见 [agent-orchestration.md](agent-orchestration.md)，
-> 可观测细节见 [observability.md](observability.md)。
+>（20 题金标集、LLM Judge、四项核心指标与报告），Trace 记录、工具审计持久化、
+> Token/成本统计与 P95 延迟统计（主库 `logs` schema，显式开启），以及 FastAPI 服务
+> 骨架（应用工厂、配置加载、`/health`）；SSE 流式、会话 API、UI 与看板属于后续阶段
+> 计划。编排层细节见 [agent-orchestration.md](agent-orchestration.md)，可观测细节见
+> [observability.md](observability.md)，API 服务见 [api.md](api.md)。
 
 ```text
-UI / API（计划中：FastAPI + SSE 流式 + 限流/超时重试）
+UI / API（已实现 FastAPI 骨架 /health；计划中：/chat SSE + 限流 + 会话 + 前端）
       │
       ▼
 LangGraph 工作流（当前已实现）
@@ -105,6 +106,7 @@ run_factor_backtest(factor: str, start: str, end: str, top_n: int = 10) -> dict 
 | Trace 记录与工具审计持久化（W9，RL-061） | 已实现；`build_graph(trace_enabled=True)` 显式开启，见 `docs/observability.md` |
 | LLM Token/成本统计（W9，RL-062） | 已实现；`logs.llm_usage` 按请求/节点统计 token 与费用，`python -m app.observe.usage summary/show` 查询 |
 | P95 延迟统计（W9，RL-063） | 已实现；基于 `logs.trace_run` / `logs.trace_span` 只读聚合端到端与节点级 P50/P95，`python -m app.observe.latency summary` 查询 |
-| 看板（W9，RL-064） | 计划中 |
-| FastAPI + SSE + 前端（W10） | 计划中；`app/main.py` 当前仅有 `/health` 占位 |
+| 看板（W9，RL-064） | 延后到 W10 页面阶段；见私有 BACKLOG EXT-007 |
+| FastAPI 服务骨架（W10，RL-065） | 已实现；`create_app()` 工厂、配置加载、`/health` 与 `/`，`uvicorn app.main:app` 或 `python -m app.main` 启动，见 `docs/api.md` |
+| SSE 对话接口、请求校验/限流/超时、会话管理、UI（W10，RL-066~069） | 计划中 |
 | 因子回测、工具依赖级联跳过、多年度趋势展开 | 后续扩展 |
