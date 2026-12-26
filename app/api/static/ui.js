@@ -35,6 +35,7 @@
   const NODE_LABELS = Object.freeze({
     prepare_turn: "准备对话",
     router: "理解问题",
+    direct_reply: "固定回复",
     plan: "规划步骤",
     parse_params: "解析参数",
     retrieve: "检索公告",
@@ -44,14 +45,20 @@
     prepare_retry: "调整重试",
   });
 
-  /** 问题意图中文标签（来自 /chat 的 answer 事件与 progress 摘要）。 */
+  /** 问题范围与意图中文标签（来自 /chat 的 answer 事件与 progress 摘要）。 */
   const INTENT_LABELS = Object.freeze({
     fact: "事实查询",
     compare: "对比分析",
     analyze: "诊股分析",
     screen: "条件选股",
     backtest: "因子回测",
+    chitchat: "寒暄",
+    out_of_scope: "非投研问题",
+    restricted: "合规限制",
   });
+
+  /** 范围/合规类直接回复意图：不显示校验徽标与引用区。 */
+  const DIRECT_REPLY_INTENTS = new Set(["chitchat", "out_of_scope", "restricted"]);
 
   /** 工具名中文标签（与工具层真实函数名保持一致）。 */
   const TOOL_LABELS = Object.freeze({
@@ -908,27 +915,41 @@
     refs.stoppedNote.hidden = true;
     refs.error.hidden = true;
 
+    const intent = toText(data.intent);
+    const intentLabel = INTENT_LABELS[intent] || intent;
+    const isDirectReply =
+      data.direct_reply === true || DIRECT_REPLY_INTENTS.has(intent);
+    const passed = data.verify_passed === true;
+    const retryCount = toNumber(data.retry_count) || 0;
+
     refs.answerText.textContent = toText(data.answer);
     refs.answerText.hidden = false;
 
-    const intent = toText(data.intent);
-    const intentLabel = INTENT_LABELS[intent] || intent;
     refs.intentBadge.textContent = intentLabel;
     refs.intentBadge.hidden = !intentLabel;
 
-    const passed = data.verify_passed === true;
-    refs.verifyBadge.textContent = passed ? "已通过数字与引用校验" : "校验未通过";
-    refs.verifyBadge.classList.toggle("ok", passed);
-    refs.verifyBadge.classList.toggle("warn", !passed);
-    refs.verifyBadge.hidden = false;
+    if (isDirectReply) {
+      // 范围/合规固定回复不展示校验徽标、重试徽标、引用与提示。
+      refs.verifyBadge.hidden = true;
+      refs.retryBadge.hidden = true;
+      refs.citations.hidden = true;
+      refs.notices.hidden = true;
+      refs.meta.hidden = !intentLabel;
+    } else {
+      refs.verifyBadge.textContent = passed
+        ? "已通过数字与引用校验"
+        : "校验未通过";
+      refs.verifyBadge.classList.toggle("ok", passed);
+      refs.verifyBadge.classList.toggle("warn", !passed);
+      refs.verifyBadge.hidden = false;
 
-    const retryCount = toNumber(data.retry_count) || 0;
-    refs.retryBadge.textContent = "重试 " + retryCount + " 次";
-    refs.retryBadge.hidden = retryCount <= 0;
-    refs.meta.hidden = false;
+      refs.retryBadge.textContent = "重试 " + retryCount + " 次";
+      refs.retryBadge.hidden = retryCount <= 0;
+      refs.meta.hidden = false;
 
-    renderCitations(assistant, asArray(data.citations));
-    renderNotices(assistant, asArray(data.notices));
+      renderCitations(assistant, asArray(data.citations));
+      renderNotices(assistant, asArray(data.notices));
+    }
 
     refs.actions.hidden = false;
     const traceId = toText(data.trace_id);
@@ -938,8 +959,15 @@
     if (assistant.steps.length) {
       refs.processCard.hidden = false;
       refs.processCard.open = false;
-      let stateText = passed ? "已完成 · 通过校验" : "已完成 · 校验未通过";
-      if (!passed && retryCount > 0) stateText += "（重试 " + retryCount + " 次）";
+      let stateText;
+      if (isDirectReply) {
+        stateText = "已完成";
+      } else {
+        stateText = passed ? "已完成 · 通过校验" : "已完成 · 校验未通过";
+        if (!passed && retryCount > 0) {
+          stateText += "（重试 " + retryCount + " 次）";
+        }
+      }
       refs.processState.textContent = stateText;
     } else {
       refs.processCard.hidden = true;
@@ -1451,6 +1479,23 @@
       autoResize(dom.homeInput);
       updateHomeComposer();
       dom.homeInput.focus();
+    });
+
+    // 首页投研问题分类卡片：点击后只把示例问题填入首页输入框，由用户修改后自行发送。
+    document.querySelectorAll(".category-card").forEach(function (card) {
+      card.addEventListener("click", function () {
+        if (state.isStreaming) return;
+        const question = card.dataset.question || "";
+        if (!question) return;
+        dom.homeInput.value = question;
+        autoResize(dom.homeInput);
+        updateHomeComposer();
+        dom.homeInput.focus();
+        const end = dom.homeInput.value.length;
+        if (typeof dom.homeInput.setSelectionRange === "function") {
+          dom.homeInput.setSelectionRange(end, end);
+        }
+      });
     });
 
     dom.newChatBtn.addEventListener("click", function () {

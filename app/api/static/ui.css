@@ -223,6 +223,63 @@ textarea::-webkit-scrollbar-thumb {
   flex-shrink: 0;
 }
 
+/* 首页非投研提示 + 四个投研问题分类卡片 */
+.home-scope-hint {
+  margin: 14px 0 10px;
+  font-size: 12.5px;
+  color: #98a3b8;
+  text-align: center;
+  line-height: 1.6;
+}
+
+.home-categories {
+  width: min(820px, 100%);
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.category-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid #e4e7f0;
+  border-radius: 14px;
+  background: #ffffff;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.category-card:hover {
+  border-color: #c7c8f4;
+  background: #fafaff;
+  box-shadow: 0 6px 18px rgba(91, 91, 214, 0.08);
+}
+
+.category-card:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.category-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.category-sample {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #8a94a8;
+}
+
 /* ==========================================================================
    二、输入框（首页与工作台共用）
    ========================================================================== */
@@ -1203,6 +1260,10 @@ textarea::-webkit-scrollbar-thumb {
 
   .composer-home {
     padding: 14px 14px 10px 16px;
+  }
+
+  .home-categories {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   /* 窄屏侧栏变成左侧抽屉，默认隐藏，添加 sidebar-open 后滑出 */

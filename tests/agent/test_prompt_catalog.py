@@ -22,6 +22,7 @@ from app.agent.prompts import (
     COMPOSE_V4,
     MEMORY_SUMMARY_V1,
     ROUTER_V1,
+    ROUTER_V2,
     default_registry,
     diff_prompt,
     get_template,
@@ -47,15 +48,16 @@ def _response(content: str, usage: dict | None = None) -> LLMResponse:
 # ---------------------------------------------------------------------------
 
 def test_default_registry_contains_builtin_templates():
-    """默认注册表装配 router、compose（v1~v4）与 memory_summary 模板。"""
+    """默认注册表装配 router（v1/v2）、compose（v1~v4）与 memory_summary 模板。"""
     assert list_prompt_names() == ("router", "compose", "memory_summary")
-    assert list_prompt_versions("router") == ("v1",)
+    assert list_prompt_versions("router") == ("v1", "v2")
     assert list_prompt_versions("compose") == ("v1", "v2", "v3", "v4")
     assert list_prompt_versions("memory_summary") == ("v1",)
-    assert default_registry.default_version("router") == "v1"
+    assert default_registry.default_version("router") == "v2"
     assert default_registry.default_version("compose") == "v4"
     assert default_registry.default_version("memory_summary") == "v1"
-    assert get_template("router") is ROUTER_V1
+    assert get_template("router") is ROUTER_V2
+    assert get_template("router", "v1") is ROUTER_V1
     assert get_template("compose") is COMPOSE_V4
     assert get_template("compose", "v1") is COMPOSE_V1
     assert get_template("compose", "v2") is COMPOSE_V2
@@ -239,13 +241,28 @@ def test_memory_summary_v1_template_renders_existing_summary_and_messages():
 
 
 def test_router_prompt_renders_question_and_labels():
-    """通过默认注册表渲染 router Prompt，包含问题与五类标签。"""
-    prompt = render_prompt("router", question="聊聊贵州茅台和五粮液")
+    """通过默认注册表渲染 router v2 Prompt，包含问题、上下文与全部标签。"""
+    prompt = render_prompt(
+        "router",
+        question="聊聊贵州茅台和五粮液",
+        context="上一轮问题：分析贵州茅台 ROE",
+    )
 
     assert "聊聊贵州茅台和五粮液" in prompt
-    for label in ("fact", "compare", "analyze", "screen", "backtest"):
+    assert "上一轮问题：分析贵州茅台 ROE" in prompt
+    for label in (
+        "fact",
+        "compare",
+        "analyze",
+        "screen",
+        "backtest",
+        "restricted",
+        "chitchat",
+        "out_of_scope",
+    ):
         assert label in prompt
     assert "{question}" not in prompt
+    assert "{context}" not in prompt
 
 
 def test_compose_prompt_renders_all_variables():
@@ -314,7 +331,10 @@ def test_router_node_renders_prompt_through_registry(monkeypatch):
     assert captured == {
         "name": "router",
         "version": None,
-        "values": {"question": "聊聊贵州茅台和五粮液"},
+        "values": {
+            "question": "聊聊贵州茅台和五粮液",
+            "context": "无",
+        },
     }
     assert invoke_prompts == ["rendered-router-prompt"]
 

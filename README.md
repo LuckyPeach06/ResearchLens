@@ -12,7 +12,7 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [x] 混合检索 RAG（Embedding + Qdrant + BM25 + RRF + Rerank + 局部父块回填）
 - [x] 检索评测（10 条评测集、对比报告、父子回填对比）
 - [x] 工具层（财务查询 / 指标计算 / 条件筛选 / 公告检索 / 统一守卫 / Excel 导出）
-- [x] LangGraph 编排层（checkpointer 短期记忆、router/planner/parse_params/retrieve/act/compose/verify、重试闭环、Prompt 模板版本化、会话内记忆压缩）
+- [x] LangGraph 编排层（checkpointer 短期记忆、router/planner/parse_params/retrieve/act/compose/verify、范围/合规前置判定与固定回复、重试闭环、Prompt 模板版本化、会话内记忆压缩）
 - [x] 多轮对话演示脚本（`scripts/demo/demo_chat.py`）
 - [ ] 因子回测工具（后续阶段）
 - [x] 端到端评测（20 题金标集、LLM Judge、质量/延迟/Token/幻觉率指标与报告）

@@ -14,7 +14,7 @@ from app.agent.nodes.planner import (
     PLAN_STEP_TYPES,
     plan,
 )
-from app.agent.nodes.router import DEFAULT_INTENT, INTENT_LABELS
+from app.agent.nodes.router import DEFAULT_INTENT, RESEARCH_INTENTS
 
 
 EXPECTED_TOOLS_BY_INTENT = {
@@ -26,9 +26,9 @@ EXPECTED_TOOLS_BY_INTENT = {
 }
 
 
-@pytest.mark.parametrize("intent", INTENT_LABELS)
+@pytest.mark.parametrize("intent", RESEARCH_INTENTS)
 def test_plan_returns_valid_structured_plan_for_every_intent(intent):
-    """五类意图都返回非空、字段完整且工具名合法的计划，并以 compose 收尾。"""
+    """五类投研意图都返回非空、字段完整且工具名合法的计划，并以 compose 收尾。"""
     result = plan({"intent": intent})
 
     assert isinstance(result, dict)

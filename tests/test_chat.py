@@ -868,3 +868,74 @@ def test_chat_stream_works_with_real_graph_and_fake_nodes(monkeypatch):
     assert answer_event["verify_passed"] is True
     assert answer_event["retry_count"] == 0
     assert events[-1]["event"] == "done"
+
+
+# ---------------------------------------------------------------------------
+# 范围 / 合规固定回复（direct_reply）
+# ---------------------------------------------------------------------------
+
+
+def test_build_answer_payload_includes_direct_reply_only_when_true():
+    """direct_reply 标记仅在状态为 True 时附加，普通回复保持原 payload。"""
+    normal = build_answer_payload({}, thread_id="th-1")
+    assert "direct_reply" not in normal
+
+    direct = build_answer_payload(
+        {
+            "answer": "固定回复",
+            "intent": "restricted",
+            "direct_reply": True,
+        },
+        thread_id="th-2",
+    )
+    assert direct["direct_reply"] is True
+    assert direct["intent"] == "restricted"
+    assert direct["answer"] == "固定回复"
+
+
+def test_chat_stream_direct_reply_events_and_payload():
+    """范围/合规固定回复通过 SSE 返回：progress 含 direct_reply，answer 带标记。"""
+    template = "抱歉，我不能提供买入/卖出建议、目标价或股价预测。"
+    graph = _FakeGraph(
+        updates=[
+            {"prepare_turn": {}},
+            {"router": {"intent": "restricted"}},
+            {"direct_reply": {"answer": template}},
+        ],
+        final_state={
+            "answer": template,
+            "citations": [],
+            "notices": [],
+            "verify_passed": False,
+            "retry_count": 0,
+            "intent": "restricted",
+            "direct_reply": True,
+        },
+    )
+    client, _ = _make_client(graph)
+
+    response = client.post("/chat", json={"question": "现在能买吗？"})
+
+    assert response.status_code == 200
+    events = [
+        item
+        for item in _parse_sse(response.text)
+        if item["event"] != "comment"
+    ]
+    assert [item["event"] for item in events][0] == "start"
+    assert [item["event"] for item in events][-2:] == ["answer", "done"]
+
+    progress_nodes = [
+        item["data"]["node"] for item in events if item["event"] == "progress"
+    ]
+    assert progress_nodes == ["prepare_turn", "router", "direct_reply"]
+
+    answer_event = next(
+        item for item in events if item["event"] == "answer"
+    )
+    assert answer_event["data"]["answer"] == template
+    assert answer_event["data"]["intent"] == "restricted"
+    assert answer_event["data"]["direct_reply"] is True
+    assert answer_event["data"]["citations"] == []
+    assert answer_event["data"]["notices"] == []
+    assert answer_event["data"]["verify_passed"] is False

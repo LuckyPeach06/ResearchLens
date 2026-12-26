@@ -16,8 +16,9 @@ UI / API（已实现 FastAPI 骨架 + /chat SSE + 请求守卫 + /sessions 会�
 LangGraph 工作流（当前已实现）
   START
     → prepare_turn（历史压缩、重置本轮字段、追加 HumanMessage）
-    → router（规则优先 + LLM 兜底）
-    → plan（意图 → 静态工具计划）
+    → router（范围/合规 + 意图判定：规则优先 + LLM 兜底）
+         ├─ chitchat / out_of_scope / restricted → direct_reply（固定回复）→ END
+         └─ 投研意图 → plan（意图 → 静态工具计划）
     → parse_params（公司/时间/指标/筛选 → plan.args）
     → retrieve（search_disclosures：dense + BM25 + RRF + Rerank）
     → act（工具执行：get_financials / calc_metrics / screen_stocks）

@@ -244,7 +244,7 @@ def summarize_node_update(node: str, update: Any) -> dict[str, Any]:
         - ``answer`` → ``answer_length``（不发送正文）；
         - ``verify`` → ``verify_passed / verify_errors_count / retry_target``；
         - ``prepare_retry`` → ``retry_target / retry_count``；
-        - 其他节点返回空字典。
+        - ``direct_reply`` 及其他节点返回空字典。
 
     说明
     ----
@@ -404,6 +404,8 @@ def build_answer_payload(
         "intent": intent,
         "thread_id": thread_id,
     }
+    if state.get("direct_reply") is True:
+        payload["direct_reply"] = True
     trace_id = state.get("trace_id")
     if isinstance(trace_id, str) and trace_id:
         payload["trace_id"] = trace_id

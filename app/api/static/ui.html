@@ -76,6 +76,49 @@
             </button>
           </div>
         </form>
+
+        <!-- 非投研提示：明确能力边界，减少无效请求 -->
+        <p id="home-scope-hint" class="home-scope-hint">仅支持 A 股财报、公告与投研分析类问题，不支持闲聊、写作、编程等非投研请求</p>
+
+        <!-- 投研问题分类：点击卡片直接发送对应示例问题（对应四类投研意图与金标集问题） -->
+        <div id="home-categories" class="home-categories" aria-label="投研问题分类">
+          <button
+            type="button"
+            id="category-analyze"
+            class="category-card"
+            data-question="分析中国神华 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB）。"
+          >
+            <span class="category-title">诊股分析</span>
+            <span class="category-sample">分析中国神华 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB）。</span>
+          </button>
+          <button
+            type="button"
+            id="category-screen"
+            class="category-card"
+            data-question="找出 2025 年 ROE 大于 15% 的股票"
+          >
+            <span class="category-title">条件选股</span>
+            <span class="category-sample">找出 2025 年 ROE 大于 15% 的股票</span>
+          </button>
+          <button
+            type="button"
+            id="category-compare"
+            class="category-card"
+            data-question="对比中国神华和长江电力 2025 年的 ROE，谁更高？"
+          >
+            <span class="category-title">公司对比</span>
+            <span class="category-sample">对比中国神华和长江电力 2025 年的 ROE，谁更高？</span>
+          </button>
+          <button
+            type="button"
+            id="category-announcement"
+            class="category-card"
+            data-question="中国神华 2025 年商品煤产量是多少？"
+          >
+            <span class="category-title">公告检索</span>
+            <span class="category-sample">中国神华 2025 年商品煤产量是多少？</span>
+          </button>
+        </div>
       </div>
     </section>
 

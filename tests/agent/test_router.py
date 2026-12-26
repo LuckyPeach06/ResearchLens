@@ -160,3 +160,151 @@ def test_router_defaults_without_llm_when_question_is_empty(
     _block_llm(monkeypatch)
 
     assert router(state) == {"intent": DEFAULT_INTENT}
+
+
+# ---------------------------------------------------------------------------
+# 范围 / 合规前置判定
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "现在能买吗？",
+        "中国神华值得买吗",
+        "该不该卖",
+        "目标价多少",
+        "明天会涨吗",
+        "推荐一只明天会涨的股票",
+        "帮我荐股",
+        "帮我加仓中国神华",
+    ],
+)
+def test_router_restricted_rule_blocks_compliance_questions(monkeypatch, question):
+    """买卖建议 / 目标价 / 涨跌预测 / 荐股命中 restricted，不调用 LLM。"""
+    _block_llm(monkeypatch)
+
+    assert router({"question": question}) == {"intent": "restricted"}
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["hi", "Hello!", "你好", "你好呀", "谢谢", "再见", "你能做什么"],
+)
+def test_router_chitchat_rule_returns_chitchat(monkeypatch, question):
+    """短问候 / 客套 / 能力询问命中 chitchat，不调用 LLM。"""
+    _block_llm(monkeypatch)
+
+    assert router({"question": question}) == {"intent": "chitchat"}
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["今天天气怎么样", "帮我写一段 Python 代码", "帮我写一首诗", "翻译一下这段英文", "讲个笑话"],
+)
+def test_router_off_topic_rule_returns_out_of_scope(monkeypatch, question):
+    """明确非投研请求命中 out_of_scope，不调用 LLM。"""
+    _block_llm(monkeypatch)
+
+    assert router({"question": question}) == {"intent": "out_of_scope"}
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("你好，分析中国神华 2025 年盈利能力", "analyze"),
+        ("找出 2025 年 ROE 大于 15% 的股票", "screen"),
+        ("对比中国神华和长江电力 2025 年的 ROE，谁更高？", "compare"),
+        ("中国神华 2025 年商品煤产量是多少？", "fact"),
+        ("分析中国神华 2025 年盈利能力与估值（ROE、毛利率、PE、PB）", "analyze"),
+    ],
+)
+def test_router_research_questions_are_not_blocked(monkeypatch, question, expected):
+    """正常投研问题（含问候前缀）不会被误判为寒暄/非投研/合规红线。"""
+    _block_llm(monkeypatch)
+
+    assert router({"question": question}) == {"intent": expected}
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["restricted", "chitchat", "out_of_scope", "fact", "screen"],
+)
+def test_router_llm_fallback_accepts_new_labels(monkeypatch, label):
+    """LLM 兜底可返回新增范围/合规标签，首轮无上下文时直接采信。"""
+    monkeypatch.setattr(
+        router_module,
+        "invoke_llm",
+        lambda prompt: _response(label),
+    )
+
+    assert router({"question": "帮我看看这个标的"}) == {"intent": label}
+
+
+def test_router_llm_prompt_contains_recent_context_for_followup(monkeypatch):
+    """续聊调用 LLM 分类时，Prompt 带上最近一轮问题与上下文。"""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    prompts: list[str] = []
+
+    def fake_invoke(prompt: str) -> LLMResponse:
+        prompts.append(prompt)
+        return _response("out_of_scope")
+
+    monkeypatch.setattr(router_module, "invoke_llm", fake_invoke)
+    state = {
+        "question": "那 2023 年呢？",
+        "messages": [
+            HumanMessage(content="分析中国神华 2025 年 ROE"),
+            AIMessage(content="中国神华 2025 年 ROE 为 10.32%。"),
+            HumanMessage(content="那 2023 年呢？"),
+        ],
+    }
+
+    result = router(state)
+
+    # 续聊场景下 LLM 误判 out_of_scope 被回退为默认投研意图，不误拒追问。
+    assert result == {"intent": DEFAULT_INTENT}
+    assert "上一轮问题：分析中国神华 2025 年 ROE" in prompts[0]
+    assert "那 2023 年呢？" in prompts[0]
+
+
+def test_router_llm_restricted_not_downgraded_in_followup(monkeypatch):
+    """续聊中 LLM 判定 restricted 时保留合规拦截，不降级为投研意图。"""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    monkeypatch.setattr(
+        router_module,
+        "invoke_llm",
+        lambda prompt: _response("restricted"),
+    )
+    state = {
+        "question": "聊聊它后面的空间",
+        "messages": [
+            HumanMessage(content="分析中国神华 2025 年盈利能力"),
+            AIMessage(content="中国神华盈利稳定。"),
+            HumanMessage(content="聊聊它后面的空间"),
+        ],
+    }
+
+    assert router(state) == {"intent": "restricted"}
+
+
+def test_router_llm_chitchat_downgraded_in_followup(monkeypatch):
+    """续聊中 LLM 误判为 chitchat 的省略追问同样回退默认投研意图。"""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    monkeypatch.setattr(
+        router_module,
+        "invoke_llm",
+        lambda prompt: _response("chitchat"),
+    )
+    state = {
+        "question": "继续",
+        "messages": [
+            HumanMessage(content="分析中国神华 2025 年 ROE"),
+            AIMessage(content="ROE 10.32%。"),
+            HumanMessage(content="继续"),
+        ],
+    }
+
+    assert router(state) == {"intent": DEFAULT_INTENT}

@@ -215,9 +215,16 @@ class ResearchState(TypedDict, total=False):
     time_scope: TimeScope
 
     # 写：router
-    # 读：planner
-    # 意图分类结果：fact / compare / analyze / screen / backtest。
+    # 读：planner、graph 条件路由、direct_reply、API/前端
+    # 范围/意图分类结果：投研意图 fact / compare / analyze / screen / backtest，
+    # 或直接回复意图 chitchat / out_of_scope / restricted。
     intent: str
+
+    # 写：direct_reply 节点
+    # 读：prepare_turn 重置、API answer payload、前端展示
+    # 是否为范围/合规类问题的固定回复；为 True 时不进入检索/工具/校验链路，
+    # 前端隐藏“已通过数字与引用校验”徽标与引用区。
+    direct_reply: bool
 
     # 写：planner
     # 读：retrieve、act、compose、verify、前端

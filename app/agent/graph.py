@@ -1,9 +1,15 @@
 """LangGraph 工作流图：真实节点链路、checkpointer 短期记忆与重试闭环。
 
-当前流程：prepare_turn → router → plan → parse_params → retrieve → act →
-answer（compose）→ verify（数字回查 + 引用校验）。所有节点均为真实节点：
-``answer`` 由 compose 调用 LLM 生成正文并统一拼装口径说明、参考引用和
-免责声明；``verify`` 对答案数字和引用进行确定性校验并触发重试闭环。
+当前流程：prepare_turn → router →（范围/合规判定分支）
+- 投研意图：router → plan → parse_params → retrieve → act →
+  answer（compose）→ verify（数字回查 + 引用校验）；
+- 范围/合规意图（chitchat / out_of_scope / restricted）：
+  router → direct_reply（固定回复）→ END，不检索、不调工具、不校验。
+
+所有投研节点均为真实节点：``answer`` 由 compose 调用 LLM 生成正文并统一
+拼装口径说明、参考引用和免责声明；``verify`` 对答案数字和引用进行确定性
+校验并触发重试闭环。``router`` 的规则优先 + LLM 兜底会先做合规红线、
+寒暄与非投研范围判定，再给出投研意图。
 
 重试闭环
 --------
@@ -63,10 +69,11 @@ from app.observe.trace import TracedGraph, trace_node
 from .memory import HISTORY_TOKEN_BUDGET, compress_history
 from .nodes.act import act as act_node
 from .nodes.compose import compose as answer_node
+from .nodes.direct_reply import direct_reply as direct_reply_node
 from .nodes.params import parse_params
 from .nodes.planner import plan as plan_node
 from .nodes.retrieve import retrieve as retrieve_node
-from .nodes.router import router
+from .nodes.router import DIRECT_REPLY_INTENTS, router
 from .nodes.verify import verify as verify_node
 from .state import ResearchState
 
@@ -79,11 +86,13 @@ __all__ = [
     "act_node",
     "answer_node",
     "build_graph",
+    "direct_reply_node",
     "parse_params",
     "plan_node",
     "prepare_retry",
     "prepare_turn",
     "retrieve_node",
+    "route_after_router",
     "route_after_verify",
     "route_retry_target",
     "router",
@@ -161,6 +170,7 @@ def prepare_turn(state: ResearchState) -> dict[str, Any]:
         "tool_results": Overwrite([]),
         "notices": Overwrite([]),
         "answer": "",
+        "direct_reply": False,
         "retry_count": 0,
         "verify_passed": False,
         "verify_errors": [],
@@ -211,6 +221,31 @@ def prepare_retry(state: ResearchState) -> dict[str, Any]:
     else:
         update["tool_results"] = Overwrite([])
     return update
+
+
+def route_after_router(state: ResearchState) -> str:
+    """router 之后的条件路由函数（纯函数，只读状态）。
+
+    参数
+    ----
+    state:
+        工作流共享状态，读取 ``intent``。
+
+    返回
+    ----
+    str
+        路由 key：
+
+        - ``"direct_reply"``：``intent`` 属于 ``chitchat / out_of_scope /
+          restricted``，进入固定回复节点直接结束，不检索、不调工具；
+        - ``"plan"``：投研意图（``fact / compare / analyze / screen /
+          backtest`` 或缺失值），进入原有投研流程。
+    """
+    return (
+        "direct_reply"
+        if state.get("intent") in DIRECT_REPLY_INTENTS
+        else "plan"
+    )
 
 
 def route_after_verify(state: ResearchState) -> str:
@@ -290,9 +325,10 @@ def build_graph(
 
     说明
     ----
-    - 流程：START → prepare_turn → router → plan → parse_params →
-      retrieve → act → answer → verify；verify 之后通过条件边决定结束、
-      重试（回到 retrieve/act）或重试次数用尽后终止；
+    - 流程：START → prepare_turn → router；router 之后按 ``intent`` 分流：
+      范围/合规意图进入 direct_reply → END，投研意图进入 plan →
+      parse_params → retrieve → act → answer → verify，verify 之后通过
+      条件边决定结束、重试（回到 retrieve/act）或重试次数用尽后终止；
     - ``InMemorySaver`` 仅保存在当前进程内存中，进程退出即丢失；
     - 每次调用 ``build_graph()`` 默认都会创建独立 saver，同一
       ``thread_id`` 的状态不会跨图实例共享；
@@ -309,6 +345,7 @@ def build_graph(
     node_functions: tuple[tuple[str, Any], ...] = (
         ("prepare_turn", prepare_turn),
         ("router", router),
+        ("direct_reply", direct_reply_node),
         ("plan", plan_node),
         ("parse_params", parse_params),
         ("retrieve", retrieve_node),
@@ -325,7 +362,15 @@ def build_graph(
 
     graph.add_edge(START, "prepare_turn")
     graph.add_edge("prepare_turn", "router")
-    graph.add_edge("router", "plan")
+    graph.add_conditional_edges(
+        "router",
+        route_after_router,
+        {
+            "direct_reply": "direct_reply",
+            "plan": "plan",
+        },
+    )
+    graph.add_edge("direct_reply", END)
     graph.add_edge("plan", "parse_params")
     graph.add_edge("parse_params", "retrieve")
     graph.add_edge("retrieve", "act")

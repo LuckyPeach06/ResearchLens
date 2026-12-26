@@ -18,6 +18,7 @@ from app.agent.prompts import (
     COMPOSE_V3,
     COMPOSE_V4,
     ROUTER_V1,
+    ROUTER_V2,
 )
 from app.agent.prompts.__main__ import main
 from app.agent.prompts.registry import PromptRegistry
@@ -54,7 +55,7 @@ def test_cli_list_builtin_templates(capsys):
 
     lines = capsys.readouterr().out.strip().splitlines()
     assert lines == [
-        "router: versions=v1, default=v1",
+        "router: versions=v1, v2, default=v2",
         "compose: versions=v1, v2, v3, v4, default=v4",
         "memory_summary: versions=v1, default=v1",
     ]
@@ -87,6 +88,9 @@ def test_cli_show_default_version(capsys):
     """show 省略版本时输出默认版本原文。"""
     assert main(["show", "router"]) == 0
 
+    assert capsys.readouterr().out == ROUTER_V2.template + "\n"
+
+    assert main(["show", "router", "v1"]) == 0
     assert capsys.readouterr().out == ROUTER_V1.template + "\n"
 
 

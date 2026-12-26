@@ -14,8 +14,13 @@ START
   ▼
 prepare_turn ── 压缩历史/重置本轮字段/追加 HumanMessage
   ▼
-router ── 规则优先 + LLM 兜底意图分类
-  ▼
+router ── 范围/合规 + 投研意图判定（规则优先 + LLM 兜底）
+  ├─ chitchat / out_of_scope / restricted
+  │     ▼
+  │   direct_reply ── 固定文案回复（不检索/不调工具/不校验）──▶ END
+  │
+  └─ fact / compare / analyze / screen / backtest（投研链路）
+        ▼
 plan ── 意图 → 静态工具计划
   ▼
 parse_params ── 解析公司/时间/指标/筛选并补齐 plan.args
@@ -58,7 +63,8 @@ verify ── 数字回查 + 引用校验
 | `question` | 入口/API | 各节点 | 当前轮用户问题 |
 | `code` / `codes` | `parse_params`（沿用已有 `code`） | retrieve/act/compose | 单公司代码与多公司列表；追问省略公司时沿用上一轮 `code` |
 | `time_scope` | `parse_params` | retrieve/act/verify/compose | `mode / years / periods / assumption` 时间口径 |
-| `intent` | `router` | `planner`、`parse_params` | `fact / compare / analyze / screen / backtest` |
+| `intent` | `router` | 条件路由、`planner`、`parse_params`、API/前端 | 投研意图 `fact / compare / analyze / screen / backtest`，或范围/合规意图 `chitchat / out_of_scope / restricted` |
+| `direct_reply` | `direct_reply` 节点 | `prepare_turn` 重置、API payload、前端 | 是否为范围/合规固定回复；为 True 时前端隐藏校验徽标与引用区 |
 | `plan` | `planner`、`parse_params` | `act`、前端 | 计划步骤；`parse_params` 补齐 `PlanStep.args` |
 | `messages` | `prepare_turn`、`compose` | checkpointer、`compose` | `add_messages` reducer，跨轮累积 Human/AI 消息 |
 | `memory_summary` | `prepare_turn`（历史超预算时） | `compose` | 会话内滚动摘要，仅当前 thread 有效 |
@@ -74,7 +80,7 @@ verify ── 数字回查 + 引用校验
 **每轮重置约定**：
 
 - `prepare_turn` 用 `Overwrite([])` 清空 `docs / citations / tool_results / notices`（`append_list`
-  字段普通返回 `[]` 不会清除旧值），`answer` 置空，重试与校验字段重置为初值；
+  字段普通返回 `[]` 不会清除旧值），`answer` 置空，`direct_reply` 重置为 False，重试与校验字段重置为初值；
 - `docs / citations / tool_results / notices` 跨轮不保留，`messages / memory_summary / code /
   time_scope / usage` 等会话级字段跨轮延续；
 - `prepare_retry` 按 `retry_target` 清理本次重试即将重新产生的产物：回到 retrieve 清
@@ -91,10 +97,34 @@ verify ── 数字回查 + 引用校验
 
 ### 3.2 `router`
 
-- 五类意图：`fact / compare / analyze / screen / backtest`；
-- **规则优先**：优先级 `backtest → compare → screen → analyze → fact`，规则命中不调用 LLM；
-- 规则无法判断时渲染 `router:v1` 模板调用 `app.llm.invoke_llm`；
+- **先做范围与合规前置判定，再做投研意图分类**：
+  - `restricted`：买卖建议、目标价、涨跌预测、荐股、内幕消息等合规红线，
+    任何轮次（首轮 / 续聊）都最高优先级拦截；
+  - `chitchat`：短句问候、感谢、告别、能力询问（`hi / 你好 / 谢谢 / 再见 / 你能做什么`）；
+  - `out_of_scope`：明确非投研请求（天气、写代码、写诗、翻译、笑话等）；
+  - 投研意图：`fact / compare / analyze / screen / backtest`；
+- **规则优先**：规则命中不调用 LLM；优先级为
+  `restricted → chitchat → out_of_scope → backtest → compare → screen → analyze → fact`；
+- 规则无法判断时渲染 `router:v2` 模板调用 `app.llm.invoke_llm`；v2 新增
+  `restricted / chitchat / out_of_scope` 标签与最近对话上下文 `{context}`
+  （最近 2 个历史用户问题 + `memory_summary` 摘要，截断 400 字）；
+- **续聊保护**：已有上下文时，LLM 对省略追问误判的 `out_of_scope / chitchat`
+  回退为默认投研意图 `analyze`，避免“那 2023 年呢？”被误拒；`restricted` 始终保留；
 - LLM 返回非法标签、调用异常或空问题时回退默认 `analyze`，不中断工作流；使用 LLM 时记录 `usage`。
+
+### 3.2.1 `direct_reply`（范围/合规固定回复）
+
+- 当 `intent` 属于 `chitchat / out_of_scope / restricted` 时，`route_after_router`
+  路由到 `direct_reply` → `END`，**不进入** `plan / parse_params / retrieve / act /
+  compose / verify`，不调用 LLM、不检索、不执行工具；
+- 固定文案定义在 `app/agent/nodes/direct_reply.py` 的 `DIRECT_REPLY_TEMPLATES`：
+  - `chitchat`：研镜能力介绍与示例；
+  - `out_of_scope`：提示问题不属于 A 股投研范围并引导参考首页分类提问；
+  - `restricted`：明确拒绝买卖建议/目标价/股价预测，并引导改为财务与公告分析；
+- 写入 `answer`、一条 `AIMessage` 与 `direct_reply=True`；固定回复同样计入
+  checkpointer 会话历史，后续可继续正常投研追问；
+- API 的 `answer` payload 仅在 `direct_reply=True` 时附带 `"direct_reply": true`，
+  普通投研回复 payload 保持不变。
 
 ### 3.3 `planner`
 
@@ -188,7 +218,7 @@ verify ── 数字回查 + 引用校验
 |---|---|
 | `template.py` | `PromptTemplate`（frozen dataclass）：元数据校验、自动解析 `{变量名}`、严格校验缺失/多余变量、渲染 |
 | `registry.py` | `PromptRegistry`：多版本注册、默认版本（首版自动默认，新版本不自动切换）、`set_default`、`render`、`diff` |
-| `router.py` | `ROUTER_V1`（name=`router`，version=`v1`） |
+| `router.py` | `ROUTER_V1` / `ROUTER_V2`（name=`router`；v2 增加范围/合规标签与 `{context}`，当前默认版本） |
 | `compose.py` | `COMPOSE_V1` / `COMPOSE_V2` / `COMPOSE_V3` / `COMPOSE_V4`（v2 增加 `{memory_context}` 与历史使用约束；v3 增加展示精度规则；v4 增加对比差值规则，当前默认版本） |
 | `memory.py` | `MEMORY_SUMMARY_V1`（name=`memory_summary`，version=`v1`） |
 | `__init__.py` | `default_registry` 装配、`render_prompt / get_template / diff_prompt / list_prompt_*` 便捷函数 |
@@ -251,7 +281,8 @@ verify ── 数字回查 + 引用校验
 
 | 测试文件 | 覆盖 |
 |---|---|
-| `tests/agent/test_router.py` | 规则优先、LLM 兜底、非法标签/异常回退 |
+| `tests/agent/test_router.py` | 规则优先、LLM 兜底、非法标签/异常回退、范围/合规规则与上下文保护 |
+| `tests/agent/test_direct_reply.py` | 固定回复模板、路由分支、跳过检索链路、续聊合规拦截与追问恢复 |
 | `tests/agent/test_planner.py` | 意图 → 静态计划、工具白名单、不可变复制 |
 | `tests/agent/test_params.py` | 公司/时间/指标/筛选解析与 plan.args 填充 |
 | `tests/agent/test_retrieve.py` | 年份下推、docs 透传、citations 去重与空结果提示 |

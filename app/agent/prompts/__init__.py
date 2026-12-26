@@ -6,7 +6,8 @@
 
 默认注册表内容
 --------------
-- ``router:v1``：Router 节点 LLM 兜底意图分类；
+- ``router:v1`` / ``router:v2``：Router 节点 LLM 兜底分类；v2 增加范围/合规标签
+  与最近对话上下文；
 - ``compose:v1`` / ``compose:v2`` / ``compose:v3`` / ``compose:v4``：Compose 节点
   答案生成，v2 增加历史对话上下文变量，v3 增加按指标类型的展示精度规则，
   v4 增加对比类问题差值输出要求；
@@ -26,7 +27,7 @@ from app.agent.prompts.compose import (
 )
 from app.agent.prompts.memory import MEMORY_SUMMARY_V1
 from app.agent.prompts.registry import PromptRegistry
-from app.agent.prompts.router import ROUTER_V1
+from app.agent.prompts.router import ROUTER_V1, ROUTER_V2
 from app.agent.prompts.template import PromptTemplate
 
 
@@ -35,11 +36,14 @@ from app.agent.prompts.template import PromptTemplate
 # default_registry.set_default(name, version) 才会切换默认行为。
 default_registry = PromptRegistry()
 default_registry.register(ROUTER_V1)
+default_registry.register(ROUTER_V2)
 default_registry.register(COMPOSE_V1)
 default_registry.register(COMPOSE_V2)
 default_registry.register(COMPOSE_V3)
 default_registry.register(COMPOSE_V4)
 default_registry.register(MEMORY_SUMMARY_V1)
+# router v2 增加范围/合规标签与最近上下文，显式切换为默认版本。
+default_registry.set_default("router", "v2")
 # compose v4 在 v3 精度规则基础上增加对比类问题差值要求，显式切换为默认版本。
 default_registry.set_default("compose", "v4")
 
@@ -158,6 +162,7 @@ __all__ = [
     "COMPOSE_V4",
     "MEMORY_SUMMARY_V1",
     "ROUTER_V1",
+    "ROUTER_V2",
     "PromptRegistry",
     "PromptTemplate",
     "default_registry",

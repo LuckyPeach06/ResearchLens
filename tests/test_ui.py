@@ -35,6 +35,12 @@ EXPECTED_IDS = {
     "home-input",
     "home-char-count",
     "home-send-btn",
+    "home-scope-hint",
+    "home-categories",
+    "category-analyze",
+    "category-screen",
+    "category-compare",
+    "category-announcement",
     "workspace-view",
     "sidebar-overlay",
     "sidebar",
@@ -134,6 +140,9 @@ def test_ui_page_contains_expected_copy_and_placeholders(client):
     assert 'placeholder="问点什么，一起探索"' in html
     assert 'placeholder="搜索对话内容..."' in html
     assert "内容由 AI 生成，仅供参考，不构成投资建议" in html
+    assert "仅支持 A 股财报、公告与投研分析类问题，不支持闲聊、写作、编程等非投研请求" in html
+    for category_title in ("诊股分析", "条件选股", "公司对比", "公告检索"):
+        assert category_title in html
     assert "开启新对话" in html
     assert "研究过程" in html
     assert "参考引用" in html
@@ -260,6 +269,10 @@ def test_ui_script_contains_chinese_mappings_and_error_codes(client):
         assert error_code in js
 
     assert "已通过数字与引用校验" in js
+    for scope_label in ("寒暄", "非投研问题", "合规限制", "固定回复"):
+        assert scope_label in js
+    assert "direct_reply" in js
+    assert "DIRECT_REPLY_INTENTS" in js
 
 
 def test_ui_script_uses_safe_dom_rendering(client):
@@ -272,6 +285,33 @@ def test_ui_script_uses_safe_dom_rendering(client):
     assert "document.write" not in js
     assert "http://" not in js
     assert "https://" not in js
+
+
+def test_ui_home_category_cards_include_expected_questions(client):
+    """首页 4 张投研问题分类卡片各自携带完整示例问题，点击即可直接发送。"""
+    html = client.get("/ui").text
+
+    assert html.count('class="category-card"') == 4
+    expected_questions = {
+        "category-analyze": (
+            "分析中国神华 2025 年的盈利能力、成长性与估值"
+            "（ROE、毛利率、营收同比、净利润同比、PE、PB）。"
+        ),
+        "category-screen": "找出 2025 年 ROE 大于 15% 的股票",
+        "category-compare": "对比中国神华和长江电力 2025 年的 ROE，谁更高？",
+        "category-announcement": "中国神华 2025 年商品煤产量是多少？",
+    }
+    for card_id, question in expected_questions.items():
+        assert f'id="{card_id}"' in html
+        assert f'data-question="{question}"' in html
+
+    js = client.get("/ui/static/ui.js").text
+    assert 'querySelectorAll(".category-card")' in js
+    assert "card.dataset.question" in js
+    # 点击分类卡片只填充输入框并聚焦，不直接发送/检索。
+    assert "dom.homeInput.value = question" in js
+    assert "dom.homeInput.focus()" in js
+    assert "setSelectionRange" in js
 
 
 def test_ui_html_ids_match_script_references(client):
