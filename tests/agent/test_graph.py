@@ -158,3 +158,73 @@ def test_invoke_without_thread_id_raises_value_error():
 
     with pytest.raises(ValueError, match="thread_id"):
         graph.invoke({"question": "缺少 thread_id 的调用"})
+
+
+def test_route_after_parse_params_skips_retrieve_without_retrieve_step():
+    """计划中没有 retrieve 步骤时直接进入 act；有则保持进入 retrieve。"""
+    from app.agent.graph import route_after_parse_params
+
+    assert route_after_parse_params(
+        {
+            "plan": [
+                {"step": "act", "tool": "run_factor_backtest", "reason": "回测"},
+                {"step": "compose", "tool": None, "reason": "总结"},
+            ]
+        }
+    ) == "act"
+    assert route_after_parse_params(
+        {
+            "plan": [
+                {"step": "retrieve", "tool": "search_disclosures", "reason": "检索"}
+            ]
+        }
+    ) == "retrieve"
+    # 计划缺失或为空时保持旧行为，仍然执行检索。
+    assert route_after_parse_params({}) == "retrieve"
+    assert route_after_parse_params({"plan": []}) == "retrieve"
+
+
+def test_backtest_plan_skips_retrieve_node(monkeypatch):
+    """回测计划经过 parse_params 后直接进入 act，不调用 retrieve 节点。"""
+    calls: list[str] = []
+
+    monkeypatch.setattr(graph_module, "router", lambda state: {"intent": "backtest"})
+    monkeypatch.setattr(
+        graph_module,
+        "plan_node",
+        lambda state: {
+            "plan": [
+                {
+                    "step": "act",
+                    "tool": "run_factor_backtest",
+                    "reason": "mock 回测",
+                },
+                {"step": "compose", "tool": None, "reason": "mock 总结"},
+            ]
+        },
+    )
+    monkeypatch.setattr(graph_module, "parse_params", lambda state: {})
+
+    def fail_retrieve(state):
+        calls.append("retrieve")
+        raise AssertionError("回测链路不应调用 retrieve")
+
+    def fake_act(state):
+        calls.append("act")
+        return {"tool_results": []}
+
+    def fake_answer(state):
+        answer = "[mock backtest answer]"
+        return {"answer": answer, "messages": [AIMessage(content=answer)]}
+
+    monkeypatch.setattr(graph_module, "retrieve_node", fail_retrieve)
+    monkeypatch.setattr(graph_module, "act_node", fake_act)
+    monkeypatch.setattr(graph_module, "answer_node", fake_answer)
+
+    graph = build_graph()
+    config = _thread_config("thread-backtest")
+    result = graph.invoke({"question": "按动量因子回测一下"}, config=config)
+
+    assert calls == ["act"]
+    assert result["intent"] == "backtest"
+    assert result["answer"] == "[mock backtest answer]"

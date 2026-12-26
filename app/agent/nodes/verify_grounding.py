@@ -141,6 +141,75 @@ def _collect_numbers_from_value(value: Any) -> set[float]:
     return numbers
 
 
+_FORMULA_CONSTANT_RE = re.compile(r"(?<![\d.])\d+(?:\.\d+)?")
+
+
+def _collect_formula_constants(value: Any) -> set[float]:
+    """收集工具结果 ``formula`` 字段字符串中的公式常量数值。
+
+    因子结果会返回 ``latest_close / base_close - 1``、
+    ``(ttm_net_profit / market_cap + equity / market_cap) / 2`` 这类公式
+    文本；模型回答时可能在解释公式时引用其中的常量数字，这里只把
+    ``formula`` 字段里的数字加入允许来源，避免被数字回查误判为编造。
+
+    参数
+    ----
+    value:
+        工具结果或嵌套容器。
+
+    返回
+    ----
+    set[float]
+        所有 ``formula`` 字符串中提取出的有限数值。
+    """
+    numbers: set[float] = set()
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "formula" and isinstance(item, str):
+                for match in _FORMULA_CONSTANT_RE.finditer(item):
+                    try:
+                        numbers.add(float(match.group(0)))
+                    except ValueError:
+                        continue
+            else:
+                numbers |= _collect_formula_constants(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            numbers |= _collect_formula_constants(item)
+    return numbers
+
+
+_DERIVED_COUNT_FIELDS = ("rebalances", "warnings")
+
+
+def _collect_derived_counts(result: Any) -> set[float]:
+    """收集工具结果中可作为事实引用的列表派生计数。
+
+    回测结果里调仓次数与告警次数分别由 ``rebalances``、``warnings``
+    列表长度表示；compose 摘要向模型提供了 ``rebalance_count`` 等计数，
+    模型在回答中引用“共调仓 48 次”时，应把列表长度也视为工具结果
+    支撑的事实数字，而不是要求结果里存在同名字段。
+
+    参数
+    ----
+    result:
+        工具返回结果；仅当顶层是字典且对应字段是列表/元组时收集。
+
+    返回
+    ----
+    set[float]
+        列表长度组成的数值集合。
+    """
+    if not isinstance(result, dict):
+        return set()
+    numbers: set[float] = set()
+    for field in _DERIVED_COUNT_FIELDS:
+        value = result.get(field)
+        if isinstance(value, (list, tuple)):
+            numbers.add(float(len(value)))
+    return numbers
+
+
 def _collect_tool_numbers(tool_results: Any) -> set[float]:
     """收集所有成功工具调用返回值里的数值。
 
@@ -154,13 +223,16 @@ def _collect_tool_numbers(tool_results: Any) -> set[float]:
     ----
     set[float]
         所有 ``status == "ok"`` 的工具 ``result`` 中递归收集到的数值
-        并集；非列表、空列表或全部失败时返回空集合。
+        并集、``formula`` 字段中的公式常量数值以及 ``rebalances`` /
+        ``warnings`` 列表长度派生计数；非列表、空列表或全部失败时返回
+        空集合。
 
     说明
     ----
     只把 ``result`` 当作事实依据来源，不遍历外层的 ``args``、
     ``duration_ms``、``code``、``period``、``error`` 等包装/元数据字段，
-    避免把调用参数或耗时误当答案数字的依据。
+    避免把调用参数或耗时误当答案数字的依据；普通字符串中的日期、
+    公式仍不解析，只有结构化 ``formula`` 字段的常量作为公式说明放行。
     """
     if not isinstance(tool_results, (list, tuple)) or not tool_results:
         return set()
@@ -175,6 +247,8 @@ def _collect_tool_numbers(tool_results: Any) -> set[float]:
         if result is None:
             continue
         numbers |= _collect_numbers_from_value(result)
+        numbers |= _collect_formula_constants(result)
+        numbers |= _collect_derived_counts(result)
     return numbers
 
 

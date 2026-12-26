@@ -17,6 +17,9 @@ from app.agent.prompts import (
     COMPOSE_V2,
     COMPOSE_V3,
     COMPOSE_V4,
+    COMPOSE_V5,
+    COMPOSE_V6,
+    COMPOSE_V7,
     ROUTER_V1,
     ROUTER_V2,
 )
@@ -56,7 +59,7 @@ def test_cli_list_builtin_templates(capsys):
     lines = capsys.readouterr().out.strip().splitlines()
     assert lines == [
         "router: versions=v1, v2, default=v2",
-        "compose: versions=v1, v2, v3, v4, default=v4",
+        "compose: versions=v1, v2, v3, v4, v5, v6, v7, default=v7",
         "memory_summary: versions=v1, default=v1",
     ]
 
@@ -95,9 +98,9 @@ def test_cli_show_default_version(capsys):
 
 
 def test_cli_show_builtin_compose_template(capsys):
-    """show 默认返回 compose v4 原文，显式版本可查看 v1/v2/v3。"""
+    """show 默认返回 compose v7 原文，显式版本可查看 v1~v6。"""
     assert main(["show", "compose"]) == 0
-    assert capsys.readouterr().out == COMPOSE_V4.template + "\n"
+    assert capsys.readouterr().out == COMPOSE_V7.template + "\n"
 
     assert main(["show", "compose", "v1"]) == 0
     assert capsys.readouterr().out == COMPOSE_V1.template + "\n"
@@ -107,6 +110,15 @@ def test_cli_show_builtin_compose_template(capsys):
 
     assert main(["show", "compose", "v3"]) == 0
     assert capsys.readouterr().out == COMPOSE_V3.template + "\n"
+
+    assert main(["show", "compose", "v4"]) == 0
+    assert capsys.readouterr().out == COMPOSE_V4.template + "\n"
+
+    assert main(["show", "compose", "v5"]) == 0
+    assert capsys.readouterr().out == COMPOSE_V5.template + "\n"
+
+    assert main(["show", "compose", "v6"]) == 0
+    assert capsys.readouterr().out == COMPOSE_V6.template + "\n"
 
 
 def test_cli_show_explicit_version(capsys):

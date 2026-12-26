@@ -166,8 +166,8 @@ def test_act_unknown_tool_records_error_and_all_failed_notice():
     plan = [
         {
             "step": "act",
-            "tool": "run_factor_backtest",
-            "reason": "回测工具尚未接入",
+            "tool": "unknown_tool",
+            "reason": "未注册工具占位",
             "args": {"factor": "momentum"},
         }
     ]
@@ -175,16 +175,16 @@ def test_act_unknown_tool_records_error_and_all_failed_notice():
     result = act({"plan": plan})
 
     tool_result = result["tool_results"][0]
-    assert tool_result["tool"] == "run_factor_backtest"
+    assert tool_result["tool"] == "unknown_tool"
     assert tool_result["status"] == "error"
     assert tool_result["result"] is None
-    assert tool_result["error"] == "工具未注册：run_factor_backtest"
+    assert tool_result["error"] == "工具未注册：unknown_tool"
     assert tool_result["duration_ms"] == 0.0
     assert tool_result["args"] == {"factor": "momentum"}
     assert tool_result["code"] is None
     assert tool_result["period"] is None
     assert result["notices"] == [
-        ALL_FAILED_NOTICE_TEMPLATE.format(tools="run_factor_backtest")
+        ALL_FAILED_NOTICE_TEMPLATE.format(tools="unknown_tool")
     ]
 
 
@@ -591,9 +591,79 @@ def test_act_node_merges_failure_notice_into_graph_state(monkeypatch):
 
 
 def test_act_registry_contains_only_expected_tools():
-    """工具注册表只暴露 act 阶段的三个真实工具。"""
+    """工具注册表暴露 act 阶段支持的全部真实工具及中文标签。"""
     assert set(act_module.ACT_TOOL_REGISTRY) == {
         "get_financials",
         "calc_metrics",
         "screen_stocks",
+        "calc_factors",
+        "calc_factor_panel",
+        "run_factor_backtest",
     }
+    assert act_module.TOOL_LABELS["calc_factors"] == "因子计算"
+    assert act_module.TOOL_LABELS["calc_factor_panel"] == "因子排名"
+    assert act_module.TOOL_LABELS["run_factor_backtest"] == "因子回测"
+
+
+def test_act_executes_factor_and_backtest_tools_in_order(monkeypatch):
+    """因子计算、因子面板与回测工具按计划顺序调用并记录结果。"""
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_calc_factors(**kwargs: Any) -> dict[str, Any]:
+        calls.append(("calc_factors", kwargs))
+        return {"code": kwargs["code"], "factors": {"momentum": {"value": 0.1}}}
+
+    def fake_calc_factor_panel(**kwargs: Any) -> dict[str, Any]:
+        calls.append(("calc_factor_panel", kwargs))
+        return {"as_of": kwargs.get("as_of"), "items": []}
+
+    def fake_run_factor_backtest(**kwargs: Any) -> dict[str, Any]:
+        calls.append(("run_factor_backtest", kwargs))
+        return {"factor": kwargs.get("factor"), "final_nav": 1.1}
+
+    monkeypatch.setitem(
+        ACT_TOOL_REGISTRY, "calc_factors", fake_calc_factors
+    )
+    monkeypatch.setitem(
+        ACT_TOOL_REGISTRY, "calc_factor_panel", fake_calc_factor_panel
+    )
+    monkeypatch.setitem(
+        ACT_TOOL_REGISTRY, "run_factor_backtest", fake_run_factor_backtest
+    )
+
+    plan = [
+        {
+            "step": "act",
+            "tool": "calc_factors",
+            "reason": "单股因子",
+            "args": {"code": "600519", "factors": ["momentum"]},
+        },
+        {
+            "step": "act",
+            "tool": "calc_factor_panel",
+            "reason": "因子面板",
+            "args": {"factors": ["value"]},
+        },
+        {
+            "step": "act",
+            "tool": "run_factor_backtest",
+            "reason": "回测",
+            "args": {"factor": "quality", "top_n": 3},
+        },
+    ]
+
+    result = act({"plan": plan})
+
+    assert calls == [
+        ("calc_factors", {"code": "600519", "factors": ["momentum"]}),
+        ("calc_factor_panel", {"factors": ["value"]}),
+        ("run_factor_backtest", {"factor": "quality", "top_n": 3}),
+    ]
+    tool_results = result["tool_results"]
+    assert [item["tool"] for item in tool_results] == [
+        "calc_factors",
+        "calc_factor_panel",
+        "run_factor_backtest",
+    ]
+    assert all(item["status"] == "ok" for item in tool_results)
+    assert "notices" not in result

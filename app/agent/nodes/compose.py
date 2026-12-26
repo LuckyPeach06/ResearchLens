@@ -92,6 +92,155 @@ def _format_citations(citations: list[dict[str, Any]] | None) -> str:
     return "\n".join(lines)
 
 
+def _summarize_backtest_result(result: Any) -> Any:
+    """把回测工具完整结果压缩成给 LLM 使用的摘要。
+
+    完整结果包含每个交易日的 ``nav_curve`` 与全部 ``rebalances`` 明细，
+    体积很大；Prompt 只需要核心指标、基准对比与最近一次调仓，因此这里
+    剔除逐日净值曲线与历史调仓明细。完整结果仍保留在
+    ``state.tool_results`` 中，供 verify 做数字回查。
+
+    参数
+    ----
+    result:
+        ``run_factor_backtest`` 的返回值；非字典时原样返回。
+
+    返回
+    ----
+    Any
+        精简后的回测摘要字典，包含参数、区间、净值、绩效指标、基准指标、
+        超额收益、告警、调仓次数与最近一次调仓。
+    """
+    if not isinstance(result, dict):
+        return result
+
+    rebalances = result.get("rebalances")
+    rebalance_count = len(rebalances) if isinstance(rebalances, list) else 0
+    latest_rebalance: dict[str, Any] | None = None
+    if isinstance(rebalances, list) and rebalances:
+        last = rebalances[-1]
+        if isinstance(last, dict):
+            selected = last.get("selected")
+            compact_selected: list[dict[str, Any]] = []
+            if isinstance(selected, list):
+                for item in selected:
+                    if not isinstance(item, dict):
+                        continue
+                    compact_selected.append(
+                        {
+                            "code": item.get("code"),
+                            "company_name": item.get("company_name"),
+                            "weight": item.get("weight"),
+                        }
+                    )
+            latest_rebalance = {
+                "date": last.get("date"),
+                "selected": compact_selected,
+                "turnover": last.get("turnover"),
+                "cost": last.get("cost"),
+                "nav": last.get("nav"),
+            }
+
+    raw_benchmark = result.get("benchmark")
+    benchmark_summary: dict[str, Any] | None = None
+    if isinstance(raw_benchmark, dict):
+        benchmark_summary = {
+            "index_code": raw_benchmark.get("index_code"),
+            "index_name": raw_benchmark.get("index_name"),
+            "initial_nav": raw_benchmark.get("initial_nav"),
+            "final_nav": raw_benchmark.get("final_nav"),
+            "metrics": raw_benchmark.get("metrics"),
+        }
+
+    return {
+        "factor": result.get("factor"),
+        "top_n": result.get("top_n"),
+        "rebalance_frequency": result.get("rebalance_frequency"),
+        "transaction_cost": result.get("transaction_cost"),
+        "report_lag_days": result.get("report_lag_days"),
+        "risk_free_rate": result.get("risk_free_rate"),
+        "start_date": result.get("start_date"),
+        "end_date": result.get("end_date"),
+        "initial_nav": result.get("initial_nav"),
+        "final_nav": result.get("final_nav"),
+        "codes": result.get("codes"),
+        "metrics": result.get("metrics"),
+        "benchmark": benchmark_summary,
+        "excess_return": result.get("excess_return"),
+        "warnings": result.get("warnings"),
+        "rebalance_count": rebalance_count,
+        "latest_rebalance": latest_rebalance,
+    }
+
+
+def _summarize_factor_map(factors: Any) -> Any:
+    """压缩因子字典：仅保留 value / formula / reason，去掉 inputs 明细。"""
+    if not isinstance(factors, dict):
+        return factors
+    summary: dict[str, Any] = {}
+    for name, entry in factors.items():
+        if isinstance(entry, dict):
+            summary[name] = {
+                "value": entry.get("value"),
+                "formula": entry.get("formula"),
+                "reason": entry.get("reason"),
+            }
+        else:
+            summary[name] = entry
+    return summary
+
+
+def _summarize_factor_result(tool_name: str, result: Any) -> Any:
+    """把因子计算工具结果压缩成适合 Prompt 的精简结构。
+
+    ``calc_factors`` 保留单股票元数据与因子摘要；``calc_factor_panel``
+    保留面板元数据与每只股票的因子摘要；``inputs`` 追溯明细不出现在
+    Prompt 中，完整结果仍在 ``state.tool_results`` 供校验使用。
+    """
+    if not isinstance(result, dict):
+        return result
+    if tool_name == "calc_factors":
+        return {
+            "code": result.get("code"),
+            "company_name": result.get("company_name"),
+            "industry": result.get("industry"),
+            "as_of": result.get("as_of"),
+            "trade_date": result.get("trade_date"),
+            "report_period": result.get("report_period"),
+            "report_lag_days": result.get("report_lag_days"),
+            "factors": _summarize_factor_map(result.get("factors")),
+        }
+    if tool_name == "calc_factor_panel":
+        compact_items: list[dict[str, Any]] = []
+        raw_items = result.get("items")
+        if isinstance(raw_items, list):
+            for item in raw_items:
+                if not isinstance(item, dict):
+                    continue
+                compact_items.append(
+                    {
+                        "code": item.get("code"),
+                        "company_name": item.get("company_name"),
+                        "industry": item.get("industry"),
+                        "as_of": item.get("as_of"),
+                        "trade_date": item.get("trade_date"),
+                        "report_period": item.get("report_period"),
+                        "report_lag_days": item.get("report_lag_days"),
+                        "factors": _summarize_factor_map(
+                            item.get("factors")
+                        ),
+                    }
+                )
+        return {
+            "as_of": result.get("as_of"),
+            "trade_date": result.get("trade_date"),
+            "factors": result.get("factors"),
+            "report_lag_days": result.get("report_lag_days"),
+            "items": compact_items,
+        }
+    return result
+
+
 def _format_tool_results(tool_results: list[dict[str, Any]] | None) -> str:
     """把成功的工具调用结果整理成供 Prompt 使用的文本。
 
@@ -110,8 +259,12 @@ def _format_tool_results(tool_results: list[dict[str, Any]] | None) -> str:
 
     说明
     ----
-    JSON 序列化使用 ``ensure_ascii=False`` 保留中文；若结果包含无法
-    JSON 序列化的对象，则退回使用 ``str(result)``，避免 Prompt 构造失败。
+    - JSON 序列化使用 ``ensure_ascii=False`` 保留中文；若结果包含无法
+      JSON 序列化的对象，则退回使用 ``str(result)``，避免 Prompt 构造失败；
+    - 回测结果只向 Prompt 提供摘要（不含逐日 ``nav_curve`` 与完整调仓
+      明细），因子结果去掉 ``inputs`` 深层明细，控制 Prompt 体积；
+    - 只有传进 Prompt 的内容被裁剪；``state.tool_results`` 中的完整结果
+      保持不变，供 verify 数字回查。
     """
     if not isinstance(tool_results, (list, tuple)) or not tool_results:
         return "无"
@@ -128,7 +281,15 @@ def _format_tool_results(tool_results: list[dict[str, Any]] | None) -> str:
 
         tool_name = item.get("tool") or "unknown_tool"
         try:
-            payload = json.dumps(result, ensure_ascii=False)
+            if tool_name == "run_factor_backtest" and isinstance(result, dict):
+                payload_result = _summarize_backtest_result(result)
+            elif tool_name in ("calc_factors", "calc_factor_panel") and isinstance(
+                result, dict
+            ):
+                payload_result = _summarize_factor_result(tool_name, result)
+            else:
+                payload_result = result
+            payload = json.dumps(payload_result, ensure_ascii=False)
         except (TypeError, ValueError):
             payload = str(result)
         lines.append(f"{tool_name}：{payload}")

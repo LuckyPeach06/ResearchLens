@@ -20,6 +20,9 @@ from app.agent.prompts import (
     COMPOSE_V2,
     COMPOSE_V3,
     COMPOSE_V4,
+    COMPOSE_V5,
+    COMPOSE_V6,
+    COMPOSE_V7,
     MEMORY_SUMMARY_V1,
     ROUTER_V1,
     ROUTER_V2,
@@ -48,21 +51,24 @@ def _response(content: str, usage: dict | None = None) -> LLMResponse:
 # ---------------------------------------------------------------------------
 
 def test_default_registry_contains_builtin_templates():
-    """默认注册表装配 router（v1/v2）、compose（v1~v4）与 memory_summary 模板。"""
+    """默认注册表装配 router（v1/v2）、compose（v1~v7）与 memory_summary 模板。"""
     assert list_prompt_names() == ("router", "compose", "memory_summary")
     assert list_prompt_versions("router") == ("v1", "v2")
-    assert list_prompt_versions("compose") == ("v1", "v2", "v3", "v4")
+    assert list_prompt_versions("compose") == ("v1", "v2", "v3", "v4", "v5", "v6", "v7")
     assert list_prompt_versions("memory_summary") == ("v1",)
     assert default_registry.default_version("router") == "v2"
-    assert default_registry.default_version("compose") == "v4"
+    assert default_registry.default_version("compose") == "v7"
     assert default_registry.default_version("memory_summary") == "v1"
     assert get_template("router") is ROUTER_V2
     assert get_template("router", "v1") is ROUTER_V1
-    assert get_template("compose") is COMPOSE_V4
+    assert get_template("compose") is COMPOSE_V7
     assert get_template("compose", "v1") is COMPOSE_V1
     assert get_template("compose", "v2") is COMPOSE_V2
     assert get_template("compose", "v3") is COMPOSE_V3
     assert get_template("compose", "v4") is COMPOSE_V4
+    assert get_template("compose", "v5") is COMPOSE_V5
+    assert get_template("compose", "v6") is COMPOSE_V6
+    assert get_template("compose", "v7") is COMPOSE_V7
     assert get_template("memory_summary") is MEMORY_SUMMARY_V1
 
 
@@ -219,6 +225,44 @@ def test_compose_v4_template_adds_compare_difference_rule():
     diff = diff_prompt("compose", "v3", "v4")
     assert diff.startswith("--- compose:v3\n+++ compose:v4\n")
     assert "+8. 对比类问题（公司或指标对比）" in diff
+
+
+def test_compose_v5_template_adds_backtest_and_factor_rules():
+    """compose:v5 在 v4 基础上增加回测/因子解读规则且变量保持兼容。"""
+    assert COMPOSE_V5.variables == COMPOSE_V4.variables
+    assert "run_factor_backtest 回测摘要时" in COMPOSE_V5.template
+    assert "策略和基准（如沪深300）的总收益率" in COMPOSE_V5.template
+    assert "历史回测结果不代表未来表现" in COMPOSE_V5.template
+    assert "calc_factors 或 calc_factor_panel" in COMPOSE_V5.template
+    assert "没有公告片段时不要输出 [n] 引用编号" in COMPOSE_V5.template
+
+    diff = diff_prompt("compose", "v4", "v5")
+    assert diff.startswith("--- compose:v4\n+++ compose:v5\n")
+    assert "+9. 回测与因子结果按以下规则解读：" in diff
+
+
+def test_compose_v6_template_adds_factor_display_precision_rules():
+    """compose:v6 在 v5 基础上补充因子数值展示精度规则。"""
+    assert COMPOSE_V6.variables == COMPOSE_V5.variables
+    assert "因子数值属于无量纲比率，统一保留 4 位有效数字" in COMPOSE_V6.template
+    assert "例如 -0.0463（约 -4.63%）、0.0948、0.3365（约 33.65%）" in COMPOSE_V6.template
+    assert "reason 为空时直接省略原因说明" in COMPOSE_V6.template
+
+    diff = diff_prompt("compose", "v5", "v6")
+    assert diff.startswith("--- compose:v5\n+++ compose:v6\n")
+    assert "因子数值属于无量纲比率" in diff
+    assert "reason 为空时直接省略原因说明" in diff
+
+
+def test_compose_v7_template_requires_factor_formulas():
+    """compose:v7 在 v6 基础上要求因子查询必须同时列出公式。"""
+    assert COMPOSE_V7.variables == COMPOSE_V6.variables
+    assert "即使只问因子数值，也必须列出每个因子的数值和对应公式" in COMPOSE_V7.template
+    assert "不得编造数值或公式" in COMPOSE_V7.template
+
+    diff = diff_prompt("compose", "v6", "v7")
+    assert diff.startswith("--- compose:v6\n+++ compose:v7\n")
+    assert "即使只问因子数值" in diff
 
 
 def test_memory_summary_v1_template_renders_existing_summary_and_messages():

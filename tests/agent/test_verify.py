@@ -95,6 +95,28 @@ def test_masks_citation_markers_and_stock_codes():
     assert "[1]" not in masked
 
 
+def test_masks_month_expressions_in_dates():
+    """年份+月份与月份区间（如 2023 年 1 月至 4 月）中的数字不算财务数字。"""
+    text = "2023 年 1 月至 4 月因动量历史不足空仓，2023 年 12 月恢复调仓。"
+    masked = _mask_non_financial_text(text)
+
+    assert _extract_raw_claims(text) == []
+    assert "1 月" not in masked
+    assert "4 月" not in masked
+    assert "12 月" not in masked
+
+
+def test_masks_index_names_with_digits():
+    """常见指数名称（沪深300、中证A500、上证50）中的数字不算财务数字。"""
+    text = "对比沪深300与中证A500、上证50的同期表现。"
+    masked = _mask_non_financial_text(text)
+
+    assert _extract_raw_claims(text) == []
+    assert "沪深300" not in masked
+    assert "中证A500" not in masked
+    assert "上证50" not in masked
+
+
 def test_masks_doc_id_metadata_in_compose_reference_lines():
     """compose 参考引用里的 [1]/年份/页码/doc_id 都不算财务数字。"""
     text = (
@@ -740,6 +762,145 @@ def test_verify_entry_fails_fabricated_number_and_targets_act():
         "verify_errors": [NUMBER_ERROR_TEMPLATE.format(raw="12.3%")],
         "retry_target": "act",
     }
+
+
+def _backtest_tool_state(answer: str) -> dict:
+    """构造含完整回测工具结果的校验状态。"""
+    result = {
+        "factor": "momentum",
+        "top_n": 3,
+        "rebalance_frequency": "monthly",
+        "transaction_cost": 0.001,
+        "report_lag_days": 90,
+        "risk_free_rate": 0.0,
+        "start_date": "2023-01-03",
+        "end_date": "2026-12-11",
+        "initial_nav": 1.0,
+        "final_nav": 1.253,
+        "codes": ["000858", "600519"],
+        "nav_curve": [
+            {"date": "2023-01-03", "nav": 1.0, "daily_return": 0.0}
+        ],
+        "rebalances": [],
+        "warnings": [],
+        "metrics": {
+            "trading_days": 955,
+            "total_return": 0.253,
+            "annualized_return": 0.0613,
+            "annualized_volatility": 0.254,
+            "max_drawdown": 0.2757,
+            "sharpe_ratio": 0.3596,
+        },
+        "benchmark": {
+            "index_code": "000300",
+            "index_name": "沪深300",
+            "initial_nav": 1.0,
+            "final_nav": 1.0262,
+            "nav_curve": [
+                {"date": "2023-01-03", "nav": 1.0, "daily_return": 0.0}
+            ],
+            "metrics": {
+                "trading_days": 955,
+                "total_return": 0.0262,
+                "annualized_return": 0.0068,
+                "annualized_volatility": 0.1742,
+                "max_drawdown": 0.248,
+                "sharpe_ratio": 0.126,
+            },
+        },
+        "excess_return": 0.2268,
+    }
+    return {
+        "question": "按动量因子每月选前 3 只股票回测，并对比沪深300",
+        "answer": answer,
+        "docs": [],
+        "citations": [],
+        "tool_results": [
+            {
+                "tool": "run_factor_backtest",
+                "status": "ok",
+                "result": result,
+            }
+        ],
+    }
+
+
+def test_verify_backtest_answer_numbers_pass_without_citations():
+    """回测答案中的指标、净值、百分点差值可被工具结果支撑，无引用也通过。"""
+    answer = (
+        "回测区间 2023-01-03 至 2026-12-11，共 955 个交易日，"
+        "策略总收益率 25.30%，年化收益率 6.13%，最大回撤 27.57%，"
+        "Sharpe 比率 0.3596，沪深300基准总收益率 2.62%，"
+        "超额收益 22.68 个百分点，期末净值 1.253，交易成本 0.10%。"
+    )
+    assert verify(_backtest_tool_state(answer)) == {
+        "verify_passed": True,
+        "verify_errors": [],
+        "retry_target": "",
+    }
+
+
+def test_check_numbers_accepts_backtest_derived_counts():
+    """回答引用回测列表派生的调仓次数/告警次数时校验通过。"""
+    state = {
+        "question": "按动量因子回测",
+        "answer": "回测共调仓 2 次，出现 1 次空仓告警。",
+        "tool_results": [
+            {
+                "tool": "run_factor_backtest",
+                "status": "ok",
+                "result": {
+                    "rebalances": [{"date": "2025-01-01"}, {"date": "2025-02-01"}],
+                    "warnings": ["2025-01-01 无有效 momentum 因子候选，当期空仓"],
+                },
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == []
+
+    fabricated = {
+        **state,
+        "answer": "回测共调仓 3 次。",
+    }
+    assert any("3" in error for error in _check_numbers(fabricated))
+
+
+def test_check_numbers_allows_constants_quoted_from_tool_formula():
+    """回答引用工具 formula 字段中的公式常量（如 - 1、/ 2）不误判为编造。"""
+    state = {
+        "question": "贵州茅台动量因子是多少？",
+        "answer": "动量因子为 0.00，公式为 latest_close / base_close - 1。",
+        "tool_results": [
+            {
+                "tool": "calc_factors",
+                "status": "ok",
+                "result": {
+                    "code": "600519",
+                    "factors": {
+                        "momentum": {
+                            "value": 0.0,
+                            "formula": "latest_close / base_close - 1",
+                            "reason": "",
+                        }
+                    },
+                },
+            }
+        ],
+    }
+
+    assert _check_numbers(state) == []
+
+
+def test_verify_backtest_answer_fabricated_number_targets_act():
+    """回测答案中出现工具结果不存在的数字时校验失败并返回 act 重试。"""
+    state = _backtest_tool_state(
+        "策略总收益率 30.00%，期末净值 1.253。"
+    )
+    result = verify(state)
+    assert result["verify_passed"] is False
+    assert result["retry_target"] == "act"
+    assert any("30.00%" in error for error in result["verify_errors"])
 
 
 @pytest.mark.parametrize(

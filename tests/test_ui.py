@@ -297,7 +297,15 @@ def test_ui_script_contains_chinese_mappings_and_error_codes(client):
     for intent_label in ("事实查询", "对比分析", "诊股分析", "条件选股"):
         assert intent_label in js
 
-    for tool_label in ("公告检索", "财务查询", "指标计算", "条件选股"):
+    for tool_label in (
+        "公告检索",
+        "财务查询",
+        "指标计算",
+        "条件选股",
+        "因子计算",
+        "因子排名",
+        "因子回测",
+    ):
         assert tool_label in js
 
     for error_code in ("rate_limited", "request_too_large", "stream_error", "timeout"):

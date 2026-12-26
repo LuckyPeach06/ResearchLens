@@ -5,32 +5,59 @@ Planner 接收 router 写入的 ``intent``，输出结构化计划 ``plan``：
 工具名和选择理由。计划使用工具层真实存在的函数名，避免后续 act 节点
 按名称分发时找不到工具。
 
-当前阶段使用“意图 → 固定计划”的确定性映射，方便测试和解释；
-后续如果计划需要结合问题实体、股票代码或历史上下文动态生成，可在保持
-``PlanStep`` 结构不变的前提下扩展。
+当前阶段使用“意图 → 计划”的确定性映射，方便测试和解释；其中
+``backtest`` 意图会根据问题是否含回测执行词、是否点名单家公司，动态
+选择 ``run_factor_backtest``、``calc_factors`` 或 ``calc_factor_panel``；
+其他意图仍使用固定计划。后续可在保持 ``PlanStep`` 结构不变的前提下
+继续扩展动态规划。
 """
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from typing import Any
 
 from app.agent.nodes.router import DEFAULT_INTENT, INTENT_LABELS
 from app.agent.state import PlanStep, ResearchState
+from app.data.pool import STOCK_POOL
 
 
 # 计划步骤允许的阶段名称。
 PLAN_STEP_TYPES = ("retrieve", "act", "compose")
 
-# 工具层当前真实存在的、可被计划引用的工具名。
-# 不包含未实现的回测/因子工具，避免计划出现无法执行的工具。
+# 工具层当前真实存在、可被计划引用的工具名。
 AVAILABLE_TOOL_NAMES = frozenset(
     {
         "search_disclosures",
         "get_financials",
         "calc_metrics",
         "screen_stocks",
+        "calc_factors",
+        "calc_factor_panel",
+        "run_factor_backtest",
     }
+)
+
+# 触发“执行回测”而不是“查询单期因子”的问法关键词。
+# 命中任意一个即调用 run_factor_backtest；否则在 backtest 意图下按
+# 是否点名单家公司选择 calc_factors 或 calc_factor_panel。
+_BACKTEST_EXECUTION_KEYWORDS = (
+    "回测",
+    "夏普",
+    "最大回撤",
+    "净值",
+    "调仓",
+    "策略",
+    "超额收益",
+    "基准",
+)
+
+# 股票池代码与名称用于判断问题是否点名单家公司。
+_STOCK_CODE_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
+_POOL_CODES = frozenset(item["code"] for item in STOCK_POOL)
+_POOL_NAMES = tuple(
+    sorted((item["name"] for item in STOCK_POOL), key=len, reverse=True)
 )
 
 
@@ -142,12 +169,108 @@ _INTENT_PLANS: dict[str, tuple[PlanStep, ...]] = {
     ),
     "backtest": (
         _step(
+            "act",
+            "run_factor_backtest",
+            "按因子排序选股并计算回测净值、绩效指标与基准对比",
+        ),
+        _step(
             "compose",
             None,
-            "回测/因子工具尚未接入，先说明能力边界并给出可执行的替代建议（如条件筛选）",
+            "总结回测结果、基准对比与风险提示",
         ),
     ),
 }
+
+
+def _mentions_single_company(question: str) -> bool:
+    """判断问题是否恰好点名股票池中的一家公司。
+
+    参数
+    ----
+    question:
+        规范化后的用户问题文本。
+
+    返回
+    ----
+    bool
+        识别到股票池代码或公司名称且去重后恰好 1 家时为 True；
+        未提到公司或提到多家公司时返回 False。
+    """
+    matched_codes: set[str] = set()
+    for match in _STOCK_CODE_RE.finditer(question):
+        code = match.group(1)
+        if code in _POOL_CODES:
+            matched_codes.add(code)
+    for item in STOCK_POOL:
+        if item["name"] in question:
+            matched_codes.add(item["code"])
+    return len(matched_codes) == 1
+
+
+def _build_backtest_plan(state: ResearchState) -> list[PlanStep]:
+    """根据问题内容为 backtest 意图生成动态计划。
+
+    规则
+    ----
+    1. 问题为空或包含回测执行关键词（回测/夏普/最大回撤/净值/调仓/
+       策略/超额收益/基准）→ 调用 ``run_factor_backtest``；
+    2. 否则若问题点名单家公司 → 调用 ``calc_factors`` 查询该股票因子；
+    3. 否则 → 调用 ``calc_factor_panel`` 查询股票池因子面板。
+
+    说明
+    ----
+    返回的每个步骤都是全新字典，调用方修改不会污染模块常量。
+    """
+    raw_question = state.get("question")
+    question = (
+        raw_question.strip()
+        if isinstance(raw_question, str) and raw_question.strip()
+        else ""
+    )
+    lowered = question.lower()
+
+    if not question or any(
+        keyword in lowered for keyword in _BACKTEST_EXECUTION_KEYWORDS
+    ):
+        return [
+            _step(
+                "act",
+                "run_factor_backtest",
+                "按因子排序选股并计算回测净值、绩效指标与基准对比",
+            ),
+            _step(
+                "compose",
+                None,
+                "总结回测结果、基准对比与风险提示",
+            ),
+        ]
+
+    if _mentions_single_company(question):
+        return [
+            _step(
+                "act",
+                "calc_factors",
+                "计算指定股票在基准日的动量、价值、质量因子",
+            ),
+            _step(
+                "compose",
+                None,
+                "解释因子数值、公式与缺失原因",
+            ),
+        ]
+
+    return [
+        _step(
+            "act",
+            "calc_factor_panel",
+            "计算股票池横截面因子及排名",
+        ),
+        _step(
+            "compose",
+            None,
+            "总结因子排名结果与口径",
+        ),
+    ]
 
 
 def _clone_plan(intent: str) -> list[PlanStep]:
@@ -209,6 +332,8 @@ def plan(state: ResearchState) -> dict[str, Any]:
     )
     if intent not in _INTENT_PLANS:
         intent = DEFAULT_INTENT
+    if intent == "backtest":
+        return {"plan": _build_backtest_plan(state)}
     return {"plan": _clone_plan(intent)}
 
 

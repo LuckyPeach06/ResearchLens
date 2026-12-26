@@ -1,7 +1,8 @@
 """LangGraph 工作流图：真实节点链路、checkpointer 短期记忆与重试闭环。
 
 当前流程：prepare_turn → router →（范围/合规判定分支）
-- 投研意图：router → plan → parse_params → retrieve → act →
+- 投研意图：router → plan → parse_params →（按计划条件：包含 retrieve 步骤
+  时进入 retrieve，回测/因子计划跳过检索直接进入 act）→ act →
   answer（compose）→ verify（数字回查 + 引用校验）；
 - 范围/合规意图（chitchat / out_of_scope / restricted）：
   router → direct_reply（固定回复）→ END，不检索、不调工具、不校验。
@@ -92,6 +93,7 @@ __all__ = [
     "prepare_retry",
     "prepare_turn",
     "retrieve_node",
+    "route_after_parse_params",
     "route_after_router",
     "route_after_verify",
     "route_retry_target",
@@ -248,6 +250,40 @@ def route_after_router(state: ResearchState) -> str:
     )
 
 
+def route_after_parse_params(state: ResearchState) -> str:
+    """parse_params 之后的条件路由函数：按计划决定是否执行公告检索。
+
+    参数
+    ----
+    state:
+        工作流共享状态，读取 ``plan``。
+
+    返回
+    ----
+    str
+        路由 key：
+
+        - ``"retrieve"``：计划中包含 ``step == "retrieve"`` 的步骤，
+          或计划缺失/为空（保持旧行为），进入检索节点；
+        - ``"act"``：计划明确不包含检索步骤（如回测/因子查询计划），
+          直接进入工具执行节点，避免无关检索与假引用。
+
+    说明
+    ----
+    检索节点本身不修改计划步骤；该条件边只是让“计划中没有 retrieve”
+    的意图跳过检索阶段，其他投研意图（fact / compare / analyze /
+    screen）的计划都包含 retrieve 步骤，行为保持不变。
+    """
+    plan = state.get("plan")
+    if not isinstance(plan, (list, tuple)) or not plan:
+        return "retrieve"
+    has_retrieve = any(
+        isinstance(step, dict) and step.get("step") == "retrieve"
+        for step in plan
+    )
+    return "retrieve" if has_retrieve else "act"
+
+
 def route_after_verify(state: ResearchState) -> str:
     """verify 之后的条件路由函数（纯函数，只读状态）。
 
@@ -372,7 +408,14 @@ def build_graph(
     )
     graph.add_edge("direct_reply", END)
     graph.add_edge("plan", "parse_params")
-    graph.add_edge("parse_params", "retrieve")
+    graph.add_conditional_edges(
+        "parse_params",
+        route_after_parse_params,
+        {
+            "retrieve": "retrieve",
+            "act": "act",
+        },
+    )
     graph.add_edge("retrieve", "act")
     graph.add_edge("act", "answer")
     graph.add_edge("answer", "verify")

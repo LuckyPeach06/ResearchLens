@@ -25,6 +25,8 @@ from time import perf_counter
 from typing import Any
 
 from app.agent.state import ResearchState, ToolResult
+from app.tools.backtest import run_factor_backtest
+from app.tools.factors import calc_factor_panel, calc_factors
 from app.tools.financials import get_financials
 from app.tools.guard import ToolTimeoutError
 from app.tools.metrics import calc_metrics
@@ -36,6 +38,9 @@ ACT_TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
     "get_financials": get_financials,
     "calc_metrics": calc_metrics,
     "screen_stocks": screen_stocks,
+    "calc_factors": calc_factors,
+    "calc_factor_panel": calc_factor_panel,
+    "run_factor_backtest": run_factor_backtest,
 }
 
 # 工具名到面向用户中文名称的映射，用于失败提示文案。
@@ -43,6 +48,9 @@ TOOL_LABELS: dict[str, str] = {
     "get_financials": "财务数据查询",
     "calc_metrics": "指标计算",
     "screen_stocks": "股票筛选",
+    "calc_factors": "因子计算",
+    "calc_factor_panel": "因子排名",
+    "run_factor_backtest": "因子回测",
 }
 
 # 部分工具失败时的汇总提示模板。

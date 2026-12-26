@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import date
 from typing import Any
 
 import pytest
@@ -569,8 +570,8 @@ def test_parse_keeps_non_act_and_unknown_tool_steps_unchanged():
         },
         {
             "step": "act",
-            "tool": "run_factor_backtest",
-            "reason": "回测工具尚未接入",
+            "tool": "unknown_tool",
+            "reason": "未注册工具占位",
         },
         {
             "step": "compose",
@@ -662,3 +663,209 @@ def test_parse_params_node_in_graph_after_planner():
     assert captured["code"] == "601088"
     assert captured["time_scope"]["periods"] == ["2025-12-31"]
     assert result["answer"] == "下游节点已读取参数"
+
+
+# ---------------------------------------------------------------------------
+# 回测与因子参数解析
+# ---------------------------------------------------------------------------
+
+def _backtest_plan(tool: str = "run_factor_backtest") -> list[dict[str, Any]]:
+    """构造最小的回测/因子计划。"""
+    return [
+        {
+            "step": "act",
+            "tool": tool,
+            "reason": "因子或回测工具",
+        },
+        {
+            "step": "compose",
+            "tool": None,
+            "reason": "总结结果",
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("question", "expected_factor"),
+    [
+        ("按动量因子回测一下", "momentum"),
+        ("按价值策略回测", "value"),
+        ("用 ROE 因子做回测", "quality"),
+        ("按质量因子回测", "quality"),
+        ("回测一下全部股票", None),
+    ],
+)
+def test_parse_backtest_factor_aliases(question, expected_factor):
+    """回测问题中的因子别名映射为首个标准因子名；未提到时不传。"""
+    result = parse_params(
+        {
+            "question": question,
+            "intent": "backtest",
+            "plan": _backtest_plan(),
+        }
+    )
+    args = _step_args(result, "run_factor_backtest")
+    if expected_factor is None:
+        assert "factor" not in args
+    else:
+        assert args["factor"] == expected_factor
+
+
+@pytest.mark.parametrize(
+    ("question", "expected_dates"),
+    [
+        (
+            "回测 2024-01-01 到 2025-12-31",
+            {"start_date": "2024-01-01", "end_date": "2025-12-31"},
+        ),
+        (
+            "回测 2023年到2025年",
+            {"start_date": "2023-01-01", "end_date": "2025-12-31"},
+        ),
+        (
+            "回测 2023-2025年",
+            {"start_date": "2023-01-01", "end_date": "2025-12-31"},
+        ),
+        (
+            "回测 2025年",
+            {"start_date": "2025-01-01", "end_date": "2025-12-31"},
+        ),
+        ("回测一下", {}),
+    ],
+)
+def test_parse_backtest_date_ranges(question, expected_dates):
+    """显式日期区间、年份区间、单一年份与缺省日期解析正确。"""
+    result = parse_params(
+        {
+            "question": question,
+            "intent": "backtest",
+            "plan": _backtest_plan(),
+        }
+    )
+    args = _step_args(result, "run_factor_backtest")
+    for key in ("start_date", "end_date"):
+        if key in expected_dates:
+            assert args[key] == expected_dates[key]
+        else:
+            assert key not in args
+
+
+def test_parse_backtest_recent_years_and_top_n(monkeypatch):
+    """近 N 年按当前日期往前推，持仓数量复用前 N 只解析。"""
+    monkeypatch.setattr(
+        params_module,
+        "_today",
+        lambda: date(2026, 12, 26),
+    )
+    result = parse_params(
+        {
+            "question": "按动量因子回测近3年，每月选前5只",
+            "intent": "backtest",
+            "plan": _backtest_plan(),
+        }
+    )
+    args = _step_args(result, "run_factor_backtest")
+    assert args == {
+        "factor": "momentum",
+        "top_n": 5,
+        "start_date": "2023-12-26",
+    }
+    # 回测执行计划不套用默认最新年报期。
+    assert "time_scope" not in result
+
+
+def test_parse_backtest_ignores_default_latest_annual_and_multi_company_expansion():
+    """回测不设默认年报口径，也不会按公司展开或填充 code。"""
+    result = parse_params(
+        {
+            "question": "贵州茅台和五粮液按价值因子回测2025年",
+            "intent": "backtest",
+            "plan": _backtest_plan(),
+        }
+    )
+    assert len(result["plan"]) == 2
+    args = _step_args(result, "run_factor_backtest")
+    assert args == {
+        "factor": "value",
+        "start_date": "2025-01-01",
+        "end_date": "2025-12-31",
+    }
+    assert result["codes"] == ["600519", "000858"]
+    assert "code" not in result
+    assert "time_scope" not in result
+
+
+def test_parse_single_factor_tool_args_with_explicit_and_default_dates():
+    """单公司因子查询解析 code / factors / 显式年份 as_of；无年份不设默认口径。"""
+    explicit = parse_params(
+        {
+            "question": "贵州茅台 2025 年动量、价值和质量因子是多少？",
+            "intent": "backtest",
+            "plan": _backtest_plan("calc_factors"),
+        }
+    )
+    assert _step_args(explicit, "calc_factors") == {
+        "code": "600519",
+        "factors": ["momentum", "value", "quality"],
+        "as_of": "2025-12-31",
+    }
+    assert explicit["time_scope"]["periods"] == ["2025-12-31"]
+
+    default_date = parse_params(
+        {
+            "question": "贵州茅台动量因子是多少？",
+            "intent": "backtest",
+            "plan": _backtest_plan("calc_factors"),
+        }
+    )
+    assert _step_args(default_date, "calc_factors") == {
+        "code": "600519",
+        "factors": ["momentum"],
+    }
+    assert "time_scope" not in default_date
+
+
+def test_parse_factor_panel_args_and_multi_company_codes():
+    """泛因子查询与多公司因子面板的 args 解析。"""
+    generic = parse_params(
+        {
+            "question": "各股票动量因子排名情况如何？",
+            "intent": "backtest",
+            "plan": _backtest_plan("calc_factor_panel"),
+        }
+    )
+    assert _step_args(generic, "calc_factor_panel") == {
+        "factors": ["momentum"]
+    }
+
+    multi = parse_params(
+        {
+            "question": "贵州茅台和五粮液 2025 年的动量因子分别是多少？",
+            "intent": "backtest",
+            "plan": _backtest_plan("calc_factor_panel"),
+        }
+    )
+    assert _step_args(multi, "calc_factor_panel") == {
+        "factors": ["momentum"],
+        "as_of": "2025-12-31",
+        "codes": ["600519", "000858"],
+    }
+
+
+def test_parse_backtest_existing_step_args_take_precedence():
+    """计划步骤已有 args 优先于问题解析结果。"""
+    plan = _backtest_plan()
+    plan[0]["args"] = {"factor": "quality", "top_n": 7}
+    result = parse_params(
+        {
+            "question": "按动量因子回测2025年，前3只",
+            "intent": "backtest",
+            "plan": plan,
+        }
+    )
+    assert _step_args(result, "run_factor_backtest") == {
+        "factor": "quality",
+        "top_n": 7,
+        "start_date": "2025-01-01",
+        "end_date": "2025-12-31",
+    }

@@ -68,6 +68,9 @@
     get_financials: "财务查询",
     calc_metrics: "指标计算",
     screen_stocks: "条件选股",
+    calc_factors: "因子计算",
+    calc_factor_panel: "因子排名",
+    run_factor_backtest: "因子回测",
     export_excel: "导出 Excel",
   });
 

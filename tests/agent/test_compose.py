@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import json
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
@@ -595,3 +596,211 @@ def test_compose_propagates_llm_runtime_error(monkeypatch):
 
     with pytest.raises(RuntimeError, match="LLM 配置缺失"):
         compose(_compose_state())
+
+
+# ---------------------------------------------------------------------------
+# 回测与因子工具结果摘要
+# ---------------------------------------------------------------------------
+
+def _backtest_tool_result() -> dict:
+    """构造包含逐日曲线与多次调仓的完整回测结果示例。"""
+    base_selected = [
+        {
+            "code": "600519",
+            "company_name": "贵州茅台",
+            "factor_value": 0.2,
+            "weight": 0.5,
+        },
+        {
+            "code": "000858",
+            "company_name": "五粮液",
+            "factor_value": 0.18,
+            "weight": 0.5,
+        },
+    ]
+    return {
+        "factor": "momentum",
+        "top_n": 3,
+        "rebalance_frequency": "monthly",
+        "transaction_cost": 0.001,
+        "report_lag_days": 90,
+        "risk_free_rate": 0.0,
+        "start_date": "2023-01-03",
+        "end_date": "2026-12-11",
+        "initial_nav": 1.0,
+        "final_nav": 1.253,
+        "codes": ["000858", "600519"],
+        "nav_curve": [
+            {"date": "2023-01-03", "nav": 1.0, "daily_return": 0.0},
+            {"date": "2023-01-04", "nav": 1.001, "daily_return": 0.001},
+        ],
+        "rebalances": [
+            {
+                "date": "2023-05-04",
+                "selected": [
+                    {
+                        "code": "601088",
+                        "company_name": "中国神华",
+                        "factor_value": 0.12,
+                        "weight": 1.0,
+                    }
+                ],
+                "turnover": 1.0,
+                "cost": 0.001,
+                "nav": 0.999,
+            },
+            {
+                "date": "2023-06-01",
+                "selected": base_selected,
+                "turnover": 1.0,
+                "cost": 0.001,
+                "nav": 1.05,
+            },
+        ],
+        "warnings": ["2023-01-03 无有效 momentum 因子候选，当期空仓"],
+        "metrics": {
+            "trading_days": 955,
+            "total_return": 0.253,
+            "annualized_return": 0.0613,
+            "annualized_volatility": 0.254,
+            "max_drawdown": 0.2757,
+            "sharpe_ratio": 0.3596,
+        },
+        "benchmark": {
+            "index_code": "000300",
+            "index_name": "沪深300",
+            "initial_nav": 1.0,
+            "final_nav": 1.0262,
+            "nav_curve": [
+                {"date": "2023-01-03", "nav": 1.0, "daily_return": 0.0}
+            ],
+            "metrics": {
+                "trading_days": 955,
+                "total_return": 0.0262,
+                "annualized_return": 0.0068,
+                "annualized_volatility": 0.1742,
+                "max_drawdown": 0.248,
+                "sharpe_ratio": 0.126,
+            },
+        },
+        "excess_return": 0.2268,
+    }
+
+
+def test_format_tool_results_summarizes_backtest_result():
+    """回测结果只输出摘要：保留指标/基准/最近调仓，剔除完整曲线与明细。"""
+    formatted = _format_tool_results(
+        [
+            {
+                "tool": "run_factor_backtest",
+                "status": "ok",
+                "result": _backtest_tool_result(),
+            }
+        ]
+    )
+
+    prefix = "run_factor_backtest："
+    assert formatted.startswith(prefix)
+    payload = json.loads(formatted[len(prefix):])
+    assert "nav_curve" not in payload
+    assert "rebalances" not in payload
+    assert payload["metrics"]["total_return"] == pytest.approx(0.253)
+    assert payload["benchmark"]["metrics"]["total_return"] == pytest.approx(
+        0.0262
+    )
+    assert "nav_curve" not in payload["benchmark"]
+    assert payload["excess_return"] == pytest.approx(0.2268)
+    assert payload["rebalance_count"] == 2
+    assert payload["latest_rebalance"]["date"] == "2023-06-01"
+    assert payload["latest_rebalance"]["selected"] == [
+        {"code": "600519", "company_name": "贵州茅台", "weight": 0.5},
+        {"code": "000858", "company_name": "五粮液", "weight": 0.5},
+    ]
+    assert payload["warnings"]
+    assert "2023-05-04" not in formatted
+    assert "2023-06-01" in formatted
+
+
+def test_format_tool_results_summarizes_factor_results_without_inputs():
+    """因子结果摘要保留数值/公式/原因，去掉 inputs 深层明细。"""
+    factor_entry = {
+        "value": 0.12,
+        "formula": "latest_close / base_close - 1",
+        "inputs": {"latest_close": {"value": 120.0, "source": "price_daily.close"}},
+        "reason": "",
+    }
+    single = _format_tool_results(
+        [
+            {
+                "tool": "calc_factors",
+                "status": "ok",
+                "result": {
+                    "code": "600519",
+                    "company_name": "贵州茅台",
+                    "as_of": "2025-12-31",
+                    "trade_date": "2025-12-31",
+                    "report_period": "2025-09-30",
+                    "report_lag_days": 0,
+                    "factors": {"momentum": factor_entry},
+                },
+            }
+        ]
+    )
+    single_payload = json.loads(single.split("：", 1)[1])
+    assert single_payload["code"] == "600519"
+    assert single_payload["factors"]["momentum"] == {
+        "value": 0.12,
+        "formula": "latest_close / base_close - 1",
+        "reason": "",
+    }
+    assert "inputs" not in single
+
+    panel = _format_tool_results(
+        [
+            {
+                "tool": "calc_factor_panel",
+                "status": "ok",
+                "result": {
+                    "as_of": "2025-12-31",
+                    "trade_date": "2025-12-31",
+                    "factors": ["momentum"],
+                    "report_lag_days": 0,
+                    "items": [
+                        {
+                            "code": "600519",
+                            "company_name": "贵州茅台",
+                            "as_of": "2025-12-31",
+                            "factors": {"momentum": factor_entry},
+                        }
+                    ],
+                },
+            }
+        ]
+    )
+    panel_payload = json.loads(panel.split("：", 1)[1])
+    assert panel_payload["items"][0]["code"] == "600519"
+    assert panel_payload["items"][0]["factors"]["momentum"]["value"] == 0.12
+    assert "inputs" not in panel
+
+
+def test_build_prompt_uses_backtest_summary_not_full_curve():
+    """compose Prompt 中的回测结果是摘要，不包含逐日 nav_curve。"""
+    state = _compose_state(
+        tool_results=[
+            {
+                "tool": "run_factor_backtest",
+                "status": "ok",
+                "result": _backtest_tool_result(),
+            }
+        ],
+        docs=[],
+        citations=[],
+    )
+
+    prompt = _build_prompt(state)
+
+    assert '"rebalance_count": 2' in prompt
+    assert '"latest_rebalance"' in prompt
+    assert '"metrics"' in prompt
+    assert '"excess_return": 0.2268' in prompt
+    assert '"nav_curve"' not in prompt

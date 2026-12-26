@@ -22,7 +22,7 @@ EXPECTED_TOOLS_BY_INTENT = {
     "compare": {"search_disclosures", "get_financials", "calc_metrics"},
     "analyze": {"search_disclosures", "get_financials", "calc_metrics"},
     "screen": {"screen_stocks", "search_disclosures"},
-    "backtest": set(),
+    "backtest": {"run_factor_backtest"},
 }
 
 
@@ -55,15 +55,56 @@ def test_plan_returns_valid_structured_plan_for_every_intent(intent):
     }
 
 
-def test_backtest_plan_degrades_without_unimplemented_tool():
-    """回测工具未实现时只生成说明能力的 compose 步骤，不伪造工具名。"""
+def test_backtest_plan_uses_run_factor_backtest_for_execution_questions():
+    """含回测执行词的问题规划为 run_factor_backtest → compose。"""
+    steps = plan(
+        {"intent": "backtest", "question": "按动量因子每月选前 3 只股票回测一下"}
+    )["plan"]
+
+    assert [step["step"] for step in steps] == ["act", "compose"]
+    assert steps[0]["tool"] == "run_factor_backtest"
+    assert "回测" in steps[0]["reason"]
+    assert steps[1]["tool"] is None
+
+
+def test_backtest_plan_defaults_to_run_factor_backtest_without_question():
+    """缺少问题时 backtest 意图默认执行 run_factor_backtest。"""
     steps = plan({"intent": "backtest"})["plan"]
 
-    assert len(steps) == 1
-    assert steps[0]["step"] == "compose"
-    assert steps[0]["tool"] is None
-    assert "回测" in steps[0]["reason"]
-    assert "尚未" in steps[0]["reason"]
+    assert len(steps) == 2
+    assert steps[0]["step"] == "act"
+    assert steps[0]["tool"] == "run_factor_backtest"
+    assert steps[-1]["step"] == "compose"
+
+
+def test_backtest_plan_uses_calc_factors_for_single_company_query():
+    """单公司因子问题规划为 calc_factors → compose。"""
+    steps = plan(
+        {"intent": "backtest", "question": "贵州茅台 2025 年动量因子是多少？"}
+    )["plan"]
+
+    assert [step["step"] for step in steps] == ["act", "compose"]
+    assert steps[0]["tool"] == "calc_factors"
+    assert steps[0]["reason"]
+
+
+def test_backtest_plan_uses_calc_factor_panel_for_generic_factor_query():
+    """泛因子问题（未点名公司、非回测执行）规划为 calc_factor_panel。"""
+    steps = plan(
+        {"intent": "backtest", "question": "各股票动量因子排名情况如何？"}
+    )["plan"]
+
+    assert [step["step"] for step in steps] == ["act", "compose"]
+    assert steps[0]["tool"] == "calc_factor_panel"
+
+    # 同时点名多家公司时同样走横截面因子面板。
+    multi = plan(
+        {
+            "intent": "backtest",
+            "question": "贵州茅台和五粮液的价值因子分别是多少？",
+        }
+    )["plan"]
+    assert multi[0]["tool"] == "calc_factor_panel"
 
 
 @pytest.mark.parametrize(

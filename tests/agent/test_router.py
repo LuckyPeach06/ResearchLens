@@ -50,6 +50,8 @@ def _block_llm(monkeypatch: pytest.MonkeyPatch) -> None:
         ("给我看下 ROE 大于 10% 的股票", "screen"),
         ("按动量因子回测一下中国神华", "backtest"),
         ("回测收益对比哪家更好", "backtest"),
+        ("这个动量策略的超额收益是多少？", "backtest"),
+        ("和基准指数对比一下表现", "backtest"),
     ],
 )
 def test_router_rule_based_classification_does_not_call_llm(

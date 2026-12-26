@@ -5,11 +5,14 @@
 
 1. ``code / codes``：从问题中识别股票代码或股票池公司名称；
 2. ``time_scope``：解析显式年份/报告期，未指定时间时按投研默认口径取
-   最新年报期，并在 ``assumption`` 中记录口径说明；
+   最新年报期，并在 ``assumption`` 中记录口径说明；筛选、回测执行与因子
+   查询不套用默认年报期；
 3. ``plan``：给 planner 生成的 ``act`` 步骤补齐 ``args``（``get_financials``、
-   ``calc_metrics``、``screen_stocks``），供 act 节点直接调用工具；多公司对比
-   问题会把 ``get_financials`` / ``calc_metrics`` 按公司展开为多个 act 步骤，
-   每个步骤带各自的公司 ``code``。
+   ``calc_metrics``、``screen_stocks``、``calc_factors``、``calc_factor_panel``、
+   ``run_factor_backtest``），供 act 节点直接调用工具；因子别名、
+   ``前N只`` 持仓数量与回测日期范围会被解析为对应参数；多公司对比问题会把
+   ``get_financials`` / ``calc_metrics`` 按公司展开为多个 act 步骤，每个步骤
+   带各自的公司 ``code``。
 
 当前阶段采用确定性规则解析，不调用 LLM；无法识别的字段保持缺失，
 由后续工具参数校验失败后在 act 节点记录并降级。多年度趋势展开不在本节点
@@ -21,6 +24,7 @@ from __future__ import annotations
 import logging
 import re
 from copy import deepcopy
+from datetime import date, timedelta
 from typing import Any
 
 import duckdb
@@ -65,6 +69,41 @@ _RATIO_METRICS = frozenset(
         "revenue_yoy",
         "profit_yoy",
     }
+)
+
+# 因子中文/英文别名到工具层标准因子名的映射。
+_FACTOR_ALIAS_MAP: dict[str, str] = {
+    "动量因子": "momentum",
+    "动量": "momentum",
+    "momentum": "momentum",
+    "价值因子": "value",
+    "价值": "value",
+    "value": "value",
+    "质量因子": "quality",
+    "质量": "quality",
+    "quality": "quality",
+    "净资产收益率": "quality",
+    "roe": "quality",
+}
+
+# 支持的因子工具列表：用于判断 backtest 意图下的计划是否走回测或因子查询。
+_FACTOR_TOOLS = frozenset({"calc_factors", "calc_factor_panel"})
+
+# 回测日期范围相关正则：显式日期区间、年份区间、近/过去 N 年、单一年份。
+_DATE_RANGE_RE = re.compile(
+    r"(?P<start>\d{4}-\d{2}-\d{2})\s*(?:到|至|~|～|—|–)\s*"
+    r"(?P<end>\d{4}-\d{2}-\d{2})"
+)
+_BACKTEST_YEAR_RANGE_RE = re.compile(
+    r"(?<!\d)(?P<start>(?:19|20)\d{2})\s*年?\s*"
+    r"(?:到|至|-|—|–|~|～)\s*"
+    r"(?P<end>(?:19|20)\d{2})\s*年?"
+)
+_BACKTEST_RECENT_YEARS_RE = re.compile(
+    r"(?:近|过去)\s*(?P<years>\d+)\s*年"
+)
+_BACKTEST_SINGLE_YEAR_RE = re.compile(
+    r"(?<!\d)(?P<year>(?:19|20)\d{2})\s*年"
 )
 
 # 支持按公司展开为多个 act 步骤的工具：它们都以单公司 code 为必需参数。
@@ -138,6 +177,22 @@ _LIMIT_RE = re.compile(
 )
 
 
+def _build_alias_pattern(alias_map: dict[str, str]) -> str:
+    """根据别名映射构造按长度降序排列的非捕获分组正则。
+
+    英文别名增加字母边界，避免在其它英文单词内部误匹配；中文别名
+    直接转义。按别名长度降序排列，保证“价值因子”优先于“价值”匹配。
+    """
+    parts: list[str] = []
+    for alias in sorted(alias_map, key=len, reverse=True):
+        escaped = re.escape(alias)
+        if alias.isascii():
+            parts.append(rf"(?<![A-Za-z]){escaped}(?![A-Za-z])")
+        else:
+            parts.append(escaped)
+    return "(?:" + "|".join(parts) + ")"
+
+
 def _build_metric_pattern() -> str:
     """构造指标别名正则表达式片段。
 
@@ -148,18 +203,13 @@ def _build_metric_pattern() -> str:
         保证“营业收入同比”优先于“收入同比”匹配。英文别名增加字母
         边界，避免在其它英文单词内部误匹配。
     """
-    parts: list[str] = []
-    for alias in sorted(_METRIC_ALIAS_MAP, key=len, reverse=True):
-        escaped = re.escape(alias)
-        if alias.isascii():
-            parts.append(rf"(?<![A-Za-z]){escaped}(?![A-Za-z])")
-        else:
-            parts.append(escaped)
-    return "(?:" + "|".join(parts) + ")"
+    return _build_alias_pattern(_METRIC_ALIAS_MAP)
 
 
 _METRIC_PATTERN = _build_metric_pattern()
 _METRIC_RE = re.compile(_METRIC_PATTERN, re.IGNORECASE)
+_FACTOR_PATTERN = _build_alias_pattern(_FACTOR_ALIAS_MAP)
+_FACTOR_RE = re.compile(_FACTOR_PATTERN, re.IGNORECASE)
 
 _OPERATOR_ALTERNATION = "|".join(
     re.escape(operator)
@@ -302,7 +352,12 @@ def _report_period_suffix(tail_text: str) -> str:
     return "12-31"
 
 
-def _parse_time_scope(question: str, intent: str | None) -> TimeScope | None:
+def _parse_time_scope(
+    question: str,
+    intent: str | None,
+    *,
+    default_latest_annual: bool = True,
+) -> TimeScope | None:
     """解析问题的时间范围并生成统一的 TimeScope。
 
     参数
@@ -311,16 +366,19 @@ def _parse_time_scope(question: str, intent: str | None) -> TimeScope | None:
         用户问题文本（已去除首尾空白）。
     intent:
         router 输出的意图标签；用于判断未指定时间时是否套用默认年报期。
+    default_latest_annual:
+        未指定时间时是否默认使用最新年报期；回测、筛选与因子查询等
+        场景传 False，避免把“最新年报期”当成回测/因子日期。
 
     返回
     ----
     TimeScope | None
         - 显式单一明确年份：
           ``{"mode": "explicit", "years": [year], "periods": [period], "assumption": ""}``；
-        - 非 screen 意图未指定时间：
+        - 非 screen 意图且允许默认口径时未指定时间：
           ``{"mode": "latest_annual", ...}``，取最新年报期并写入口径说明；
-        - screen 意图未指定时间、多年份/区间/“近 N 年”或无法确定
-          最新年报期时返回 None，不设置默认时间范围。
+        - screen 意图、default_latest_annual=False、多年份/区间/“近 N 年”
+          或无法确定最新年报期时返回 None，不设置默认时间范围。
 
     说明
     ----
@@ -353,8 +411,8 @@ def _parse_time_scope(question: str, intent: str | None) -> TimeScope | None:
             "assumption": "",
         }
 
-    # 3. 未指定时间：筛选类问题由工具自行取最新报告期，不套默认年报期。
-    if intent == "screen":
+    # 3. 未指定时间：筛选类或显式关闭默认口径时由工具自行取默认日期。
+    if intent == "screen" or not default_latest_annual:
         return None
 
     # 4. 其他意图默认使用最新年报期，并记录口径说明。
@@ -406,6 +464,113 @@ def _find_metrics(question: str) -> list[str]:
         seen.add(metric)
         metrics.append(metric)
     return metrics
+
+
+def _canonical_factor(alias: str) -> str | None:
+    """把匹配到的因子别名转换为工具层标准因子名。"""
+    if alias in _FACTOR_ALIAS_MAP:
+        return _FACTOR_ALIAS_MAP[alias]
+    return _FACTOR_ALIAS_MAP.get(alias.lower())
+
+
+def _find_factors(question: str) -> list[str]:
+    """按首次出现顺序提取问题中提到的标准因子名并去重。
+
+    参数
+    ----
+    question:
+        用户问题文本。
+
+    返回
+    ----
+    list[str]
+        标准因子名列表，元素取值 ``momentum / value / quality``；
+        未提到任何因子时返回空列表。
+    """
+    factors: list[str] = []
+    for match in _FACTOR_RE.finditer(question):
+        factor = _canonical_factor(match.group(0))
+        if factor is None or factor in factors:
+            continue
+        factors.append(factor)
+    return factors
+
+
+def _today() -> date:
+    """返回当前日期；独立封装便于测试通过 monkeypatch 固定时间。"""
+    return date.today()
+
+
+def _subtract_years(value: date, years: int) -> date:
+    """返回 value 往前推 years 年的日期，2 月 29 日回退到 2 月 28 日。"""
+    try:
+        return value.replace(year=value.year - years)
+    except ValueError:
+        return date(value.year - years, 2, 28)
+
+
+def _parse_backtest_dates(question: str) -> dict[str, str]:
+    """从问题中解析回测日期范围参数。
+
+    支持写法
+    --------
+    1. 显式日期区间：``2024-01-01 到 2025-12-31``（分隔符支持 到/至/~/～/—/–）；
+    2. 年份区间：``2023年到2025年``、``2023-2025年``；
+    3. 近 N 年 / 过去 N 年：``近3年`` → ``start_date = 今天往前推 3 年``，
+       ``end_date`` 留空由回测工具取最新交易日；
+    4. 单一年份：``2025年`` → ``2025-01-01`` 至 ``2025-12-31``。
+
+    参数
+    ----
+    question:
+        用户问题文本（已去除首尾空白）。
+
+    返回
+    ----
+    dict[str, str]
+        包含 ``start_date`` / ``end_date`` 的字典；未匹配到日期范围时
+        返回空字典，由回测工具使用默认全量区间。
+    """
+    date_match = _DATE_RANGE_RE.search(question)
+    if date_match is not None:
+        try:
+            start = date.fromisoformat(date_match.group("start"))
+            end = date.fromisoformat(date_match.group("end"))
+        except ValueError:
+            start = end = None
+        if start is not None and end is not None and start <= end:
+            return {
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+            }
+
+    year_range = _BACKTEST_YEAR_RANGE_RE.search(question)
+    if year_range is not None:
+        start_year = int(year_range.group("start"))
+        end_year = int(year_range.group("end"))
+        if start_year <= end_year:
+            return {
+                "start_date": f"{start_year}-01-01",
+                "end_date": f"{end_year}-12-31",
+            }
+
+    recent = _BACKTEST_RECENT_YEARS_RE.search(question)
+    if recent is not None:
+        years = int(recent.group("years"))
+        if years > 0:
+            return {
+                "start_date": _subtract_years(_today(), years).isoformat()
+            }
+
+    single_year = _BACKTEST_SINGLE_YEAR_RE.search(question)
+    if single_year is not None:
+        year = single_year.group("year")
+        return {
+            "start_date": f"{year}-01-01",
+            "end_date": f"{year}-12-31",
+        }
+
+    return {}
 
 
 def _normalize_filter_value(
@@ -558,25 +723,32 @@ def _build_tool_args(
     filters: list[dict[str, Any]],
     limit: int | None,
     periods: int | None,
+    factor_names: list[str] | None = None,
+    backtest_args: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """按工具类型构造一个 act 步骤的调用参数。
 
     参数
     ----
     tool:
-        计划步骤中的工具名（get_financials / calc_metrics / screen_stocks）。
+        计划步骤中的工具名（get_financials / calc_metrics / screen_stocks /
+        calc_factors / calc_factor_panel / run_factor_backtest）。
     code:
         解析出的单一公司代码；未解析到或存在多家公司时为 None。
     metrics:
         标准指标名列表（calc_metrics 使用，缺省时使用全部支持指标）。
     period:
-        单一报告期（YYYY-MM-DD）；未解析到时为 None。
+        单一报告期或因子基准日期（YYYY-MM-DD）；未解析到时为 None。
     filters:
         筛选条件列表（screen_stocks 使用）。
     limit:
-        筛选返回数量限制。
+        筛选返回数量或回测持仓数量限制。
     periods:
         财务查询期数（get_financials 使用）。
+    factor_names:
+        解析出的标准因子名列表；因子工具未提到因子时不传，使用默认值。
+    backtest_args:
+        回测日期范围参数字典（start_date / end_date）。
 
     返回
     ----
@@ -611,6 +783,37 @@ def _build_tool_args(
             args["period"] = period
         return args
 
+    if tool == "calc_factors":
+        args = {}
+        if code:
+            args["code"] = code
+        if factor_names:
+            args["factors"] = list(factor_names)
+        if period:
+            args["as_of"] = period
+        return args
+
+    if tool == "calc_factor_panel":
+        args = {}
+        if factor_names:
+            args["factors"] = list(factor_names)
+        if period:
+            args["as_of"] = period
+        return args
+
+    if tool == "run_factor_backtest":
+        args = {}
+        if factor_names:
+            args["factor"] = factor_names[0]
+        if limit is not None:
+            args["top_n"] = limit
+        if backtest_args:
+            for field in ("start_date", "end_date"):
+                value = backtest_args.get(field)
+                if value:
+                    args[field] = value
+        return args
+
     return {}
 
 
@@ -623,6 +826,8 @@ def _fill_plan_args(
     filters: list[dict[str, Any]],
     limit: int | None,
     periods: int | None,
+    factor_names: list[str] | None = None,
+    backtest_args: dict[str, Any] | None = None,
 ) -> list[PlanStep]:
     """为计划中的 act 步骤补齐工具调用参数，并在多公司时按公司展开步骤。
 
@@ -698,6 +903,8 @@ def _fill_plan_args(
                     filters=filters,
                     limit=limit,
                     periods=periods,
+                    factor_names=factor_names,
+                    backtest_args=backtest_args,
                 )
                 merged_args = {
                     **parsed_args,
@@ -717,7 +924,11 @@ def _fill_plan_args(
             filters=filters,
             limit=limit,
             periods=periods,
+            factor_names=factor_names,
+            backtest_args=backtest_args,
         )
+        if tool == "calc_factor_panel" and len(normalized_codes) > 1:
+            parsed_args["codes"] = list(normalized_codes)
         merged_args = {**parsed_args, **existing_args}
         if merged_args:
             new_step["args"] = merged_args
@@ -752,7 +963,10 @@ def parse_params(state: ResearchState) -> dict[str, Any]:
     - 问题未提到任何指标时，calc_metrics 参数使用全部支持指标；
     - 问题存在多家公司时仍不写单一 ``code``，而是把 ``get_financials`` /
       ``calc_metrics`` 的 act 步骤按公司展开，每个步骤的 ``args.code``
-      指向对应公司，由 act 顺序执行。
+      指向对应公司，由 act 顺序执行；
+    - backtest 意图执行回测计划时不设默认最新年报期，日期范围从问题中
+      解析并填入 ``run_factor_backtest`` 的 ``start_date`` / ``end_date``；
+      因子查询计划只在问题显式提到年份/报告期时才填 ``as_of``。
     """
     raw_question = state.get("question")
     if not isinstance(raw_question, str) or not raw_question.strip():
@@ -761,6 +975,13 @@ def parse_params(state: ResearchState) -> dict[str, Any]:
 
     raw_intent = state.get("intent")
     intent = raw_intent.strip().lower() if isinstance(raw_intent, str) else None
+    plan = state.get("plan")
+    plan_steps = plan if isinstance(plan, list) else []
+    plan_tools = {
+        step.get("tool")
+        for step in plan_steps
+        if isinstance(step, dict) and isinstance(step.get("tool"), str)
+    }
 
     # 1. 公司代码：优先使用问题中出现的名称/代码，其次沿用调用方传入的 code。
     codes = _find_company_codes(question)
@@ -771,29 +992,48 @@ def parse_params(state: ResearchState) -> dict[str, Any]:
     single_code = codes[0] if len(codes) == 1 else None
 
     # 2. 时间范围：显式年份或默认最新年报期；筛选类未指定时间时不设默认。
-    time_scope = _parse_time_scope(question, intent)
+    #    backtest 执行回测计划时不套用默认年报期；因子查询只在显式年份
+    #    或报告期时使用 period 作为 as_of。
+    if intent == "backtest":
+        if "run_factor_backtest" in plan_tools:
+            time_scope = None
+        else:
+            time_scope = _parse_time_scope(
+                question,
+                intent,
+                default_latest_annual=False,
+            )
+    else:
+        time_scope = _parse_time_scope(question, intent)
     period: str | None = None
     if time_scope:
         periods = time_scope.get("periods") or []
         if len(periods) == 1:
             period = periods[0]
 
-    # 3. 指标与筛选条件。
+    # 3. 指标、因子与筛选条件。
     metrics = _find_metrics(question) or list(SUPPORTED_METRICS)
+    factor_names = _find_factors(question)
     filters = _parse_filters(question)
     periods_count = _find_periods_count(question)
     limit = _find_limit(question)
+    backtest_args = (
+        _parse_backtest_dates(question)
+        if "run_factor_backtest" in plan_tools
+        else {}
+    )
 
     # 4. 为 act 步骤填充参数；非 act 步骤与未知工具保持原样。
-    plan = state.get("plan")
     updated_plan = _fill_plan_args(
-        plan if isinstance(plan, list) else [],
+        plan_steps,
         codes=codes,
         metrics=metrics,
         period=period,
         filters=filters,
         limit=limit,
         periods=periods_count,
+        factor_names=factor_names,
+        backtest_args=backtest_args,
     )
 
     update: dict[str, Any] = {"plan": updated_plan}
