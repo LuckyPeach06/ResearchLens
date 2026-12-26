@@ -1,6 +1,6 @@
 # RAG 检索优化记录
 
-> 记录时间：2026-12-18
+> 记录时间：2026-12-18（2026-12-26 补充 3.5 查询改写的实现与实测对比）
 > 适用语料：5 家 A 股公司 2025 年年报，共 1625 个 chunk
 > 相关文档：[RAG 方案选型](rag-selection.md)、[系统架构](architecture.md)
 
@@ -243,8 +243,41 @@ v4 平均父块：1.82~1.88 页 / 1469~1556 字符
 以下方向已验证过思路，但本次没有继续调整：
 
 - **hybrid 权重 / k / candidate_k**：当前保持默认 `dense_weight=1.0`、`bm25_weight=1.0`、`k=60`、`candidate_k=20`。hybrid 单路在 10 条样本上低于 dense，主要原因是等权 RRF 会奖励双路同时出现的中等排名候选；曾评估过调大 dense 权重、降低 k、增大 candidate_k 的方向，但样本只有 10 条，容易过拟合，且最终链路以 rerank 结果为准，暂不为了报告好看而调权；
-- **更小的固定 parent_id 粒度**：目前局部窗口已下沉到 `app/rag/parent.py`，但仍是在回填时按命中 child 动态截取，`parent_id` 仍表示整节；后续如有需要再考虑更小的持久化父块粒度；
-- **Query Transformation**：尚未引入查询改写或子问题拆解，后续可单独对比改写前后效果。
+- **更小的固定 parent_id 粒度**：目前局部窗口已下沉到 `app/rag/parent.py`，但仍是在回填时按命中 child 动态截取，`parent_id` 仍表示整节；后续如有需要再考虑更小的持久化父块粒度。
+
+### 3.5 查询改写（Query Transformation）
+
+#### 方案
+
+查询改写位于 `app/rag/query_transform.py`，在 retrieve 节点调用 `search_disclosures` 之前执行，目标是修复口语化、省略指代、简称公司和复合问题的召回问题：
+
+- **清晰问题不改写**：已包含公司全称、明确年份与单一标准主题的问题直接返回原文，不改变原有检索 query 与调用次数；
+- **规则改写（默认启用）**：上下文补全（`code -> STOCK_POOL` 公司全称、问题缺失年份时补充 `time_scope` 年份）、口语词扩展到披露标准术语（赚钱/卖了多少/分红/研发/发电/专利等）、指代词（它/这家公司）沿用已解析公司；
+- **复合问题拆子查询**：问题识别到多个主题且主题间存在连接词/分隔符时，拆出 `公司 年份 标准主题` 形式子查询，单次最多 1 条主查询 + 2 条子查询；
+- **可选 LLM 改写**：`QUERY_TRANSFORM_LLM_ENABLED=true` 时对模糊/复合问题调用一次 LLM 输出 1~3 条查询；校验输出不能引入原问题与上下文之外的年份、股票代码、数字或股票池公司名，任何失败回退规则改写；
+- **进程内缓存**：`QueryRewriteCache` 按问题 + `code/codes` + `year` + LLM 开关做 LRU + TTL 缓存（默认 256 条 / 1800 秒），LLM 失败回退结果不缓存，命中不重复计费；
+- **检索预算**：单公司主查询 Top5，每条子查询 Top3，合并去重后最多 8 条；多公司问题每家只执行主查询，不展开子查询；子查询失败只记告警并降级。
+
+#### 改写前后对比（v5，模糊问法评测集）
+
+评测集：`app/eval/retrieval/fuzzy_set.json`，12 条模糊问法（10 条单主题 + 2 条双主题复合问题），沿用 `retrieval_set.json` 已验证的期望页；带评测项 `code` 公司过滤，与 Agent 运行时一致；规则改写模式（LLM 默认关闭）。评测脚本：`app/eval/retrieval/query_transform_eval.py`，报告：`app/eval/retrieval/reports/retrieval_report_query_transform_v1.md`。
+
+| 方法 | Top1 | Top3 | MRR |
+|---|---:|---:|---:|
+| baseline（原问题，Top5） | 58.3% | 75.0% | 68.8% |
+| rewritten（主改写查询，Top5） | 58.3% | 100.0% | 77.8% |
+| merged（多查询合并，Top8） | 58.3% | 100.0% | 77.8% |
+
+逐条变化（首次命中排名，越小越好）：
+
+- f07「长电去年发了多少电？」：未命中 → 第 1 名（简称补全 + 发电量术语扩展）；
+- f10「中芯国际去年卖了多少钱？」：未命中 → 第 1 名（“卖了多少”扩展为营业收入）；
+- f04「茅台酒去年卖了多少？」：第 4 名 → 第 3 名；
+- f02「神华去年赚钱能力怎么样？」：保持第 1 名（“赚钱能力”最初扩展 4 个术语时曾掉到未命中，收窄为“净利润 + 加权平均净资产收益率”后恢复）；
+- f08「长电分红每10股给多少钱？」：第 1 名 → 第 2 名（轻微回退，术语仍命中 Top3）；
+- f11、f12 为复合问题，拆出 2 条子查询并完成合并；当前模糊集 Top1 已基本命中，merged 与 rewritten 首次命中排名一致。
+
+结论：规则改写把模糊问法集的 Top3 从 75.0% 提升到 100.0%（+25.0 个百分点），MRR 从 68.8% 提升到 77.8%（+9.0 个百分点），Top1 持平（58.3%）。改写对缺失公司名/口语术语的问题收益明显，但术语数量与顺序会影响 rerank 排序（f02、f08），后续扩展需配合对比评测避免过拟合。
 
 ## 4. 优化结果总览
 
@@ -266,8 +299,11 @@ v4 平均父块：1.82~1.88 页 / 1469~1556 字符
 | v4 | 局部父块回填窗口 | bm25 | 40.0% | 90.0% | 65.0% | 90% |
 | v4 | 局部父块回填窗口 | hybrid | 50.0% | 80.0% | 67.0% | 90% |
 | v4 | 局部父块回填窗口 | rerank | 80.0% | 100.0% | 90.0% | 100% |
+| v5 | 查询改写（模糊问法集，规则） | baseline | 58.3% | 75.0% | 68.8% | — |
+| v5 | 查询改写（模糊问法集，规则） | rewritten | 58.3% | 100.0% | 77.8% | — |
+| v5 | 查询改写（模糊问法集，规则） | merged | 58.3% | 100.0% | 77.8% | — |
 
-v3/v4 的 child-only 指标一致，v4 只改变父子回填的上下文窗口和覆盖口径。
+v3/v4 的 child-only 指标一致，v4 只改变父子回填的上下文窗口和覆盖口径。v5 使用独立的 12 条模糊问法评测集与 `code` 公司过滤口径，指标不与 v1~v4（10 条清晰评测集、`code=None` 全库检索）直接跨集比较。
 
 ## 5. 结论与经验
 
@@ -276,23 +312,25 @@ v3/v4 的 child-only 指标一致，v4 只改变父子回填的上下文窗口�
 3. **Rerank 的输入质量非常关键**。dense/BM25 已经看到 Header，而 rerank 只看裸 `text` 时，重排结果会变差；把 `index_text` 透传到 rerank 后，rerank 从 40%/60%/52% 提升到 80%/100%/90%。
 4. **RRF 需要针对数据调参，但不能在小样本上过拟合**。等权 RRF 在 dense 更强时会压低单路第一名；后续如果继续优化 hybrid，应同时考虑权重、`k`、候选集并集等方案，并在更大评测集上验证。
 5. **父子回填是上下文补充手段，不是排序优化手段**。整节回填覆盖虚高且长度不可用；局部窗口（约 1.8 页 / 1500 字符）对弱召回方法有有限覆盖收益，对已经达到 Top3 100% 的 rerank 没有额外排序收益。
-6. **评测集仍偏小**。当前 10 条查询，单条查询会让 Top1/Top3 变化 0.1，后续应扩展到 20~30 条并在扩展集上复核优化结论。
+6. **评测集仍偏小**。当前 10 条清晰查询 + 12 条模糊问法，单条查询会让 Top1/Top3 明显变化；后续应继续扩展并在扩展集上复核优化结论。
+7. **查询改写对模糊问法收益明显，但要控制扩词规模**。规则改写让模糊问法集 Top3 从 75.0% 提升到 100.0%、MRR 提升 9.0 个百分点；扩词过多或顺序不当会稀释关键术语（f02 首轮 4 个术语反而掉出 Top5，收窄后才恢复），因此改写规则需要配套对比评测验证。
 
 ## 6. 后续可选优化
 
 - 扩充检索评测集到 20~30 条，覆盖更多公司、更多问题类型和困难否定/对比查询；
 - 评估 `dense_weight`、`bm25_weight`、`k`、`candidate_k`，或让 rerank 直接重排 `dense topN ∪ BM25 topN` 候选，解决 hybrid 丢掉单路第一名的问题；
 - Agent 拼接上下文时，对多个命中结果回填的局部父块按 `parent_id`/窗口去重，减少重复上下文；
-- 在更大评测集稳定后，再评估 Query Transformation 等更高成本方案。
+- 在更多模糊问法样本上评估 `QUERY_TRANSFORM_LLM_ENABLED=true` 的 LLM 改写效果，并与规则改写做对比。
 
 ## 7. 相关文件与复现
 
 ### 相关文件
 
-- 检索核心：`app/rag/retriever.py`、`app/rag/bm25.py`、`app/rag/hybrid.py`、`app/rag/reranker.py`、`app/rag/parent.py`、`app/rag/chunk_store.py`、`app/rag/chunker.py`、`app/rag/indexer.py`
+- 检索核心：`app/rag/retriever.py`、`app/rag/bm25.py`、`app/rag/hybrid.py`、`app/rag/reranker.py`、`app/rag/parent.py`、`app/rag/query_transform.py`、`app/rag/chunk_store.py`、`app/rag/chunker.py`、`app/rag/indexer.py`
+- 查询改写接入：`app/agent/nodes/retrieve.py`、`app/agent/state.py`、`app/agent/graph.py`、`app/config.py`
 - 元数据与下载：`app/data/annual_reports.py`、`app/data/disclosures.py`、`scripts/build_chunks.py`、`scripts/export_chunks.py`、`scripts/download_disclosure.py`
-- 评测与报告：`app/eval/retrieval/retrieval_set.json`、`app/eval/retrieval/runner.py`、`app/eval/retrieval/reports/retrieval_report_v1.md` ~ `app/eval/retrieval/reports/retrieval_report_v4.md`
-- 单元测试：`tests/rag/test_rag_chunk.py`、`tests/rag/test_retriever.py`、`tests/rag/test_reranker.py`、`tests/rag/test_indexer.py`、`tests/rag/test_bm25.py`、`tests/rag/test_hybrid.py`、`tests/rag/test_parent.py`、`tests/eval/test_retrieval_runner.py`
+- 评测与报告：`app/eval/retrieval/retrieval_set.json`、`app/eval/retrieval/runner.py`、`app/eval/retrieval/fuzzy_set.json`、`app/eval/retrieval/query_transform_eval.py`、`app/eval/retrieval/reports/retrieval_report_v1.md` ~ `app/eval/retrieval/reports/retrieval_report_v4.md`、`app/eval/retrieval/reports/retrieval_report_query_transform_v1.md`
+- 单元测试：`tests/rag/test_rag_chunk.py`、`tests/rag/test_retriever.py`、`tests/rag/test_reranker.py`、`tests/rag/test_indexer.py`、`tests/rag/test_bm25.py`、`tests/rag/test_hybrid.py`、`tests/rag/test_parent.py`、`tests/rag/test_query_transform.py`、`tests/eval/test_retrieval_runner.py`、`tests/eval/test_query_transform_eval.py`
 
 ### 复现命令
 
@@ -300,6 +338,13 @@ v3/v4 的 child-only 指标一致，v4 只改变父子回填的上下文窗口�
 
 ```bash
 python -m app.eval.retrieval.runner
+```
+
+运行查询改写对比评测（模糊问法集，会调用 DashScope embedding / rerank 并生成下一个版本报告）：
+
+```bash
+python -m app.eval.retrieval.query_transform_eval
+python -m app.eval.retrieval.query_transform_eval --use-llm   # 可选：启用 LLM 改写对比
 ```
 
 运行单元测试：

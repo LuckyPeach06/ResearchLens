@@ -5,29 +5,51 @@ dense + BM25 召回、RRF 融合与 Rerank 重排），并把结果整理为下�
 可消费的状态字段：
 
 1. 读取 ``question``、``code`` / ``codes`` 与 ``time_scope``；
-2. 仅在 ``time_scope.years`` 为单一明确年份时，将该年份下推为检索过滤条件；
-3. 多公司问题（``codes`` 含多个代码）时按公司循环调用检索并按片段去重合并；
-   单公司或无 ``codes`` 时维持原有单次检索；
-4. 检索非空时，``docs`` 保留工具返回的片段（过滤 Rerank 分数低于
+2. 启用查询改写时，先调用 ``app.rag.query_transform.rewrite_query`` 把
+   口语化、指代、简称与复合问题改写为主查询与可选子查询；清晰问题原样
+   检索，不改变原有查询；
+3. 仅在 ``time_scope.years`` 为单一明确年份时，将该年份下推为检索过滤条件；
+4. 单公司问题先执行主查询，再按顺序执行子查询（子查询失败只记告警并
+   降级），多路结果按先出现优先去重并截断；多公司问题（``codes`` 含多个
+   代码）仍按公司循环调用检索，但只使用主查询，避免调用数膨胀；
+5. 检索非空时，``docs`` 保留片段（过滤 Rerank 分数低于
    ``MIN_RERANK_SCORE`` 的低相关片段），``citations`` 按 ``(doc_id, page)``
    去重并保留首次出现顺序，只保留引用定位字段；
-5. 问题缺失/空白、检索为空或全部片段低于相关性阈值时，不伪造占位文档，
-   而是返回空的 ``docs / citations`` 并在 ``notices`` 中写入提示。
+6. 问题缺失/空白、检索为空或全部片段低于相关性阈值时，不伪造占位文档，
+   而是返回空的 ``docs / citations`` 并在 ``notices`` 中写入提示；触发
+   改写时同时写入 ``query_rewrite`` 元信息，LLM 改写产生 usage 时附加
+   ``usage`` 增量。
 
-本节点只返回增量状态，不修改传入的 state，也不执行工具调用以外的
-数据处理；工具层抛出的异常原样向上传递，由后续重试/降级机制处理。
+本节点只返回增量状态，不修改传入的 state；主查询的工具异常原样向上传递，
+由后续重试/降级机制处理。
 """
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from app.agent.state import ResearchState, TimeScope
+from app.config import settings
+from app.rag.query_transform import (
+    DEFAULT_MAX_MERGED_DOCS,
+    QueryRewrite,
+    merge_query_results,
+    rewrite_query,
+)
 from app.tools.disclosures import search_disclosures
 
 
+logger = logging.getLogger(__name__)
+
 # 单次检索返回的片段数量，与 search_disclosures 的默认值保持一致。
 DEFAULT_TOP_K = 5
+
+# 子查询单次返回的片段数量：子查询只用于补充召回，数量少于主查询。
+SUB_QUERY_TOP_K = 3
+
+# 主查询与子查询合并后的片段数量上限，避免上下文过长。
+MAX_MERGED_DOCS = DEFAULT_MAX_MERGED_DOCS
 
 # 最终 Rerank 分数最低阈值：低于该分数的片段视为低相关并丢弃，避免
 # 无意义输入（乱码/寒暄等）也拿到 top-k 片段并生成假参考文献。
@@ -46,8 +68,10 @@ EMPTY_RESULTS_NOTICE = (
 __all__ = [
     "DEFAULT_TOP_K",
     "EMPTY_RESULTS_NOTICE",
+    "MAX_MERGED_DOCS",
     "MIN_RERANK_SCORE",
     "MISSING_QUESTION_NOTICE",
+    "SUB_QUERY_TOP_K",
     "retrieve",
 ]
 
@@ -225,6 +249,134 @@ def _filter_relevant_results(
     return filtered
 
 
+def _identity_rewrite(query: str) -> QueryRewrite:
+    """构造不改写的恒等改写结果。
+
+    参数
+    ----
+    query:
+        已去除首尾空白的问题文本。
+
+    返回
+    ----
+    QueryRewrite
+        主查询等于原问题、无子查询、无规则命中的恒等结果；用于查询改写
+        被关闭时保持旧检索行为。
+    """
+    return QueryRewrite(original=query, rewritten=query)
+
+
+def _rewrite_for_state(
+    query: str,
+    *,
+    code: object,
+    codes: list[str],
+    year: int | None,
+) -> QueryRewrite:
+    """按当前配置与状态上下文执行查询改写。
+
+    参数
+    ----
+    query:
+        已去除首尾空白的问题文本。
+    code:
+        状态中的单公司代码；可能缺失、非字符串或带空白。
+    codes:
+        规范化后的多公司代码列表。
+    year:
+        从 ``time_scope`` 解析出的单一年份；可能为 None。
+
+    返回
+    ----
+    QueryRewrite
+        - ``settings.query_transform_enabled`` 为 False 时返回恒等结果；
+        - 否则调用 ``rewrite_query``，单公司时传入可用代码，多公司时传入
+          完整代码列表与年份，是否启用 LLM 取
+          ``settings.query_transform_llm_enabled``。
+    """
+    if not settings.query_transform_enabled:
+        return _identity_rewrite(query)
+
+    # 多公司场景以 codes 为唯一上下文来源，避免状态里遗留的单公司 code
+    # 把其他公司补进查询；单公司场景优先使用已规范化的 codes[0]。
+    if len(codes) > 1:
+        transform_code: str | None = None
+        transform_codes: tuple[str, ...] = tuple(codes)
+    elif len(codes) == 1:
+        transform_code = codes[0]
+        transform_codes = (codes[0],)
+    else:
+        transform_code = (
+            code.strip()
+            if isinstance(code, str) and code.strip()
+            else None
+        )
+        transform_codes = ()
+    return rewrite_query(
+        query,
+        code=transform_code,
+        codes=transform_codes,
+        year=year,
+        use_llm=bool(settings.query_transform_llm_enabled),
+    )
+
+
+def _is_noop_rewrite(rewrite: QueryRewrite) -> bool:
+    """判断改写结果是否等同于未改写。
+
+    参数
+    ----
+    rewrite:
+        查询改写结果。
+
+    返回
+    ----
+    bool
+        没有命中规则、没有子查询、未使用 LLM 且主查询与原文一致时返回
+        True；此时不写入 ``query_rewrite`` 元信息，保持旧状态结构不变。
+    """
+    return (
+        not rewrite.applied_rules
+        and not rewrite.sub_queries
+        and not rewrite.used_llm
+        and rewrite.rewritten == rewrite.original
+    )
+
+
+def _attach_rewrite_metadata(
+    payload: dict[str, Any],
+    rewrite: QueryRewrite,
+) -> dict[str, Any]:
+    """在增量状态中附加查询改写元信息与 LLM 用量。
+
+    参数
+    ----
+    payload:
+        已有增量字段字典（docs / citations / notices）。
+    rewrite:
+        查询改写结果。
+
+    返回
+    ----
+    dict[str, Any]
+        原字典附加 ``query_rewrite``（非 no-op 时）与 ``usage``（LLM 产生
+        用量时）后的结果；no-op 时原样返回，不改变旧契约。
+    """
+    if _is_noop_rewrite(rewrite):
+        return payload
+    payload["query_rewrite"] = {
+        "original": rewrite.original,
+        "rewritten": rewrite.rewritten,
+        "sub_queries": list(rewrite.sub_queries),
+        "applied_rules": list(rewrite.applied_rules),
+        "used_llm": rewrite.used_llm,
+        "cache_hit": rewrite.cache_hit,
+    }
+    if rewrite.usage:
+        payload["usage"] = dict(rewrite.usage)
+    return payload
+
+
 def retrieve(state: ResearchState) -> dict[str, Any]:
     """执行公告/年报混合检索并写入 docs、citations 或提示。
 
@@ -238,32 +390,37 @@ def retrieve(state: ResearchState) -> dict[str, Any]:
     返回
     ----
     dict[str, Any]
-        增量状态字典，可能为以下三种之一：
+        增量状态字典，可能包含以下字段：
 
-        - 检索成功：
-          ``{"docs": [...], "citations": [...]}``；
-        - 问题缺失/非字符串/空白：
-          ``{"docs": [], "citations": [], "notices": [MISSING_QUESTION_NOTICE]}``；
-        - 检索为空：
-          ``{"docs": [], "citations": [], "notices": [EMPTY_RESULTS_NOTICE]}``。
+        - 检索成功：``docs`` 与 ``citations``；
+        - 问题缺失/非字符串/空白：空 ``docs / citations`` 与
+          ``notices=[MISSING_QUESTION_NOTICE]``；
+        - 检索为空：空 ``docs / citations`` 与
+          ``notices=[EMPTY_RESULTS_NOTICE]``；
+        - 触发查询改写时附加 ``query_rewrite`` 元信息；LLM 改写产生
+          usage 时附加 ``usage`` 增量供 ``merge_usage`` 累加。
 
     异常
     ----
     ValueError
         透传自 ``search_disclosures`` 的参数校验失败（如 code 非法）。
     RuntimeError
-        透传自 ``search_disclosures`` 的外部检索服务调用失败或配置缺失。
+        透传自主查询 ``search_disclosures`` 的外部检索服务调用失败或
+        配置缺失；子查询异常只记 warning 并降级，不向上抛出。
 
     说明
     ----
     - 不修改传入的 state，只返回需要合并的增量字段；
     - 问题无效时不调用检索工具，直接返回提示；
+    - 清晰问题改写结果为 no-op，查询文本、调用次数与返回结构与改造前
+      一致；
     - 多公司（``codes`` 去重后长度 > 1）时按公司顺序循环调用
-      ``search_disclosures``，每家公司透传相同 query / year / top_k 和各自
-      ``code``，再按片段身份去重合并；单公司或无多公司列表时维持原单次
-      检索逻辑；
+      ``search_disclosures``，每家公司透传相同主查询 / year / top_k 和
+      各自 ``code``，再按片段身份去重合并；多公司场景不展开子查询；
+    - 单公司且存在子查询时，按顺序执行子查询并合并去重，主查询结果在前，
+      子查询补充在后，合并结果最多保留 ``MAX_MERGED_DOCS`` 条；
     - 部分公司检索为空不伪造占位文档；全部为空时返回空列表与提示；
-    - ``docs`` 保留工具返回片段字段；``citations`` 只保留定位字段，
+    - ``docs`` 保留过滤后的片段字段；``citations`` 只保留定位字段，
       按 ``(doc_id, page)`` 去重并保留首次出现顺序；
     - 检索为空时不写入占位文档，避免污染后续引用校验。
     """
@@ -282,12 +439,22 @@ def retrieve(state: ResearchState) -> dict[str, Any]:
     code = state.get("code")
     year = _resolve_year(state.get("time_scope"))
 
-    # 3. 调用工具层混合检索；参数非法或外部服务失败时异常向上传递。
+    # 3. 检索前查询改写：清晰问题返回恒等结果，模糊/复合问题返回主查询
+    #    与可选子查询；改写失败时由 query_transform 内部回退规则，不抛异常。
+    rewrite = _rewrite_for_state(
+        query,
+        code=code,
+        codes=codes,
+        year=year,
+    )
+    primary_query = rewrite.rewritten
+
+    # 4. 调用工具层混合检索；主查询异常向上传递，由后续重试/降级机制处理。
     if len(codes) > 1:
         combined: list[dict[str, Any]] = []
         for case_code in codes:
             case_results = search_disclosures(
-                query=query,
+                query=primary_query,
                 code=case_code,
                 year=year,
                 top_k=DEFAULT_TOP_K,
@@ -298,25 +465,58 @@ def retrieve(state: ResearchState) -> dict[str, Any]:
                 )
         results = _merge_multi_code_results(combined)
     else:
-        results = search_disclosures(
-            query=query,
+        primary_results = search_disclosures(
+            query=primary_query,
             code=code,
             year=year,
             top_k=DEFAULT_TOP_K,
         )
+        if rewrite.sub_queries:
+            # 子查询只用于补充召回：单个子查询失败不影响主查询结果，
+            # 记录告警后继续尝试其余子查询。
+            result_lists: list[Any] = [primary_results]
+            for sub_query in rewrite.sub_queries:
+                try:
+                    sub_results = search_disclosures(
+                        query=sub_query,
+                        code=code,
+                        year=year,
+                        top_k=SUB_QUERY_TOP_K,
+                    )
+                except Exception as exc:  # noqa: BLE001 - 子查询降级不影响主查询
+                    logger.warning(
+                        "子查询检索失败，已跳过（query=%s）：%s",
+                        sub_query,
+                        exc,
+                    )
+                    continue
+                if isinstance(sub_results, (list, tuple)):
+                    result_lists.append(sub_results)
+            results = merge_query_results(
+                result_lists,
+                max_docs=MAX_MERGED_DOCS,
+            )
+        else:
+            results = primary_results
 
-    # 4. 过滤低相关片段；检索为空或全部低于阈值：返回空列表和提示，
+    # 5. 过滤低相关片段；检索为空或全部低于阈值：返回空列表和提示，
     #    不写入伪造文档，避免无意义问题生成假参考文献。
     results = _filter_relevant_results(results)
     if not results:
-        return {
-            "docs": [],
-            "citations": [],
-            "notices": [EMPTY_RESULTS_NOTICE],
-        }
+        return _attach_rewrite_metadata(
+            {
+                "docs": [],
+                "citations": [],
+                "notices": [EMPTY_RESULTS_NOTICE],
+            },
+            rewrite,
+        )
 
-    # 5. 检索成功：docs 保留过滤后的片段，citations 去重后只保留引用定位字段。
-    return {
-        "docs": results,
-        "citations": _build_citations(results),
-    }
+    # 6. 检索成功：docs 保留过滤后的片段，citations 去重后只保留引用定位字段。
+    return _attach_rewrite_metadata(
+        {
+            "docs": results,
+            "citations": _build_citations(results),
+        },
+        rewrite,
+    )

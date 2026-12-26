@@ -73,6 +73,10 @@ python -m app.main
 | `app_db_path` | `APP_DB_PATH` | `data/app_state.db` | 应用状态 SQLite 文件路径（用户 / 登录令牌 / 会话 / 消息状态） |
 | `auth_token_ttl_seconds` | `AUTH_TOKEN_TTL_SECONDS` | `604800` | 登录 Cookie 令牌有效期（秒，> 0，默认 7 天） |
 | `network_prefer_ipv4` | `NETWORK_PREFER_IPV4` | `false` | 本机 IPv6 出口异常时设为 `true`，项目内 Embedding / Rerank / LLM 的 HTTP 请求优先走 IPv4 |
+| `query_transform_enabled` | `QUERY_TRANSFORM_ENABLED` | `true` | 是否启用检索前查询改写（规则改写） |
+| `query_transform_llm_enabled` | `QUERY_TRANSFORM_LLM_ENABLED` | `false` | 是否对模糊/复合问题启用 LLM 改写（失败自动回退规则） |
+| `query_transform_cache_size` | `QUERY_TRANSFORM_CACHE_SIZE` | `256` | 查询改写进程内缓存容量（条目数，>= 1） |
+| `query_transform_cache_ttl_seconds` | `QUERY_TRANSFORM_CACHE_TTL_SECONDS` | `1800` | 查询改写缓存 TTL（秒，> 0） |
 
 配置约定：
 

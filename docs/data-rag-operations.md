@@ -460,6 +460,23 @@ python -m app.eval.retrieval.runner
 - 每次运行生成新的版本化报告 `app/eval/retrieval/reports/retrieval_report_vN.md`，不覆盖历史版本；
 - 各版本优化内容、指标对比和结论见 [rag-optimization.md](rag-optimization.md)。
 
+查询改写对比评测（模糊问法集）：
+
+评测集 `app/eval/retrieval/fuzzy_set.json`（12 条模糊问法，沿用上面 10 条清晰查询已验证的期望页）。
+
+运行：
+
+```bash
+python -m app.eval.retrieval.query_transform_eval
+python -m app.eval.retrieval.query_transform_eval --use-llm
+```
+
+行为：
+
+- 对比原问题、改写后主查询、多查询合并（主查询 + 子查询）的 Top1/Top3/MRR；
+- 每次运行生成新的版本化报告 `app/eval/retrieval/reports/retrieval_report_query_transform_vN.md`，不覆盖历史版本；
+- 规则、缓存、LLM 改写与结果说明见 [rag-optimization.md](rag-optimization.md) 3.5。
+
 ### 7.4 父子回填
 
 父子回填逻辑位于 `app/rag/parent.py`：

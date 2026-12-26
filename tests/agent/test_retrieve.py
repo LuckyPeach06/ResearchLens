@@ -20,13 +20,19 @@ import pytest
 from langgraph.graph import END, START, StateGraph
 
 import app.agent.nodes.retrieve as retrieve_module
+import app.rag.query_transform as query_transform_module
+from app.agent.graph import prepare_turn
 from app.agent.nodes.retrieve import (
     DEFAULT_TOP_K,
     EMPTY_RESULTS_NOTICE,
+    MAX_MERGED_DOCS,
     MISSING_QUESTION_NOTICE,
+    SUB_QUERY_TOP_K,
     retrieve,
 )
 from app.agent.state import ResearchState
+from app.llm import LLMResponse
+from app.rag.query_transform import clear_query_cache
 
 
 CITATION_FIELDS = {"doc_id", "code", "company_name", "report_year", "page"}
@@ -495,3 +501,303 @@ def test_retrieve_node_merges_empty_notice_into_graph_state(monkeypatch):
 
     assert result["notices"] == [EMPTY_RESULTS_NOTICE]
     assert result["answer"] == "未检索到相关原文"
+
+
+# ---------------------------------------------------------------------------
+# 查询改写接入
+# ---------------------------------------------------------------------------
+
+def test_retrieve_fuzzy_question_rewrites_and_merges_sub_queries(monkeypatch):
+    """模糊指代 + 并列双主题：改写主查询并执行子查询，合并去重保序。"""
+    clear_query_cache()
+    captured: list[dict[str, Any]] = []
+    primary = "中国神华 2025年 它的毛利率和 ROE 是多少？"
+    sub_gross = "中国神华 2025年 毛利率"
+    sub_roe = "中国神华 2025年 净资产收益率"
+    doc_primary_1 = _make_doc("doc-a", 10, chunk_index=1, text="主查询片段1")
+    doc_primary_2 = _make_doc("doc-a", 11, chunk_index=2, text="主查询片段2")
+    doc_sub_1 = _make_doc("doc-b", 12, chunk_index=3, text="毛利率子查询片段")
+    doc_sub_2 = _make_doc("doc-c", 13, chunk_index=4, text="ROE子查询片段")
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        captured.append(kwargs)
+        if kwargs["query"] == primary:
+            return [doc_primary_1, doc_primary_2]
+        if kwargs["query"] == sub_gross:
+            # 第一条与主查询重复，合并时去重；第二条为新增片段。
+            return [doc_primary_1, doc_sub_1]
+        if kwargs["query"] == sub_roe:
+            return [doc_sub_2]
+        return []
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    result = retrieve(
+        {
+            "question": "它的毛利率和 ROE 是多少？",
+            "code": "601088",
+            "time_scope": {"years": [2025]},
+        }
+    )
+
+    assert [call["query"] for call in captured] == [primary, sub_gross, sub_roe]
+    assert [call["top_k"] for call in captured] == [
+        DEFAULT_TOP_K,
+        SUB_QUERY_TOP_K,
+        SUB_QUERY_TOP_K,
+    ]
+    assert all(call["code"] == "601088" for call in captured)
+    assert all(call["year"] == 2025 for call in captured)
+    assert result["docs"] == [
+        doc_primary_1,
+        doc_primary_2,
+        doc_sub_1,
+        doc_sub_2,
+    ]
+    assert [citation["page"] for citation in result["citations"]] == [
+        10,
+        11,
+        12,
+        13,
+    ]
+    assert result["query_rewrite"] == {
+        "original": "它的毛利率和 ROE 是多少？",
+        "rewritten": primary,
+        "sub_queries": [sub_gross, sub_roe],
+        "applied_rules": [
+            "pronoun_reference",
+            "context_company",
+            "multi_aspect",
+            "context_year",
+        ],
+        "used_llm": False,
+        "cache_hit": False,
+    }
+    assert "usage" not in result
+
+
+def test_retrieve_merges_sub_query_results_and_caps_total_docs(monkeypatch):
+    """主查询 + 子查询合并后最多保留 MAX_MERGED_DOCS 条，主查询结果在前。"""
+    clear_query_cache()
+    primary_docs = [
+        _make_doc(f"primary-{index}", index, chunk_index=index, score=0.9)
+        for index in range(1, 6)
+    ]
+    sub_docs = [
+        _make_doc(f"sub-{index}", 100 + index, chunk_index=index, score=0.8)
+        for index in range(1, 4)
+    ]
+    sub2_docs = [
+        _make_doc(f"sub2-{index}", 200 + index, chunk_index=index, score=0.7)
+        for index in range(1, 4)
+    ]
+    call_counter = {"count": 0}
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        call_counter["count"] += 1
+        if call_counter["count"] == 1:
+            return primary_docs
+        if call_counter["count"] == 2:
+            return sub_docs
+        return sub2_docs
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    result = retrieve(
+        {
+            "question": "中国神华 2025 年营收和净利润分别是多少？",
+            "code": "601088",
+            "time_scope": {"years": [2025]},
+        }
+    )
+
+    assert call_counter["count"] == 3
+    assert len(result["docs"]) == MAX_MERGED_DOCS
+    assert [doc["doc_id"] for doc in result["docs"][:5]] == [
+        "primary-1",
+        "primary-2",
+        "primary-3",
+        "primary-4",
+        "primary-5",
+    ]
+    assert [doc["doc_id"] for doc in result["docs"][5:]] == [
+        "sub-1",
+        "sub-2",
+        "sub-3",
+    ]
+
+
+def test_retrieve_sub_query_failure_degrades_to_primary_results(monkeypatch, caplog):
+    """子查询检索抛异常时记录告警并保留主查询与其他子查询结果。"""
+    clear_query_cache()
+    doc_primary = _make_doc("doc-a", 10, chunk_index=1, text="主查询片段")
+    doc_sub_2 = _make_doc("doc-b", 13, chunk_index=4, text="第二条子查询片段")
+    queries: list[str] = []
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        query = kwargs["query"]
+        queries.append(query)
+        if len(queries) == 1:
+            return [doc_primary]
+        if len(queries) == 2:
+            raise RuntimeError("子查询检索超时")
+        return [doc_sub_2]
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    with caplog.at_level("WARNING", logger="app.agent.nodes.retrieve"):
+        result = retrieve(
+            {
+                "question": "它的毛利率和 ROE 是多少？",
+                "code": "601088",
+                "time_scope": {"years": [2025]},
+            }
+        )
+
+    assert len(queries) == 3
+    assert result["docs"] == [doc_primary, doc_sub_2]
+    assert [item["page"] for item in result["citations"]] == [10, 13]
+    assert result["query_rewrite"]["sub_queries"] == [
+        "中国神华 2025年 毛利率",
+        "中国神华 2025年 净资产收益率",
+    ]
+    assert "notices" not in result
+    assert any("子查询检索失败" in record.message for record in caplog.records)
+
+
+def test_retrieve_multi_codes_skips_sub_queries(monkeypatch):
+    """多公司问题每家只执行主查询，不展开子查询。"""
+    clear_query_cache()
+    captured: list[dict[str, Any]] = []
+    doc_a = _make_doc("doc-a", 9, code="601088", company_name="中国神华")
+    doc_b = _make_doc("doc-b", 12, code="600900", company_name="长江电力")
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        captured.append(kwargs)
+        return [doc_a] if kwargs["code"] == "601088" else [doc_b]
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    result = retrieve(
+        {
+            "question": "中国神华和长江电力 2025 年营收和毛利率分别是多少？",
+            "codes": ["601088", "600900"],
+            "time_scope": {"years": [2025]},
+        }
+    )
+
+    assert len(captured) == 2
+    assert [call["code"] for call in captured] == ["601088", "600900"]
+    assert all(call["top_k"] == DEFAULT_TOP_K for call in captured)
+    assert captured[0]["query"] == captured[1]["query"]
+    assert "query_rewrite" in result
+    assert result["docs"] == [doc_a, doc_b]
+
+
+def test_retrieve_llm_rewrite_adds_usage_and_metadata(monkeypatch):
+    """启用 LLM 改写时采用模型查询，并把 usage 与元信息写入增量状态。"""
+    clear_query_cache()
+    captured: list[dict[str, Any]] = []
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        captured.append(kwargs)
+        return [_make_doc()]
+
+    def fake_llm(prompt: str) -> LLMResponse:
+        return LLMResponse(
+            content='{"queries": ["中国神华 2025年 净利润"]}',
+            model="fake-model",
+            usage={"prompt_tokens": 18, "completion_tokens": 6},
+            latency_ms=1.0,
+        )
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+    monkeypatch.setattr(
+        query_transform_module,
+        "invoke_llm",
+        fake_llm,
+    )
+    monkeypatch.setattr(
+        retrieve_module.settings,
+        "query_transform_llm_enabled",
+        True,
+    )
+
+    result = retrieve(
+        {
+            "question": "那它的净利润是多少？",
+            "code": "601088",
+            "time_scope": {"years": [2025]},
+        }
+    )
+
+    assert captured[0]["query"] == "中国神华 2025年 净利润"
+    assert result["usage"] == {"prompt_tokens": 18, "completion_tokens": 6}
+    assert result["query_rewrite"]["used_llm"] is True
+    assert result["query_rewrite"]["rewritten"] == "中国神华 2025年 净利润"
+    assert result["query_rewrite"]["applied_rules"] == ["llm"]
+
+
+def test_retrieve_query_transform_disabled_keeps_original_query(monkeypatch):
+    """关闭查询改写开关时完全走旧逻辑，不产生改写元信息。"""
+    captured: list[dict[str, Any]] = []
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        captured.append(kwargs)
+        return [_make_doc()]
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+    monkeypatch.setattr(
+        retrieve_module.settings,
+        "query_transform_enabled",
+        False,
+    )
+
+    result = retrieve(
+        {
+            "question": "  神华去年卖了多少煤？  ",
+            "code": "601088",
+            "time_scope": {"years": [2025]},
+        }
+    )
+
+    assert captured == [
+        {
+            "query": "神华去年卖了多少煤？",
+            "code": "601088",
+            "year": 2025,
+            "top_k": DEFAULT_TOP_K,
+        }
+    ]
+    assert "query_rewrite" not in result
+
+
+def test_retrieve_clear_question_does_not_write_rewrite_metadata(monkeypatch):
+    """清晰问题不改写也不写 query_rewrite 元信息，保持旧状态契约。"""
+    monkeypatch.setattr(
+        retrieve_module,
+        "search_disclosures",
+        lambda **kwargs: [_make_doc()],
+    )
+
+    result = retrieve(
+        {
+            "question": "中国神华 2025 年营收多少？",
+            "code": "601088",
+            "time_scope": {"years": [2025]},
+        }
+    )
+
+    assert "query_rewrite" not in result
+
+
+def test_prepare_turn_resets_query_rewrite_state():
+    """每轮开始前 prepare_turn 清空上一轮的查询改写元信息。"""
+    update = prepare_turn(
+        {
+            "question": "中国神华 2025 年营收多少？",
+            "query_rewrite": {"original": "旧问题", "rewritten": "旧改写"},
+        }
+    )
+
+    assert update["query_rewrite"] == {}

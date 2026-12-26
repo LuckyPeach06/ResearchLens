@@ -65,6 +65,7 @@ verify ── 数字回查 + 引用校验
 | `question` | 入口/API | 各节点 | 当前轮用户问题 |
 | `code` / `codes` | `parse_params`（沿用已有 `code`） | retrieve/act/compose | 单公司代码与多公司列表；追问省略公司时沿用上一轮 `code` |
 | `time_scope` | `parse_params` | retrieve/act/verify/compose | `mode / years / periods / assumption` 时间口径 |
+| `query_rewrite` | `retrieve`（仅触发改写时） | 日志/调试/评测 | 本轮查询改写元信息：`original / rewritten / sub_queries / applied_rules / used_llm / cache_hit`；清晰问题不写入，每轮由 `prepare_turn` 重置 |
 | `intent` | `router` | 条件路由、`planner`、`parse_params`、API/前端 | 投研意图 `fact / compare / analyze / screen / backtest`，或范围/合规意图 `chitchat / out_of_scope / restricted` |
 | `direct_reply` | `direct_reply` 节点 | `prepare_turn` 重置、API payload、前端 | 是否为范围/合规固定回复；为 True 时前端隐藏校验徽标与引用区 |
 | `plan` | `planner`、`parse_params` | `act`、前端 | 计划步骤；`parse_params` 补齐 `PlanStep.args` |
@@ -82,8 +83,9 @@ verify ── 数字回查 + 引用校验
 **每轮重置约定**：
 
 - `prepare_turn` 用 `Overwrite([])` 清空 `docs / citations / tool_results / notices`（`append_list`
-  字段普通返回 `[]` 不会清除旧值），`answer` 置空，`direct_reply` 重置为 False，重试与校验字段重置为初值；
-- `docs / citations / tool_results / notices` 跨轮不保留，`messages / memory_summary / code /
+  字段普通返回 `[]` 不会清除旧值），`answer` 置空，`direct_reply` 重置为 False，`query_rewrite` 重置为 `{}`，
+  重试与校验字段重置为初值；
+- `docs / citations / tool_results / notices / query_rewrite` 跨轮不保留，`messages / memory_summary / code /
   time_scope / usage` 等会话级字段跨轮延续；
 - `prepare_retry` 按 `retry_target` 清理本次重试即将重新产生的产物：回到 retrieve 清
   `docs / citations`，回到 act 清 `tool_results`。
@@ -166,15 +168,25 @@ verify ── 数字回查 + 引用校验
 
 ### 3.5 `retrieve`
 
-- 调用工具层 `search_disclosures(query, code, year, top_k=5)`（内部为 dense + BM25 + RRF + Rerank）；
+- **检索前查询改写**：启用 `query_transform_enabled`（默认 true）时，先调用
+  `app.rag.query_transform.rewrite_query(question, code, codes, year, use_llm=query_transform_llm_enabled)`：
+  - 清晰问题（公司全称、年份、单一主题齐全）返回恒等结果，不改变查询、调用次数与返回结构；
+  - 口语/简称/指代追问按规则补全公司全称与年份，并追加标准披露术语；
+  - 并列多主题问题拆出至多 2 条子查询（总查询数不超过 3 条）；
+  - LLM 改写默认关闭（`QUERY_TRANSFORM_LLM_ENABLED=false`），启用后仅对模糊/复合问题调用，
+    输出需通过年份/代码/数字/公司名白名单校验，失败回退规则改写；
+  - 进程内 LRU + TTL 缓存（默认 256 条 / 1800 秒），LLM 失败回退结果不缓存；
+- 单公司：主查询 `top_k=5`，子查询逐个 `top_k=3`；按“主查询在前、子查询补充”合并去重并截断到
+  最多 8 条；子查询失败只记 warning 并降级，主查询异常原样向上传递；
+- 多公司问题（`codes` 去重后多于 1 个）时按公司顺序循环调用 `search_disclosures`，透传各自 `code`，
+  只执行主查询（不展开子查询），合并 docs 并按 `(code, doc_id, page, chunk_index, text)` 去重；
+- 调用工具层 `search_disclosures(query, code, year, top_k)`（内部为 dense + BM25 + RRF + Rerank）；
 - 仅当 `time_scope.years` 是单一明确年份时，把年份下推为公告检索过滤条件；
-- 多公司问题（`codes` 去重后多于 1 个）时按公司顺序循环调用 `search_disclosures`，
-  透传各自 `code`，合并 docs 并按 `(code, doc_id, page, chunk_index, text)` 去重；
-  单公司/无多公司列表时保持原有单次检索；
-- `docs` 原样透传工具返回片段；`citations` 按 `(doc_id, page)` 去重并保留首次出现顺序，只保留
-  `doc_id / code / company_name / report_year / page` 定位字段；
+- `docs` 保留过滤后的工具片段（低于 `MIN_RERANK_SCORE` 的丢弃）；`citations` 按 `(doc_id, page)` 去重并
+  保留首次出现顺序，只保留 `doc_id / code / company_name / report_year / page` 定位字段；
 - 问题缺失或检索为空时不伪造文档，返回空 `docs / citations` 并写入 `notices`；
-- 工具层异常原样向上传递。
+- 触发改写时增量状态写入 `query_rewrite` 元信息，LLM 改写产生 usage 时附带 `usage` 增量（由
+  `merge_usage` 累加）。
 
 ### 3.6 `act`
 
@@ -315,7 +327,8 @@ verify ── 数字回查 + 引用校验
 | `tests/agent/test_direct_reply.py` | 固定回复模板、路由分支、跳过检索链路、续聊合规拦截与追问恢复 |
 | `tests/agent/test_planner.py` | 意图 → 计划、backtest 动态选工具、工具白名单、不可变复制 |
 | `tests/agent/test_params.py` | 公司/时间/指标/筛选/因子/回测日期解析与 plan.args 填充 |
-| `tests/agent/test_retrieve.py` | 年份下推、docs 透传、citations 去重与空结果提示 |
+| `tests/agent/test_retrieve.py` | 年份下推、docs 透传、citations 去重与空结果提示、查询改写接入、子查询合并/失败降级、LLM usage 与开关 |
+| `tests/rag/test_query_transform.py`、`tests/eval/test_query_transform_eval.py` | 查询改写规则与子查询拆解、LLM 防漂移校验/回退、缓存与合并；模糊问法对比评测与报告 |
 | `tests/agent/test_act.py` | 步骤分发、失败隔离、降级提示、ToolResult |
 | `tests/agent/test_compose.py` | 引用/工具/公告格式化、Prompt、答案结构、草稿替换 |
 | `tests/agent/test_verify.py` | 数字屏蔽/提取/归一/容差、引用校验、重试目标 |

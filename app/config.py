@@ -61,6 +61,14 @@ class Settings(BaseSettings):
     # 登录 Cookie 令牌有效期（秒），默认 7 天
     auth_token_ttl_seconds: float = Field(default=604800.0, gt=0)
 
+    # RAG 查询改写：检索前规则改写、可选 LLM 改写与进程内结果缓存。
+    # query_transform_enabled 控制规则改写总开关；query_transform_llm_enabled
+    # 默认关闭，仅在检测到模糊/复合问题时才调用 LLM 改写，失败自动回退规则。
+    query_transform_enabled: bool = True
+    query_transform_llm_enabled: bool = False
+    query_transform_cache_size: int = Field(default=256, ge=1)
+    query_transform_cache_ttl_seconds: float = Field(default=1800.0, gt=0)
+
     # Rerank（DashScope 原生 text-rerank 接口）
     # rerank_api_key 为空时回退使用 embed_api_key，便于复用同一个 DashScope 账号。
     rerank_api_key: str = ""

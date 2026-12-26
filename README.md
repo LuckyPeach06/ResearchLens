@@ -10,7 +10,8 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [x] 数据管道（AkShare 行情/财务、DuckDB、增量、质检）
 - [x] 公告/年报 PDF 接入（巨潮）与结构感知切块
 - [x] 混合检索 RAG（Embedding + Qdrant + BM25 + RRF + Rerank + 局部父块回填）
-- [x] 检索评测（10 条评测集、对比报告、父子回填对比）
+- [x] 查询改写（规则补全/口语术语扩展/复合问题拆子查询、可选 LLM 改写防漂移校验、进程内缓存；模糊问法对比评测 Top3 75.0% → 100.0%）
+- [x] 检索评测（10 条清晰问法 + 12 条模糊问法评测集、对比报告、父子回填对比）
 - [x] 工具层（财务查询 / 指标计算 / 条件筛选 / 公告检索 / 统一守卫 / Excel 导出）
 - [x] LangGraph 编排层（checkpointer 短期记忆、router/planner/parse_params/retrieve/act/compose/verify、范围/合规前置判定与固定回复、重试闭环、Prompt 模板版本化、会话内记忆压缩）
 - [x] 多轮对话演示脚本（`scripts/demo/demo_chat.py`）
@@ -62,7 +63,7 @@ ResearchLens/
 │   │   ├── memory_context.py # token 预算、确定性截断与历史上下文格式化
 │   │   └── state.py    # ResearchState 与 reducer
 │   ├── tools/          # 金融工具、统一守卫与 Excel 导出
-│   ├── rag/            # 切块、embedding、混合检索、重排
+│   ├── rag/            # 切块、embedding、混合检索、重排、查询改写
 │   ├── data/           # AkShare/巨潮数据接入与 DuckDB
 │   ├── eval/           # 评测：retrieval/ 检索评测与 reports/；e2e/ 端到端金标、runner、Judge、指标与报告
 │   ├── observe/        # 可观测性：Trace、工具审计、Token/成本与 P95 延迟统计（W9）

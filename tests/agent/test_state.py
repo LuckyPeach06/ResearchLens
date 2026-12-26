@@ -46,6 +46,7 @@ def test_research_state_declares_required_fields():
         "code",
         "codes",
         "time_scope",
+        "query_rewrite",
         "trace_id",
         "usage",
         "retry_count",

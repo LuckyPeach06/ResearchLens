@@ -173,6 +173,7 @@ def prepare_turn(state: ResearchState) -> dict[str, Any]:
         "notices": Overwrite([]),
         "answer": "",
         "direct_reply": False,
+        "query_rewrite": {},
         "retry_count": 0,
         "verify_passed": False,
         "verify_errors": [],

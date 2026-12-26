@@ -21,7 +21,7 @@ LangGraph 工作流（当前已实现）
          └─ 投研意图 → plan（意图 → 工具计划；backtest 按问题动态选因子/回测工具）
     → parse_params（公司/时间/指标/筛选/因子/回测日期 → plan.args）
     → route_after_parse_params
-         ├─ 计划包含 retrieve → retrieve（search_disclosures：dense + BM25 + RRF + Rerank）
+         ├─ 计划包含 retrieve → retrieve（查询改写/子查询拆解 → search_disclosures：dense + BM25 + RRF + Rerank）
          └─ 回测/因子计划 → 跳过 retrieve 直接进入 act
     → act（工具执行：get_financials / calc_metrics / screen_stocks /
            calc_factors / calc_factor_panel / run_factor_backtest）
@@ -64,7 +64,7 @@ LangGraph 工作流（当前已实现）
 | `router` | 意图分类：事实 / 对比 / 分析 / 筛选 / 回测；前置拦截合规红线、Prompt 注入与越权请求 | 规则优先；LLM 异常或非法标签回退 `analyze` |
 | `plan` | 意图 → 工具计划，选择真实工具名；backtest 按问题动态选 `run_factor_backtest` / `calc_factors` / `calc_factor_panel` | 确定性映射，不调用 LLM |
 | `parse_params` | 解析公司、年份/报告期、指标、筛选条件、因子与回测日期并补齐 `plan.args` | 缺失字段保持缺失，由后续工具校验/降级 |
-| `retrieve` | 混合检索公告/年报，派生去重引用；回测/因子计划不包含 retrieve 步骤时由条件边跳过 | 空结果不伪造文档，写 `notices` 提示；异常上抛 |
+| `retrieve` | 检索前查询改写（规则补全/口语扩展/子查询拆解，可选 LLM 改写与缓存）；混合检索公告/年报，合并多查询结果并派生去重引用；回测/因子计划不包含 retrieve 步骤时由条件边跳过 | 子查询失败降级并告警；空结果不伪造文档，写 `notices` 提示；主查询异常上抛 |
 | `act` | 顺序执行计划中的工具步骤，记录 `tool_results`（含因子与回测工具） | 单步失败记 `error` 并继续独立步骤，汇总提示 |
 | `compose` | 渲染 Prompt v8、LLM 生成正文、拼装口径/提示/引用/免责声明；回测/因子结果向 LLM 提供精简摘要，Prompt 声明数据与指令安全边界 | LLM 异常向上抛出；正文不依赖工具/引用由 Prompt 约束 |
 | `verify` | 数字回查 + 引用校验，写入校验结果与重试目标 | 不通过按 `retry_target` 重试，最多 2 次 |
@@ -111,6 +111,7 @@ run_factor_backtest(factor: str = "momentum", top_n: int = 3, start_date=None, e
 | 能力 | 状态 |
 |---|---|
 | 数据层、年报 PDF 接入、混合 RAG、工具层 | 已实现 |
+| 查询改写（规则改写、指代/简称补全、复合问题拆子查询、可选 LLM 改写、进程内缓存与对比评测） | 已实现；见 `docs/rag-optimization.md` 3.5 |
 | LangGraph 节点链路、checkpointer、重试闭环、Prompt 版本化、会话内记忆压缩 | 已实现 |
 | 多轮对话演示 `scripts/demo/demo_chat.py` | 已实现 |
 | 端到端评测（金标集、runner、LLM Judge、四项指标与报告） | 已实现；说明见 `app/eval/e2e/README.md`，报告见 `app/eval/e2e/reports/report.md` |

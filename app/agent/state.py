@@ -214,6 +214,12 @@ class ResearchState(TypedDict, total=False):
     # 统一承载年度、报告期和默认时间口径说明；当前流程暂不强制填充。
     time_scope: TimeScope
 
+    # 写：retrieve（仅在触发查询改写时写入，清晰问题不写）
+    # 读：日志、前端调试、评测
+    # 本轮检索前查询改写的元信息：原始问题、改写后主查询、子查询、
+    # 命中规则、是否使用 LLM 与是否缓存命中；每轮由 prepare_turn 重置。
+    query_rewrite: dict[str, Any]
+
     # 写：router
     # 读：planner、graph 条件路由、direct_reply、API/前端
     # 范围/意图分类结果：投研意图 fact / compare / analyze / screen / backtest，
