@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     chat_timeout_seconds: float = Field(default=120.0, gt=0)
     chat_heartbeat_seconds: float = Field(default=10.0, gt=0)
 
+    # 网络：本机 IPv6 出口异常时设为 true，项目内 Embedding / Rerank / LLM
+    # 的 HTTP 请求会优先使用 IPv4；默认 false，保持系统默认地址选择行为。
+    network_prefer_ipv4: bool = False
+
     # API 请求守卫：传输层校验、限流与首次进度前重试
     api_rate_limit_enabled: bool = True
     api_rate_limit_requests: int = Field(default=30, ge=1)

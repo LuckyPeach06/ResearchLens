@@ -136,6 +136,8 @@ def configure_rerank_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(reranker_module.settings, "rerank_model", "gte-rerank-v2")
     monkeypatch.setattr(reranker_module.settings, "embed_api_key", "")
+    # 固定关闭 IPv4 优先，避免本机 .env 开启时走 IPv4 分支绕过 fake httpx.post。
+    monkeypatch.setattr(reranker_module.settings, "network_prefer_ipv4", False)
 
 
 def test_rerank_returns_empty_list_for_empty_candidates() -> None:

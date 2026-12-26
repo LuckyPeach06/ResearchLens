@@ -32,6 +32,7 @@ from typing import Any
 
 from langchain_openai import ChatOpenAI
 
+from app.common.network import create_http_client, prefer_ipv4_enabled
 from app.common.validation import validate_non_empty_str, validate_non_negative_int
 from app.config import settings
 from app.observe.usage import record_llm_usage
@@ -48,7 +49,7 @@ DEFAULT_MAX_RETRIES = 2
 
 # 模型客户端缓存：key 为完整解析后的配置参数，value 为 ChatOpenAI 实例。
 # 缓存可复用底层 HTTP 连接池，同时保证不同模型/temperature 参数互不干扰。
-_LLM_CACHE: dict[tuple[str, str, str, float, float, int], ChatOpenAI] = {}
+_LLM_CACHE: dict[tuple[str, str, str, float, float, int, bool], ChatOpenAI] = {}
 _LLM_CACHE_LOCK = threading.Lock()
 
 __all__ = [
@@ -236,6 +237,7 @@ def get_llm(
         "max_retries",
     )
 
+    prefer_ipv4 = prefer_ipv4_enabled(settings)
     cache_key = (
         resolved_model,
         resolved_api_key,
@@ -243,6 +245,7 @@ def get_llm(
         resolved_temperature,
         resolved_timeout,
         resolved_max_retries,
+        prefer_ipv4,
     )
 
     # 缓存查看和创建放在同一把锁内：FastAPI 多线程并发调用时不会重复
@@ -252,14 +255,23 @@ def get_llm(
         if cached is not None:
             return cached
 
-        llm = ChatOpenAI(
-            model=resolved_model,
-            api_key=resolved_api_key,
-            base_url=resolved_base_url,
-            temperature=resolved_temperature,
-            timeout=resolved_timeout,
-            max_retries=resolved_max_retries,
-        )
+        llm_kwargs: dict[str, Any] = {
+            "model": resolved_model,
+            "api_key": resolved_api_key,
+            "base_url": resolved_base_url,
+            "temperature": resolved_temperature,
+            "timeout": resolved_timeout,
+            "max_retries": resolved_max_retries,
+        }
+        if prefer_ipv4:
+            # 开启 NETWORK_PREFER_IPV4 时为 SDK 注入绑定 IPv4 的 httpx 客户端，
+            # 避免优先连接不可达的 IPv6 地址；默认关闭保持 SDK 原行为。
+            llm_kwargs["http_client"] = create_http_client(
+                timeout=resolved_timeout,
+                prefer_ipv4=True,
+            )
+
+        llm = ChatOpenAI(**llm_kwargs)
         _LLM_CACHE[cache_key] = llm
         return llm
 

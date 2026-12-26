@@ -58,6 +58,7 @@ python -m app.main
 | `api_retry_backoff_seconds` | `API_RETRY_BACKOFF_SECONDS` | `0.5` | 重试前的固定等待秒数（>= 0） |
 | `session_ttl_seconds` | `SESSION_TTL_SECONDS` | `86400` | 会话空闲过期时间（秒，> 0） |
 | `session_max_sessions` | `SESSION_MAX_SESSIONS` | `1000` | 进程内存最多保留的会话数量（>= 1） |
+| `network_prefer_ipv4` | `NETWORK_PREFER_IPV4` | `false` | 本机 IPv6 出口异常时设为 `true`，项目内 Embedding / Rerank / LLM 的 HTTP 请求优先走 IPv4 |
 
 配置约定：
 
@@ -66,7 +67,12 @@ python -m app.main
   `SESSION_TTL_SECONDS <= 0` / `SESSION_MAX_SESSIONS < 1` 时在创建 `Settings`
   阶段由 Pydantic 校验拒绝；
 - `.env.example` 已补充 `APP_*`、`CHAT_*`、`API_*` 与 `SESSION_*` 示例值，
-  可按需复制到 `.env` 修改。
+  可按需复制到 `.env` 修改；
+- 若本机存在“DNS 返回 AAAA 记录但 IPv6 出口不通”（外部调用每次先等 IPv6
+  超时再回退 IPv4，导致检索/LLM 很慢），可在 `.env` 设置
+  `NETWORK_PREFER_IPV4=true`：只让本项目创建的 httpx 客户端绑定本地 IPv4
+  地址 `0.0.0.0`，不修改操作系统网络配置，也不影响机器上其他程序；正常
+  IPv6 环境保持默认 `false` 即可。
 
 ## 3. 应用工厂
 

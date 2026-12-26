@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import httpx
 
+from app.common.network import create_http_client, prefer_ipv4_enabled
 from app.common.validation import validate_positive_int
 from app.config import settings
 
@@ -215,8 +216,10 @@ def embed_texts(
     endpoint = _build_embedding_endpoint()
     all_vectors: list[list[float]] = []
 
-    # 批量请求可能超过服务端限制，这里按 batch_size 分批，保持原始顺序合并。
-    with httpx.Client(timeout=EMBED_TIMEOUT) as client:
+    # 批量请求可能超过服务端限制，这里按 batch_size 分批，保持原始顺序合并；
+    # create_http_client 根据 NETWORK_PREFER_IPV4 决定是否强制走 IPv4。
+    prefer_ipv4 = prefer_ipv4_enabled(settings)
+    with create_http_client(timeout=EMBED_TIMEOUT, prefer_ipv4=prefer_ipv4) as client:
         for start in range(0, len(texts), batch_size):
             batch = texts[start:start + batch_size]
             batch_vectors = _request_embeddings(

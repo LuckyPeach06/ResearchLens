@@ -19,6 +19,7 @@ import math
 
 import httpx
 
+from app.common.network import create_http_client, prefer_ipv4_enabled
 from app.common.validation import (
     validate_non_empty_str,
     validate_positive_int,
@@ -189,12 +190,24 @@ def _request_rerank(
     }
 
     try:
-        response = httpx.post(
-            endpoint,
-            headers=headers,
-            json=request_payload,
-            timeout=RERANK_TIMEOUT,
-        )
+        if prefer_ipv4_enabled(settings):
+            # 本机 IPv6 出口异常时走 IPv4 客户端；httpx.post 没有 transport 参数。
+            with create_http_client(
+                timeout=RERANK_TIMEOUT,
+                prefer_ipv4=True,
+            ) as client:
+                response = client.post(
+                    endpoint,
+                    headers=headers,
+                    json=request_payload,
+                )
+        else:
+            response = httpx.post(
+                endpoint,
+                headers=headers,
+                json=request_payload,
+                timeout=RERANK_TIMEOUT,
+            )
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
         # 截取一段响应体，便于定位模型名、配额或参数问题；不包含 API Key。
