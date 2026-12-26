@@ -25,7 +25,7 @@ python scripts/build_chunks.py
 ## API 服务
 
 ```bash
-# 启动 FastAPI 服务（应用工厂、配置加载、/health、/chat SSE）；启动方式与配置见 docs/api.md
+# 启动 FastAPI 服务（/health、/chat SSE、/sessions 会话管理、请求守卫）；配置见 docs/api.md
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 python -m app.main
 
@@ -34,8 +34,17 @@ curl -N -X POST http://127.0.0.1:8000/chat \
   -H "Content-Type: application/json" \
   -d '{"question": "贵州茅台 2024 年 ROE 是多少？"}'
 
+# 会话管理：创建 / 列表 / 详情 / 删除（会话 ID 即 /chat 的 thread_id）
+curl -X POST http://127.0.0.1:8000/sessions \
+  -H "Content-Type: application/json" \
+  -d '{"title": "贵州茅台跟踪"}'
+curl http://127.0.0.1:8000/sessions
+curl http://127.0.0.1:8000/sessions/chat-ab12cd34ef56
+curl -X DELETE http://127.0.0.1:8000/sessions/chat-ab12cd34ef56
+
 # 请求守卫：默认按客户端 IP 30 次/60 秒限流；超限返回 429 + Retry-After
 # 可通过 API_RATE_LIMIT_REQUESTS / API_RATE_LIMIT_WINDOW_SECONDS 等环境变量调整
+# 会话生命周期：默认空闲 86400 秒过期、最多 1000 个（SESSION_TTL_SECONDS / SESSION_MAX_SESSIONS）
 ```
 
 ## 演示脚本

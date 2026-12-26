@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     api_max_retries: int = Field(default=1, ge=0, le=5)
     api_retry_backoff_seconds: float = Field(default=0.5, ge=0)
 
+    # 会话管理：内存会话注册表的空闲过期时间（秒）与最大保留会话数量
+    session_ttl_seconds: float = Field(default=86400.0, gt=0)
+    session_max_sessions: int = Field(default=1000, ge=1)
+
     # Rerank（DashScope 原生 text-rerank 接口）
     # rerank_api_key 为空时回退使用 embed_api_key，便于复用同一个 DashScope 账号。
     rerank_api_key: str = ""

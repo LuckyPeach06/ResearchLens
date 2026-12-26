@@ -1,17 +1,19 @@
 # API 服务说明
 
 本文说明 W10 服务化阶段已落地的 HTTP 接口：FastAPI 启动骨架、配置加载、健康
-检查、`POST /chat` SSE 流式问答以及请求守卫（参数校验、限流、超时与首次进度前
-重试）。会话管理与简单 UI 属于后续服务化任务；逐字 Token 流式属于后续扩展任务。
+检查、`POST /chat` SSE 流式问答、请求守卫（参数校验、限流、超时与首次进度前
+重试）以及会话管理（`/sessions` 创建 / 列表 / 详情 / 删除、生命周期与
+checkpointer 清理）。简单 UI 属于后续服务化任务；逐字 Token 流式属于后续扩展任务。
 
 相关代码与文档：
 
 - 服务入口：[`app/main.py`](../app/main.py)
 - SSE 流式接口：[`app/api/chat.py`](../app/api/chat.py)
 - 请求守卫：[`app/api/guard.py`](../app/api/guard.py)
+- 会话管理：[`app/api/sessions.py`](../app/api/sessions.py)
 - 配置定义：[`app/config.py`](../app/config.py)
 - 环境变量示例：[`.env.example`](../.env.example)
-- 测试：[`tests/test_main.py`](../tests/test_main.py)、[`tests/test_chat.py`](../tests/test_chat.py)、[`tests/test_api_guard.py`](../tests/test_api_guard.py)
+- 测试：[`tests/test_main.py`](../tests/test_main.py)、[`tests/test_chat.py`](../tests/test_chat.py)、[`tests/test_api_guard.py`](../tests/test_api_guard.py)、[`tests/test_sessions.py`](../tests/test_sessions.py)
 
 ## 1. 启动方式
 
@@ -53,14 +55,17 @@ python -m app.main
 | `api_max_request_bytes` | `API_MAX_REQUEST_BYTES` | `16384` | `/chat` 请求体上限（字节，>= 1） |
 | `api_max_retries` | `API_MAX_RETRIES` | `1` | 流式首次进度前失败的最大重试次数（0~5） |
 | `api_retry_backoff_seconds` | `API_RETRY_BACKOFF_SECONDS` | `0.5` | 重试前的固定等待秒数（>= 0） |
+| `session_ttl_seconds` | `SESSION_TTL_SECONDS` | `86400` | 会话空闲过期时间（秒，> 0） |
+| `session_max_sessions` | `SESSION_MAX_SESSIONS` | `1000` | 进程内存最多保留的会话数量（>= 1） |
 
 配置约定：
 
 - `.env` 是唯一密钥位置，代码、日志与接口响应不输出 API Key 等敏感配置；
-- `APP_PORT` 超出 1-65535、`CHAT_*` 非正数或 `API_*` 越界时在创建 `Settings`
+- `APP_PORT` 超出 1-65535、`CHAT_*` 非正数、`API_*` 越界或
+  `SESSION_TTL_SECONDS <= 0` / `SESSION_MAX_SESSIONS < 1` 时在创建 `Settings`
   阶段由 Pydantic 校验拒绝；
-- `.env.example` 已补充 `APP_*`、`CHAT_*` 与 `API_*` 示例值，可按需复制到
-  `.env` 修改。
+- `.env.example` 已补充 `APP_*`、`CHAT_*`、`API_*` 与 `SESSION_*` 示例值，
+  可按需复制到 `.env` 修改。
 
 ## 3. 应用工厂
 
@@ -77,10 +82,14 @@ custom = create_app(Settings(app_name="Demo"))   # 注入自定义配置（测�
 application = create_app(config, graph_factory=lambda: fake_graph)
 ```
 
-- 工厂根据配置设置 `title` / `version`，注册 `/health`、`/` 与 `/chat` 路由；
+- 工厂根据配置设置 `title` / `version`，注册 `/health`、`/`、`/chat` 与
+  `/sessions` 会话管理路由；
 - 当前生效配置保存在 `application.state.settings`；
 - 图实例保存在 `application.state.graph`：默认通过 `app.agent.graph.build_graph()`
   创建，进程内复用同一 checkpointer；`graph_factory` 允许测试注入假图；
+- 会话存储保存在 `application.state.session_store`：先创建图，再通过
+  `install_sessions()` 创建 `SessionStore` 并绑定 checkpointer 清理回调，
+  保证删除 / 过期 / 淘汰会话时同步清理对应 thread 状态；
 - 模块级 `app = create_app()` 供 `uvicorn app.main:app` 使用。
 
 ## 4. 接口说明
@@ -132,10 +141,13 @@ Content-Type: application/json
 ```
 
 - `question`：去除首尾空白后必须非空，最大长度 2000 字符；
-- `thread_id`：可选，最长 128 字符；不传时服务端生成 `chat-<12位十六进制>`
-  并在 `start` 事件中返回；正式会话创建/续聊/清理由后续会话管理任务接管；
-- 请求体不合法（缺失、空白、超长等）由 FastAPI/Pydantic 返回 422 JSON，
-  不会进入工作流；更严格的参数白名单、限流与请求超时守卫由后续守卫任务负责。
+- `thread_id`：可选，最长 128 字符，只允许 `[A-Za-z0-9_-]`；不传时服务端生成
+  `chat-<12位十六进制>` 并在 `start` 事件中返回。会话 ID 即 `thread_id`：
+  首次使用会自动注册会话，显式传入已有 `thread_id` 时续聊同一会话（复用
+  checkpointer 历史）；会话的查询、列表与删除见 4.5 节；
+- 请求体不合法（缺失、空白、超长、非法 `thread_id` 等）由 FastAPI/Pydantic
+  返回 422 JSON，不会进入工作流；Content-Type、请求体大小、限流与超时由
+  4.4 节请求守卫负责。
 
 ```bash
 curl -N -X POST http://127.0.0.1:8000/chat \
@@ -285,11 +297,85 @@ data: {"status": "ok", "thread_id": "chat-ab12cd34ef56"}
   以及 checkpointer 状态混乱；
 - 重试次数耗尽后同样返回 `error(stream_error)`。
 
-### 4.5 `/docs` 与 `/openapi.json`
+### 4.5 会话管理（`/sessions`）
+
+`app/api/sessions.py` 把 `/chat` 的 `thread_id` 升级为可管理的会话：
+**会话 ID 即 `thread_id`（`session_id == thread_id`）**，一个会话对应
+checkpointer 中的一个 thread，同一会话多轮请求复用消息历史与滚动摘要，
+不同会话互相隔离。
+
+#### 接口一览
+
+| 方法 | 路径 | 说明 | 成功响应 |
+|---|---|---|---|
+| `POST` | `/sessions` | 显式创建空会话，body 可选 `{"title": "..."}` | 201 + 会话元数据 |
+| `GET` | `/sessions` | 分页列出会话，按 `updated_at` 倒序（`limit` 默认 20，范围 1~100；`offset` 默认 0） | 200 + `{"sessions": [...], "total": N}` |
+| `GET` | `/sessions/{session_id}` | 会话详情 + 从 checkpointer 读取的 `messages` 历史 | 200 + 会话元数据 + `messages` |
+| `DELETE` | `/sessions/{session_id}` | 删除会话并清理对应 checkpointer 状态 | 200 + `{"status": "deleted", "session_id": "..."}` |
+
+会话元数据字段：
+
+- `session_id` / `thread_id`：同值，可直接作为 `/chat` 的 `thread_id`；
+- `title`：会话标题；显式创建时可选，缺失时由首次 `/chat` 问题自动生成
+  （折叠连续空白，最多 50 字符，超长以 `...` 结尾）；已有标题不会被覆盖；
+- `created_at` / `updated_at`：ISO-8601 UTC 时间；
+- `last_question`：最近一次问题预览（单行，最多 200 字符）；
+- `turn_count`：已记录的 `/chat` 请求次数；
+- `messages`（仅详情）：按时间顺序的 `{"role", "content"}` 列表，
+  `HumanMessage → user`、`AIMessage → assistant`、`SystemMessage → system`、
+  `ToolMessage → tool`，其他类型为 `other`；内容块列表会拼接为纯文本。
+
+#### 请求示例
+
+```bash
+# 创建会话
+curl -X POST http://127.0.0.1:8000/sessions \
+  -H "Content-Type: application/json" \
+  -d '{"title": "贵州茅台跟踪"}'
+
+# 列表 / 详情 / 删除
+curl http://127.0.0.1:8000/sessions
+curl http://127.0.0.1:8000/sessions/chat-ab12cd34ef56
+curl -X DELETE http://127.0.0.1:8000/sessions/chat-ab12cd34ef56
+
+# 使用会话发问（多轮续聊传同一 thread_id；不传时自动生成并注册会话）
+curl -N -X POST http://127.0.0.1:8000/chat \
+  -H "Content-Type: application/json" \
+  -d '{"question": "贵州茅台 2024 年 ROE 是多少？", "thread_id": "chat-ab12cd34ef56"}'
+```
+
+#### 生命周期
+
+- **创建**：`POST /sessions` 显式创建，或 `POST /chat` 首次使用某个
+  `thread_id`（未传则自动生成 `chat-<12位十六进制>`）时自动注册；
+- **活跃**：每次 `/chat` 通过校验进入路由后刷新 `updated_at`、`turn_count += 1`、
+  `last_question`，空标题由本次问题生成；SSE 事件格式不变（`start` 仍只返回
+  `thread_id`）；
+- **过期**：默认空闲 24 小时（`SESSION_TTL_SECONDS=86400`）未使用即过期，
+  采用惰性清理（`get / list / ensure / create / delete` 时顺带清理）；
+- **容量淘汰**：默认最多保留 1000 个会话（`SESSION_MAX_SESSIONS=1000`），
+  新建导致超限时按最久未活跃（`updated_at` 最旧）淘汰；
+- **删除**：`DELETE /sessions/{session_id}` 移除元数据；
+- **checkpointer 联动**：显式删除、TTL 过期与容量淘汰都会调用
+  `checkpointer.delete_thread(thread_id)` 清理对应 thread 状态；删除后同一
+  `thread_id` 再发 `/chat` 会创建全新会话（历史为空）；
+- **错误响应**：会话不存在或已过期返回 404：
+  `{"status": "error", "code": "session_not_found", "message": "会话不存在或已过期"}`；
+  路径中的 `session_id` 只允许 `[A-Za-z0-9_-]` 且长度 1~128，格式非法返回 422；
+  会话存储未初始化时返回 503（`code="session_store_unavailable"`）。
+
+#### 当前边界
+
+- 会话元数据与默认 `InMemorySaver` checkpointer 一样保存在**单进程内存**：
+  进程重启即清空、多 worker 不共享；
+- 当前没有鉴权与多用户隔离，任何调用方都可以按 `session_id` 查询 / 删除会话；
+- 会话元数据持久化、多用户鉴权隔离与分布式共享会话属于后续扩展方向。
+
+### 4.6 `/docs` 与 `/openapi.json`
 
 FastAPI 自动提供 Swagger UI（`/docs`）与 OpenAPI 描述（`/openapi.json`），
 标题与版本来自配置中的 `app_name` / `app_version`，`/health`、`/`、`/chat`
-均会自动出现在文档中。
+与会话管理路由均会自动出现在文档中。
 
 ## 5. 启动流程
 
@@ -300,8 +386,8 @@ uvicorn app.main:app / python -m app.main
 加载 app.config.settings（.env + 环境变量）
         │
         ▼
-create_app()：设置 title/version，安装请求守卫中间件，
-              构建并挂载图实例，注册 /health、/、/chat
+create_app()：设置 title/version，构建图实例，安装会话存储（绑定 checkpointer
+              清理回调）与请求守卫中间件，注册 /health、/、/chat 与会话路由
         │
         ▼
 监听 APP_HOST:APP_PORT（或 uvicorn 命令行参数）
@@ -309,13 +395,14 @@ create_app()：设置 title/version，安装请求守卫中间件，
         ├── GET  /health → 健康检查
         ├── GET  /       → 服务入口提示
         ├── GET  /docs   → Swagger UI
-        └── POST /chat   → 先过守卫（Content-Type/大小/限流），再进入 SSE 流
+        ├── POST /chat   → 先过守卫（Content-Type/大小/限流），再进入 SSE 流
+        └── /sessions*   → 会话创建 / 列表 / 详情 / 删除（会话 ID 即 thread_id）
 ```
 
 ## 6. 测试与验证
 
 ```bash
-pytest tests/test_main.py tests/test_chat.py tests/test_api_guard.py -q
+pytest tests/test_main.py tests/test_chat.py tests/test_api_guard.py tests/test_sessions.py -q
 pytest -q
 ```
 
@@ -333,12 +420,20 @@ OpenAPI 路由与真实 `build_graph` 流式集成。
 Deadline / RetryPolicy 规则、首次进度前重试与已有进度不重试、超时兜底、
 新配置字段边界。
 
+`tests/test_sessions.py` 覆盖：会话文本工具、`SessionStore`（创建 / 续聊 /
+分页 / 删除 / TTL 过期 / 容量淘汰 / 回调异常隔离 / 线程安全）、checkpointer
+清理与消息历史转换、`/sessions` 接口与统一错误响应、`/chat` 自动注册会话与
+删除后重建，以及真实 `build_graph`（假节点）多轮连续、会话隔离与删除后清空
+历史。
+
 手工验证：
 
 ```bash
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 # 另开终端
 curl http://127.0.0.1:8000/health
+curl -X POST http://127.0.0.1:8000/sessions -H "Content-Type: application/json" -d '{"title": "演示会话"}'
+curl http://127.0.0.1:8000/sessions
 curl -N -X POST http://127.0.0.1:8000/chat \
   -H "Content-Type: application/json" \
   -d '{"question": "贵州茅台 2024 年 ROE 是多少？"}'
@@ -352,9 +447,11 @@ curl -N -X POST http://127.0.0.1:8000/chat \
 - 已实现：应用工厂、配置加载、`/health`、`/`、`/chat` SSE 基础事件流
   （`start / progress / answer / done / error` + 心跳/断连/超时）、请求守卫
   （Content-Type / 请求体大小校验、按 IP 内存滑动窗口限流、首次进度前重试、
-  `Deadline` 超时预算）、`uvicorn` / `python -m` 启动；
-- 后续服务化任务：`app/api/sessions.py`（会话与 thread 管理，RL-068）、
-  简单 UI（可选，RL-069）、部署/启动脚本（RL-070）；
+  `Deadline` 超时预算）、会话管理（`/sessions` 创建 / 列表 / 详情 / 删除、
+  默认 24h 闲置过期与 1000 上限 LRU 淘汰、删除 / 过期 / 淘汰联动清理
+  checkpointer、进程内存存储）、`uvicorn` / `python -m` 启动；
+- 后续服务化任务：简单 UI（可选，RL-069）、部署/启动脚本（RL-070）；
 - 后续扩展任务：逐字 Token 流式（SSE `delta` 事件，涉及 `app/llm.py` 与
   `app/agent/nodes/compose.py`）、流式入口 Trace / 用量记录、网页版可观测看板；
-  多进程/分布式限流（Redis 等）与并发压测留待部署/压测阶段。
+  会话元数据持久化 / 多用户鉴权隔离 / 分布式共享会话；多进程/分布式限流
+  （Redis 等）与并发压测留待部署/压测阶段。

@@ -10,14 +10,18 @@
    ``app.state.settings``，图实例挂在 ``app.state.graph``；
 3. **路由**：
    - ``GET /health``：健康检查，返回服务状态、应用名与版本；
-   - ``GET /``：服务信息与 ``/docs``、``/health`` 入口提示；
+   - ``GET /``：服务信息与 ``/docs``、``/health``、``/sessions`` 入口提示；
    - ``POST /chat``：来自 ``app.api.chat`` 的 SSE 流式问答接口；
-4. **启动入口**：
+   - ``POST /sessions``、``GET /sessions``、``GET /sessions/{id}``、
+     ``DELETE /sessions/{id}``：来自 ``app.api.sessions`` 的会话管理接口；
+4. **请求守卫与会话存储**：``app.api.guard`` 提供传输层校验、限流、超时与
+   重试策略；``app.api.sessions`` 提供进程内存的会话注册表，并在会话删除 /
+   过期 / 淘汰时清理 checkpointer 中对应 thread 的状态；
+5. **启动入口**：
    - 命令行：``uvicorn app.main:app --host 127.0.0.1 --port 8000``；
    - 模块方式：``python -m app.main``，监听 ``APP_HOST`` / ``APP_PORT``。
 
-后续的请求校验 / 超时 / 限流与会话管理（``app/api/guard.py``、
-``app/api/sessions.py``）在后续服务化任务中扩展。
+简单 UI 与部署脚本属于后续服务化任务。
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from fastapi import FastAPI
 from app.agent.graph import build_graph
 from app.api.chat import router as chat_router
 from app.api.guard import install_guard
+from app.api.sessions import install_sessions, router as sessions_router
 from app.config import Settings, settings
 
 __all__ = ["app", "create_app", "main"]
@@ -57,15 +62,18 @@ def create_app(
     返回
     ----
     FastAPI
-        已注册 ``/health``、``/`` 与 ``/chat`` 路由的应用实例；当前生效配置
-        挂在 ``application.state.settings``，图实例挂在
-        ``application.state.graph``。
+        已注册 ``/health``、``/``、``/chat`` 与会话管理路由的应用实例；当前
+        生效配置挂在 ``application.state.settings``，图实例挂在
+        ``application.state.graph``，会话存储挂在
+        ``application.state.session_store``。
 
     说明
     ----
     - 不在导入或创建应用时访问 LLM / Qdrant / DuckDB 等外部依赖，保证
       ``uvicorn app.main:app`` 在离线环境也能正常启动并响应 ``/health``；
       默认 ``build_graph()`` 只构建本地图结构与 checkpointer；
+    - 图实例先于会话存储创建：会话存储的移除回调需要访问图实例的
+      checkpointer，用于在会话删除 / 过期 / 淘汰时清理对应 thread 状态；
     - 健康检查当前是进程存活检查（liveness），不检查外部依赖可达性；
       依赖就绪检查可在后续运维阶段扩展。
     """
@@ -77,12 +85,14 @@ def create_app(
     )
     # 保存当前生效配置，后续路由 / 依赖注入可直接从 app.state.settings 读取。
     application.state.settings = current_settings
-    # 安装请求守卫：/chat 的 Content-Type/请求体大小校验、按 IP 限流与异常处理。
-    install_guard(application, current_settings)
     # 图实例按应用生命周期复用（checkpointer 在进程内跨请求保留）。
     application.state.graph = (
         graph_factory() if graph_factory is not None else build_graph()
     )
+    # 安装会话存储：会话元数据注册表，并绑定 checkpointer thread 清理回调。
+    install_sessions(application, current_settings)
+    # 安装请求守卫：/chat 的 Content-Type/请求体大小校验、按 IP 限流与异常处理。
+    install_guard(application, current_settings)
 
     @application.get("/health")
     def health() -> dict[str, str]:
@@ -95,15 +105,17 @@ def create_app(
 
     @application.get("/")
     def root() -> dict[str, str]:
-        """根路由：返回服务名与文档 / 健康检查入口。"""
+        """根路由：返回服务名与文档 / 健康检查 / 会话入口。"""
         return {
             "name": current_settings.app_name,
             "docs": "/docs",
             "health": "/health",
+            "sessions": "/sessions",
         }
 
-    # 挂载 /chat SSE 流式路由（app/api/chat.py）。
+    # 挂载 /chat SSE 流式路由（app/api/chat.py）与会话管理路由（app/api/sessions.py）。
     application.include_router(chat_router)
+    application.include_router(sessions_router)
 
     return application
 

@@ -23,7 +23,8 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [x] FastAPI 服务骨架（应用工厂、配置加载、`/health`、uvicorn 启动入口）
 - [x] `/chat` SSE 流式接口（progress / answer / done / error、心跳与超时）
 - [x] 请求守卫（Content-Type/请求体大小校验、按 IP 滑动窗口限流、首次进度前重试、超时预算）
-- [ ] 会话管理、简单 UI（W10）
+- [x] 会话管理（`/sessions` 创建/列表/详情/删除、24h 闲置过期与 1000 上限淘汰、删除联动清理 checkpointer）
+- [ ] 简单 UI（W10）
 
 ## 文档导航
 
@@ -61,7 +62,7 @@ ResearchLens/
 │   ├── data/           # AkShare/巨潮数据接入与 DuckDB
 │   ├── eval/           # 评测：retrieval/ 检索评测与 reports/；e2e/ 端到端金标、runner、Judge、指标与报告
 │   ├── observe/        # 可观测性：Trace、工具审计、Token/成本与 P95 延迟统计（W9）
-│   ├── api/            # FastAPI 路由：/chat SSE 流式接口
+│   ├── api/            # FastAPI 路由与守卫：/chat SSE、/sessions 会话管理、请求守卫（guard）
 │   ├── common/         # 公共参数校验与错误文案
 │   ├── llm.py          # LLM 统一调用封装
 │   ├── mcp_server.py   # 可选 MCP 适配层
@@ -110,6 +111,12 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 curl -N -X POST http://127.0.0.1:8000/chat \
   -H "Content-Type: application/json" \
   -d '{"question": "贵州茅台 2024 年 ROE 是多少？"}'
+
+# 9. 会话管理（会话 ID 即 /chat 的 thread_id；/chat 自动注册的会话同样可查）
+curl -X POST http://127.0.0.1:8000/sessions \
+  -H "Content-Type: application/json" \
+  -d '{"title": "贵州茅台跟踪"}'
+curl http://127.0.0.1:8000/sessions
 ```
 
 > MCP 是可选扩展点：普通运行不需要启动 MCP，也不需要安装 `requirements-mcp.txt`；需要让外部 MCP 客户端调用工具时再安装，见 [docs/mcp.md](docs/mcp.md)。

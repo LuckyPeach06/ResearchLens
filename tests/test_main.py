@@ -47,6 +47,7 @@ def test_module_app_health_and_root():
         "name": settings.app_name,
         "docs": "/docs",
         "health": "/health",
+        "sessions": "/sessions",
     }
 
 

@@ -31,12 +31,14 @@ SSE 协议（线格式统一为 ``event: <name>\\ndata: <json>\\n\\n``）
 3. **答案只在最终状态发送**：``answer`` 节点可能在 verify 失败后重试，
    进度事件只报告 ``answer_length``，最终答案统一从图结束后的
    ``graph.get_state(config).values`` 读取，避免把未校验草稿当最终答案；
-4. **基础校验与请求守卫**：``POST /chat`` 的 ``Content-Type`` / 请求体大小与
-   按客户端 IP 限流由 ``app.api.guard`` 中间件处理（415 / 413 / 429）；
-   question / thread_id 语义校验复用 guard 规则（422）；流式总超时使用 guard
-   ``Deadline``，首次进度前失败按 ``RetryPolicy`` 自动重试；
-5. **当前边界**：本任务不实现逐字 token 流式（delta 事件），也不在流式入口
-   开启 Trace；两者已分别记录为后续扩展任务。
+4. **基础校验、请求守卫与会话记录**：``POST /chat`` 的 ``Content-Type`` /
+   请求体大小与按客户端 IP 限流由 ``app.api.guard`` 中间件处理（415 / 413 /
+   429）；question / thread_id 语义校验复用 guard 规则（422）；流式总超时
+   使用 guard ``Deadline``，首次进度前失败按 ``RetryPolicy`` 自动重试；
+   进入路由后调用会话存储 ``ensure`` 注册或续聊会话（``thread_id`` 即
+   ``session_id``），SSE 事件格式保持不变；
+5. **当前边界**：不实现逐字 token 流式（delta 事件），也不在流式入口开启
+   Trace；两者已分别记录为后续扩展任务。
 """
 
 from __future__ import annotations
@@ -47,7 +49,6 @@ import logging
 import threading
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
-from uuid import uuid4
 
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
@@ -61,6 +62,9 @@ from app.api.guard import (
     validate_question_text,
     validate_thread_id_text,
 )
+# generate_thread_id 由会话模块统一维护（session_id 与 thread_id 同值），
+# 此处重新导出以保持 ``app.api.chat.generate_thread_id`` 的兼容入口。
+from app.api.sessions import generate_thread_id, get_session_store
 from app.config import Settings, settings
 
 logger = logging.getLogger(__name__)
@@ -111,7 +115,9 @@ class ChatRequest(BaseModel):
         用户问题；去除首尾空白后必须非空，最大长度 2000 字符。
     thread_id:
         可选的会话 ID；不传时由服务端生成 ``chat-<12位十六进制>`` 并在
-        ``start`` 事件中返回；显式传入时必须是非空字符串，最长 128 字符。
+        ``start`` 事件中返回；显式传入时必须是非空字符串，最长 128 字符，
+        且只允许字母、数字、下划线与连字符。首次使用的 ``thread_id`` 会
+        自动注册为会话，后续相同 ``thread_id`` 续聊同一会话。
     """
 
     question: str = Field(min_length=1, max_length=MAX_QUESTION_LENGTH)
@@ -132,11 +138,6 @@ class ChatRequest(BaseModel):
     def _validate_thread_id(cls, value: str | None) -> str | None:
         """复用请求守卫的 thread_id 白名单校验规则。"""
         return validate_thread_id_text(value)
-
-
-def generate_thread_id() -> str:
-    """生成一个临时的会话 ID（``chat-`` + 12 位随机十六进制）。"""
-    return f"chat-{uuid4().hex[:12]}"
 
 
 # ---------------------------------------------------------------------------
@@ -761,10 +762,20 @@ async def chat_stream(
     ----
     StreamingResponse
         ``text/event-stream`` 流式响应；事件格式见模块顶部说明。
+
+    说明
+    ----
+    - 在返回流式响应前调用会话存储 ``ensure``：新 ``thread_id`` 自动注册
+      会话，已有 ``thread_id`` 刷新活跃时间、递增轮次并更新最近问题；
+    - 会话存储未安装（独立使用路由的测试场景）时跳过会话记录，其余流程
+      保持不变。
     """
     chat_settings = _get_chat_settings(request)
     graph = get_graph(request)
     thread_id = payload.thread_id or generate_thread_id()
+    session_store = get_session_store(request)
+    if session_store is not None:
+        session_store.ensure(thread_id, question=payload.question)
     retry_policy = RetryPolicy(
         max_retries=getattr(chat_settings, "api_max_retries", 0),
         backoff_seconds=getattr(
