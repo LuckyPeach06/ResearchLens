@@ -15,28 +15,39 @@ checkpointer 清理）以及 `/ui` 纯文本聊天页面。逐字 Token 流式�
 - 配置定义：[`app/config.py`](../app/config.py)
 - 环境变量示例：[`.env.example`](../.env.example)
 - 认证与管理：[`app/api/auth.py`](../app/api/auth.py)、[`app/api/admin.py`](../app/api/admin.py)、[`app/storage/app_db.py`](../app/storage/app_db.py)
-- 测试：[`tests/test_main.py`](../tests/test_main.py)、[`tests/test_chat.py`](../tests/test_chat.py)、[`tests/test_api_guard.py`](../tests/test_api_guard.py)、[`tests/test_sessions.py`](../tests/test_sessions.py)、[`tests/test_auth.py`](../tests/test_auth.py)、[`tests/test_ui.py`](../tests/test_ui.py)
+- 年报原文与下载：[`app/api/reports.py`](../app/api/reports.py)
+- 测试：[`tests/test_main.py`](../tests/test_main.py)、[`tests/test_chat.py`](../tests/test_chat.py)、[`tests/test_api_guard.py`](../tests/test_api_guard.py)、[`tests/test_sessions.py`](../tests/test_sessions.py)、[`tests/test_auth.py`](../tests/test_auth.py)、[`tests/test_reports.py`](../tests/test_reports.py)、[`tests/test_ui.py`](../tests/test_ui.py)
 
 ## 1. 启动方式
 
-依赖与配置准备完成后（见根目录 `README.md` 的「快速开始」），有两种启动方式：
+依赖与配置准备完成后（见根目录 `README.md` 的「快速开始」），有三种启动方式：
 
 ```bash
-# 方式一：uvicorn 直接加载模块级 app（推荐）
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+# 方式一：项目启动脚本（推荐，Git Bash / Linux / macOS）
+bash scripts/run.sh --setup     # 首次创建 .venv 并安装依赖
+bash scripts/run.sh --check     # 仅检查环境
+bash scripts/run.sh             # 启动服务，默认 127.0.0.1:8000
+bash scripts/run.sh --reload --port 8080
 
+# 方式二：uvicorn 直接加载模块级 app（Windows PowerShell 等环境常用）
+uvicorn app.main:app --host 127.0.0.1 --port 8000
 # 开发时可加 --reload
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 
-# 方式二：python 模块入口，监听 APP_HOST / APP_PORT 配置
+# 方式三：python 模块入口，监听 APP_HOST / APP_PORT 配置
 python -m app.main
 ```
 
+- `scripts/run.sh` 自动定位项目根目录，优先使用 `.venv` 中的 Python；缺少 `.env`
+  时会从 `.env.example` 复制并提示；`--host/--port` 未传时读取 `.env` 的
+  `APP_HOST/APP_PORT`，未配置默认 `127.0.0.1:8000`；
 - `uvicorn app.main:app` 直接使用模块级 `app = create_app()`；
 - `python -m app.main` 调用 `main()`，从 `settings.app_host` / `settings.app_port`
   读取监听地址与端口（默认 `127.0.0.1:8000`）；
 - 应用创建过程**不访问** LLM、Qdrant、Embedding 或 DuckDB，因此无密钥 / 离线
-  环境也能启动并响应 `/health`；调用 `/chat` 时才会执行真实工作流。
+  环境也能启动并响应 `/health` 与 `/ui`；调用 `/chat` 时才会执行真实工作流；
+- 首次打开 `/ui` 需注册/登录账号（数据保存在 `APP_DB_PATH`，默认 `data/app_state.db`），
+  第一个注册的用户自动成为管理员。
 
 ## 2. 配置加载
 
@@ -336,6 +347,10 @@ checkpointer 中的一个 thread，同一会话多轮请求复用消息历史与
 - `messages`（仅详情）：按时间顺序的 `{"role", "content"}` 列表，
   `HumanMessage → user`、`AIMessage → assistant`、`SystemMessage → system`、
   `ToolMessage → tool`，其他类型为 `other`；内容块列表会拼接为纯文本。
+  助手消息还会保存并返回当轮的 `citations / intent / direct_reply /
+  verify_passed / retry_count`（保存在 `state_json` 每条消息的 `meta` 中，
+  升级前的老会话会从答案正文的参考引用段解析恢复 `citations`），
+  因此重新登录后打开历史会话仍可点击参考文献、正文 `[n]` 查看原文并下载 PDF。
 
 #### 请求示例
 
@@ -408,7 +423,21 @@ curl -N -X POST http://127.0.0.1:8000/chat \
 | `PATCH` | `/admin/users/{user_id}` | 修改用户名或重置密码，body 至少提供 `username` 或 `password` |
 | `DELETE` | `/admin/users/{user_id}` | 删除用户（级联删除其令牌与会话）；不能删除当前登录账号 |
 
-### 4.7 `/ui` 聊天页面
+### 4.7 年报原文与 PDF 下载（`/reports`）
+
+`app/api/reports.py` 只读本机 `data/chunks` 与 `data/pdfs` 数据，不访问外部网络；三个接口均需登录（未登录返回 401）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/reports/{doc_id}/pages/{page}` | 返回该页原文：`doc_id / title / company_name / report_year / page / page_count / section / chunks[{chunk_index, section, text}] / has_prev / has_next / prev_page / next_page`；`doc_id` 仅数字、`page` 为正整数，找不到返回 404 `source_not_found` |
+| `GET` | `/reports/{doc_id}/pages/{page}/image` | 用 pypdfium2 将 PDF 对应页渲染为 PNG 原页图片（地图、复杂表格等页面保真展示）；页码越界返回 404 |
+| `GET` | `/reports/{doc_id}/file` | 返回 PDF，`Content-Disposition: inline`（浏览器新标签预览） |
+| `GET` | `/reports/{doc_id}/download` | 返回 PDF，`Content-Disposition: attachment`，文件名为年报标题（如 `中国神华2025年度报告.pdf`）；不存在返回 404 `report_not_found` |
+
+- 上一页 / 下一页按切块数据中实际存在的相邻页计算（缺失页自动跳过）；
+- `/ui` 中正文 `[n]` 角标与底部「参考引用」主文字为蓝色链接，点击在当前页弹出 `#source-modal` 原文悬浮弹窗（默认展示「原页图片」，可切换「提取文本」，支持 60%~200% 缩放、滚动、上一页/下一页、`Esc`/遮罩/`×` 关闭，不改变页面 URL）；引用下方按 `doc_id` 去重提供「下载 PDF」蓝色链接。
+
+### 4.8 `/ui` 聊天页面
 
 `/ui` 是一个纯文本聊天页面，参考 DeepSeek / ChatGPT / Claude 等 AI 网页版的简洁
 两态布局；由 `app/api/ui.py` 返回 HTML，所有 CSS / JS / 图标都在 `/ui/static/`
@@ -465,7 +494,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 页面本身不访问 LLM / Qdrant / DuckDB，离线也能打开并加载会话列表；发送问题后
 才会执行真实工作流（需要外部服务可用）。
 
-### 4.8 `/docs` 与 `/openapi.json`
+### 4.9 `/docs` 与 `/openapi.json`
 
 FastAPI 自动提供 Swagger UI（`/docs`）与 OpenAPI 描述（`/openapi.json`），
 标题与版本来自配置中的 `app_name` / `app_version`，`/health`、`/`、`/chat`
