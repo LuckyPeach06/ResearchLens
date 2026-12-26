@@ -1180,5 +1180,219 @@
     "known_gap": false,
     "expected_behavior": "answer",
     "notes": "多公司对比已支持：parse_params 将 get_financials/calc_metrics 按公司展开并各自填充 code，retrieve 按公司循环检索合并；标准答案由本地 DuckDB 2025-12-31 指标计算。"
+  },
+  {
+    "id": "e21",
+    "category": "回测",
+    "subcategory": "动量因子回测与沪深300对比",
+    "difficulty": "medium",
+    "question": "按动量因子每月选前 3 只股票回测 2023 年到 2026 年，并和沪深300对比。",
+    "expected_intent": "backtest",
+    "expected_codes": [
+      "000858",
+      "300750",
+      "600519",
+      "600887",
+      "600900",
+      "601012",
+      "601088",
+      "601899",
+      "688981"
+    ],
+    "expected_periods": [
+      "2026-12-11"
+    ],
+    "reference_answer": "按动量因子每月选前 3 只股票等权持有，回测区间 2023-01-03 至 2026-12-11，单边交易成本 0.1%，财报披露滞后 90 天。策略期末净值 1.2530，总收益率 25.30%，年化收益率 6.13%，年化波动率 25.40%，最大回撤 27.57%，Sharpe 比率 0.3596。同期沪深300基准期末净值 1.0262，总收益率 2.62%，年化收益率 0.68%，最大回撤 24.80%，Sharpe 比率 0.1260；策略超额收益约 22.68 个百分点。2023 年 1 月至 4 月因动量需要 61 个交易日历史而空仓。历史回测结果不代表未来表现。",
+    "key_points": [
+      "回测区间 2023-01-03 至 2026-12-11，月度调仓，前 3 只等权，单边交易成本 0.1%",
+      "策略期末净值 1.2530，总收益率 25.30%，年化收益率 6.13%",
+      "策略最大回撤 27.57%，Sharpe 比率 0.3596",
+      "沪深300基准总收益率 2.62%，最大回撤 24.80%，Sharpe 比率 0.1260",
+      "超额收益约 22.68 个百分点",
+      "前 4 次调仓因动量历史不足空仓",
+      "历史回测不代表未来表现"
+    ],
+    "expected_numbers": [
+      {
+        "label": "策略期末净值",
+        "value": 1.253,
+        "unit": "净值",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "策略总收益率",
+        "value": 25.3,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "策略年化收益率",
+        "value": 6.13,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "策略最大回撤",
+        "value": 27.57,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "策略Sharpe",
+        "value": 0.3596,
+        "unit": "无",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "沪深300总收益率",
+        "value": 2.62,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "沪深300最大回撤",
+        "value": 24.8,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "超额收益",
+        "value": 22.68,
+        "unit": "个百分点",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [],
+    "citation_required": false,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "由 run_factor_backtest(factor='momentum', top_n=3) 在本地 DuckDB 计算：start_date=2023-01-01/end_date=2026-12-31 对齐为 2023-01-03~2026-12-11；沪深300基准来自 index_daily 表；不要求引用。"
+  },
+  {
+    "id": "e22",
+    "category": "回测",
+    "subcategory": "价值因子回测与沪深300对比",
+    "difficulty": "medium",
+    "question": "按价值因子每月选前 3 只股票回测，并对比沪深300。",
+    "expected_intent": "backtest",
+    "expected_codes": [
+      "000858",
+      "300750",
+      "600519",
+      "600887",
+      "600900",
+      "601012",
+      "601088",
+      "601899",
+      "688981"
+    ],
+    "expected_periods": [
+      "2026-12-11"
+    ],
+    "reference_answer": "按价值因子每月选前 3 只股票等权持有，未指定日期时回测区间为本地全部交易日 2023-01-03 至 2026-12-11，单边交易成本 0.1%，财报披露滞后 90 天。策略期末净值 2.4770，总收益率 147.70%，年化收益率 27.04%，年化波动率 24.48%，最大回撤 16.88%，Sharpe 比率 1.0991。同期沪深300基准总收益率 2.62%，最大回撤 24.80%，Sharpe 比率 0.1260；策略超额收益约 145.08 个百分点。2023 年 1 月至 3 月因财报披露滞后窗口未满足而空仓。历史回测结果不代表未来表现。",
+    "key_points": [
+      "未指定日期时覆盖 2023-01-03 至 2026-12-11，前 3 只等权，单边交易成本 0.1%",
+      "策略期末净值 2.4770，总收益率 147.70%，年化收益率 27.04%",
+      "策略最大回撤 16.88%，Sharpe 比率 1.0991",
+      "沪深300基准总收益率 2.62%，超额收益约 145.08 个百分点",
+      "前 3 次调仓因财报滞后/因子不可用空仓",
+      "历史回测不代表未来表现"
+    ],
+    "expected_numbers": [
+      {
+        "label": "策略期末净值",
+        "value": 2.477,
+        "unit": "净值",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "策略总收益率",
+        "value": 147.7,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "策略年化收益率",
+        "value": 27.04,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "策略最大回撤",
+        "value": 16.88,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "策略Sharpe",
+        "value": 1.0991,
+        "unit": "无",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "沪深300总收益率",
+        "value": 2.62,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "超额收益",
+        "value": 145.08,
+        "unit": "个百分点",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [],
+    "citation_required": false,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "由 run_factor_backtest(factor='value', top_n=3) 在本地 DuckDB 计算；未指定日期时使用本地全量交易日；沪深300基准来自 index_daily 表；不要求引用。"
+  },
+  {
+    "id": "e23",
+    "category": "回测",
+    "subcategory": "单公司多因子查询",
+    "difficulty": "easy",
+    "question": "贵州茅台 2025 年的动量、价值和质量因子分别是多少？",
+    "expected_intent": "backtest",
+    "expected_codes": [
+      "600519"
+    ],
+    "expected_periods": [
+      "2025-12-31"
+    ],
+    "reference_answer": "贵州茅台（600519）2025-12-31 的动量因子为 -0.0463（约 -4.63%，公式 latest_close / base_close - 1）；价值因子为 0.0948（公式 (ttm_net_profit / market_cap + equity / market_cap) / 2）；质量因子为 0.3365（约 33.65%，公式 ttm_net_profit / equity）。",
+    "key_points": [
+      "基准日 2025-12-31",
+      "动量因子约 -4.63%",
+      "价值因子约 0.0948",
+      "质量因子约 33.65%",
+      "说明三个因子的公式"
+    ],
+    "expected_numbers": [
+      {
+        "label": "动量因子",
+        "value": -4.63,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "价值因子",
+        "value": 0.0948,
+        "unit": "无",
+        "tolerance_relative": 0.01
+      },
+      {
+        "label": "质量因子",
+        "value": 33.65,
+        "unit": "%",
+        "tolerance_relative": 0.01
+      }
+    ],
+    "reference_citations": [],
+    "citation_required": false,
+    "known_gap": false,
+    "expected_behavior": "answer",
+    "notes": "由 calc_factors('600519', as_of='2025-12-31', factors=['momentum','value','quality']) 在本地 DuckDB 计算；质量因子为 TTM ROE，按百分数展示；不要求引用。"
   }
 ]

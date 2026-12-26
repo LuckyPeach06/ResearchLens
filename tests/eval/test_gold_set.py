@@ -2,11 +2,12 @@
 
 纯离线结构与本地数据一致性检查，不访问网络、不调用 LLM：
 
-1. 20 条记录、ID 唯一且为 e01~e20、四类各 5 条；
+1. 23 条记录、ID 唯一且为 e01~e23（原 20 题 + 回测 3 题）；
 2. 必需字段类型、枚举值、数值有限性与容差合法性；
 3. 公司代码属于股票池、引用元数据格式合法；
-4. 公告题必须要求引用，选股题不要求引用；known_gap 当前为 0 条（若出现必须属于对比题）；
-5. 本地 data/chunks 存在时校验所有 reference_citations 都能在 chunk 元数据定位。
+4. 公告题必须要求引用，选股/回测题不要求引用；known_gap 当前为 0 条（若出现必须属于对比题）；
+5. 本地 data/chunks 存在时校验所有 reference_citations 都能在 chunk 元数据定位；
+6. 回测/因子题经 planner + parse_params 得到预期工具与参数。
 """
 
 from __future__ import annotations
@@ -19,14 +20,23 @@ from typing import Any
 
 import pytest
 
+from app.agent.nodes.params import parse_params
+from app.agent.nodes.planner import plan
 from app.data.pool import POOL_BY_CODE
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLD_SET_PATH = ROOT / "app" / "eval" / "e2e" / "gold_set.json"
 CHUNKS_DIR = ROOT / "data" / "chunks"
 
-CATEGORIES = ("诊股", "选股", "公告", "对比")
-INTENTS = {"fact", "analyze", "screen", "compare"}
+CATEGORIES = ("诊股", "选股", "公告", "对比", "回测")
+EXPECTED_CATEGORY_COUNTS = {
+    "诊股": 5,
+    "选股": 5,
+    "公告": 5,
+    "对比": 5,
+    "回测": 3,
+}
+INTENTS = {"fact", "analyze", "screen", "compare", "backtest"}
 DIFFICULTIES = {"easy", "medium", "hard"}
 BEHAVIORS = {"answer", "degrade"}
 CATEGORY_INTENTS = {
@@ -34,6 +44,7 @@ CATEGORY_INTENTS = {
     "选股": "screen",
     "公告": "fact",
     "对比": "compare",
+    "回测": "backtest",
 }
 REQUIRED_FIELDS = (
     "id",
@@ -70,17 +81,17 @@ def gold_set() -> list[dict[str, Any]]:
     return load_gold_set()
 
 
-def test_gold_set_has_20_entries_with_balanced_categories(gold_set):
-    """金标集恰好 20 条，ID 为 e01~e20，四类各 5 条。"""
-    assert len(gold_set) == 20
+def test_gold_set_has_23_entries_with_balanced_categories(gold_set):
+    """金标集恰好 23 条，ID 为 e01~e23，五类题数为 5/5/5/5/3。"""
+    assert len(gold_set) == 23
 
     ids = sorted(item.get("id") for item in gold_set)
-    assert ids == [f"e{index:02d}" for index in range(1, 21)]
+    assert ids == [f"e{index:02d}" for index in range(1, 24)]
 
     counts = {category: 0 for category in CATEGORIES}
     for item in gold_set:
         counts[item.get("category")] = counts.get(item.get("category"), 0) + 1
-    assert counts == {category: 5 for category in CATEGORIES}
+    assert counts == EXPECTED_CATEGORY_COUNTS
 
 
 def test_entries_have_required_fields_and_valid_types(gold_set):
@@ -163,6 +174,9 @@ def test_category_contracts_and_citation_rules(gold_set):
         if category == "选股":
             assert item["citation_required"] is False, item_id
             assert item["expected_codes"], item_id
+        if category == "回测":
+            assert item["citation_required"] is False, item_id
+            assert item["expected_codes"], item_id
         if item["known_gap"]:
             known_gap_ids.append(item_id)
             assert category == "对比", item_id
@@ -198,3 +212,58 @@ def test_reference_citations_exist_in_local_chunks(gold_set):
                 missing.append((item["id"], citation["doc_id"], citation["page"]))
 
     assert missing == [], f"以下引用页在本地 chunks 中不存在：{missing}"
+
+
+@pytest.mark.parametrize(
+    ("case_id", "expected_tool", "expected_args"),
+    [
+        (
+            "e21",
+            "run_factor_backtest",
+            {
+                "factor": "momentum",
+                "top_n": 3,
+                "start_date": "2023-01-01",
+                "end_date": "2026-12-31",
+            },
+        ),
+        (
+            "e22",
+            "run_factor_backtest",
+            {"factor": "value", "top_n": 3},
+        ),
+        (
+            "e23",
+            "calc_factors",
+            {
+                "code": "600519",
+                "factors": ["momentum", "value", "quality"],
+                "as_of": "2025-12-31",
+            },
+        ),
+    ],
+)
+def test_backtest_cases_parse_expected_tool_args(
+    gold_set,
+    case_id,
+    expected_tool,
+    expected_args,
+):
+    """回测/因子题经 planner + parse_params 得到预期工具与参数。"""
+    case = next(item for item in gold_set if item["id"] == case_id)
+    planned = plan(
+        {"intent": "backtest", "question": case["question"]}
+    )["plan"]
+    parsed = parse_params(
+        {
+            "intent": "backtest",
+            "question": case["question"],
+            "plan": planned,
+        }
+    )["plan"]
+
+    act_steps = [step for step in parsed if step.get("step") == "act"]
+    assert len(act_steps) == 1
+    assert act_steps[0]["tool"] == expected_tool
+    assert act_steps[0]["args"] == expected_args
+    assert all(step.get("step") != "retrieve" for step in parsed)

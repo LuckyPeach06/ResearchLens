@@ -133,13 +133,13 @@ def write_gold_set(path: Path, cases: list[Any]) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def test_load_gold_set_reads_default_20_cases() -> None:
-    """默认金标集可读取，包含 20 条且首条为 e01。"""
+def test_load_gold_set_reads_default_23_cases() -> None:
+    """默认金标集可读取，包含 23 条且首条为 e01、末条为 e23。"""
     cases = load_gold_set()
 
-    assert len(cases) == 20
+    assert len(cases) == 23
     assert cases[0]["id"] == "e01"
-    assert cases[-1]["id"] == "e20"
+    assert cases[-1]["id"] == "e23"
     assert all(isinstance(case["question"], str) and case["question"] for case in cases)
 
 
