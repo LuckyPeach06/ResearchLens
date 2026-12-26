@@ -6,6 +6,7 @@
 |---|---|
 | `run.sh` | 一键启动脚本（Git Bash / Linux / macOS）：`--setup` 创建 `.venv` 并安装依赖、`--check` 检查环境、`--reload` 热重载、`--host/--port` 指定监听地址；默认启动 FastAPI 服务并自动从 `.env.example` 复制缺失的 `.env` |
 | `download_data.py` | 批量下载行情与财务，写 `stock` / `price_daily` / `financial_report`，并写 `logs.data_load_log` |
+| `download_index.py` | 补录/增量下载基准指数（默认沪深300 `000300`）日线，写 `index_daily` |
 | `check_data.py` | 数据质检：会计恒等式、毛利率硬区间、负毛利提示 |
 | `backfill_stock_info.py` | 补齐 `stock` 缺失字段：交易所上市日期、财报总股本、股票池名称/行业 |
 | `download_disclosure.py` | 下载单份公告 PDF，校验文件并写同名 JSON 元数据；支持补充公司简称、年报年度 |
@@ -18,6 +19,7 @@
 
 ```bash
 python scripts/download_data.py --skip-eastmoney
+python scripts/download_index.py --index-code 000300 --end 20261211
 python scripts/check_data.py
 python scripts/backfill_stock_info.py --all
 python scripts/build_chunks.py
@@ -100,6 +102,19 @@ python -m app.observe.latency summary
 | `--db` | DuckDB 路径，默认 `data/research_lens.duckdb` |
 | `--sleep` | 每只股票请求间隔秒数 |
 | `--skip-eastmoney` | 跳过东财股票信息接口 |
+
+### download_index.py
+
+| 参数 | 说明 |
+|---|---|
+| `--index-code` | 6 位指数代码，默认 `000300`（沪深300）；支持 `000` 开头上交所指数与 `399` 开头深交所指数 |
+| `--start` | 无本地数据或 `--full` 时的起始日期 `YYYYMMDD`，默认 `20230101` |
+| `--end` | 截止日期 `YYYYMMDD`，不传则使用今天 |
+| `--db` | DuckDB 路径，默认 `data/research_lens.duckdb` |
+| `--full` | 忽略本地已有数据，从 `--start` 全量重抓（幂等 upsert） |
+
+增量口径：本地已有该指数数据时，自动从最后交易日的下一天开始抓取；已最新时跳过请求。
+退出码：`0` 成功或无需抓取，`1` 抓取/写入失败，`2` 参数或数据库初始化失败。
 
 ### check_data.py
 

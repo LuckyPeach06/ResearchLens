@@ -1,8 +1,9 @@
 """DuckDB 连接与表结构定义。
 
-三张数据表的分工：
+四张数据表的分工：
 - stock：公司静态信息（代码、名称、行业、上市日、总股本）
-- price_daily：日线行情（不复权价格）
+- price_daily：股票日线行情（不复权价格）
+- index_daily：指数日线行情（如沪深300，用于回测基准对比）
 - financial_report：财报原始科目（报告期口径）
 
 另有四张运行日志 / 可观测表（均位于 logs schema）：
@@ -67,7 +68,31 @@ COMMENT ON COLUMN price_daily.close IS '收盘价';
 COMMENT ON COLUMN price_daily.volume IS '成交量';
 COMMENT ON COLUMN price_daily.amount IS '成交额';
 
--- 3. 财务报表汇总表
+-- 3. 指数日线行情表
+-- 与股票行情表分开存放：指数不属于股票池，不能进入 stock / 因子计算，
+-- 仅用于回测基准对比与市场收益参考。
+CREATE TABLE IF NOT EXISTS index_daily (
+    index_code VARCHAR NOT NULL,
+    trade_date DATE NOT NULL,
+    open DOUBLE,
+    high DOUBLE,
+    low DOUBLE,
+    close DOUBLE,
+    volume BIGINT,
+    amount DOUBLE,
+    PRIMARY KEY (index_code, trade_date)
+);
+COMMENT ON TABLE index_daily IS '指数日线行情表';
+COMMENT ON COLUMN index_daily.index_code IS '指数代码，如 000300（沪深300）';
+COMMENT ON COLUMN index_daily.trade_date IS '交易日期';
+COMMENT ON COLUMN index_daily.open IS '开盘价';
+COMMENT ON COLUMN index_daily.high IS '最高价';
+COMMENT ON COLUMN index_daily.low IS '最低价';
+COMMENT ON COLUMN index_daily.close IS '收盘价';
+COMMENT ON COLUMN index_daily.volume IS '成交量（股）';
+COMMENT ON COLUMN index_daily.amount IS '成交额（元）';
+
+-- 4. 财务报表汇总表
 CREATE TABLE IF NOT EXISTS financial_report (
     code VARCHAR NOT NULL,
     period DATE NOT NULL,
@@ -99,7 +124,7 @@ COMMENT ON COLUMN financial_report.operating_cash_flow IS '经营活动产生的
 COMMENT ON COLUMN financial_report.gross_profit IS '毛利润';
 COMMENT ON COLUMN financial_report.total_shares IS '期末总股本';
 
--- 4. 数据加载运行日志表（logs schema）
+-- 5. 数据加载运行日志表（logs schema）
 -- 追加写，不设主键：同一次加载允许重跑，日志保留每次运行记录。
 CREATE SCHEMA IF NOT EXISTS logs;
 CREATE TABLE IF NOT EXISTS logs.data_load_log (
@@ -253,10 +278,10 @@ COMMENT ON COLUMN logs.llm_usage.latency_ms IS 'LLM 调用耗时（毫秒）';
 COMMENT ON COLUMN logs.llm_usage.created_at IS '记录写入时间';
 """
 
-# reset_schema 只清理三张业务数据表；
+# reset_schema 只清理四张业务数据表（含指数行情表）；
 # logs.data_load_log / logs.trace_run / logs.trace_span / logs.llm_usage 不在
 # 此列，历史日志、Trace 与用量记录会保留。
-TABLES = ("financial_report", "price_daily", "stock")
+TABLES = ("financial_report", "index_daily", "price_daily", "stock")
 
 def connect(db_path: str | Path | None = None) -> duckdb.DuckDBPyConnection:
     """连接 DuckDB；默认使用 data/research_lens.duckdb"""
@@ -385,10 +410,10 @@ def ensure_usage_schema(conn: duckdb.DuckDBPyConnection) -> None:
 
 
 def init_schema(conn: duckdb.DuckDBPyConnection) -> None:
-    """初始化三张业务数据表、加载日志表、Trace 表与 LLM 用量表（幂等建表）。
+    """初始化四张业务数据表、加载日志表、Trace 表与 LLM 用量表（幂等建表）。
 
     创建内容：
-    - main schema 下的 stock / price_daily / financial_report；
+    - main schema 下的 stock / price_daily / index_daily / financial_report；
     - logs schema 下的 data_load_log / trace_run / trace_span / llm_usage。
 
     逐条执行 DDL：见 ``_execute_ddl_script``。
@@ -399,9 +424,9 @@ def init_schema(conn: duckdb.DuckDBPyConnection) -> None:
 
 
 def reset_schema(conn: duckdb.DuckDBPyConnection) -> None:
-    """清空并重建三张业务数据表（危险操作，仅用于初始化/重下全量数据）。
+    """清空并重建四张业务数据表（危险操作，仅用于初始化/重下全量数据）。
 
-    只删除 TABLES 中的三张业务数据表；
+    只删除 TABLES 中的四张业务数据表；
     logs.data_load_log / logs.trace_run / logs.trace_span / logs.llm_usage
     不在 TABLES 中，历史加载日志、Trace 与用量记录会保留。
     """

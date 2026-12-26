@@ -34,7 +34,7 @@ Trace 解决的问题：一次请求经过了哪些节点、每个节点和工�
    产生 Trace 与 LLM 用量数据。
 2. **主库 `logs` schema 存储**：Trace / 用量表与 `logs.data_load_log` 放在同一个
    `data/research_lens.duckdb` 的 `logs` schema 中；`reset_schema()` 只重建
-   `main` 下的三张业务表，不删除 `logs` 下的日志、Trace 与用量记录。
+   `main` 下的四张业务表，不删除 `logs` 下的日志、Trace 与用量记录。
 3. **旁路观测**：Trace / 用量记录或持久化失败不能改变业务结果。工具 guard 的
    tool span 记录失败会被忽略；LLM 用量记录失败只写 warning；Trace 会话退出时
    持久化失败只写 logger warning，不覆盖正常返回值或原始异常。

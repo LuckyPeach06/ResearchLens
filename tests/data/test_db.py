@@ -16,7 +16,12 @@ def test_init_schema_creates_tables(tmp_path):
     conn = connect(tmp_path / "test.duckdb")
     init_schema(conn)
     tables = {row[0] for row in conn.execute("SHOW TABLES").fetchall()}
-    assert tables == {"stock", "price_daily", "financial_report"}
+    assert tables == {
+        "stock",
+        "price_daily",
+        "index_daily",
+        "financial_report",
+    }
     conn.close()
 
 def test_init_schema_repeat(tmp_path):
@@ -24,7 +29,12 @@ def test_init_schema_repeat(tmp_path):
     init_schema(conn)
     init_schema(conn)
     tables = {row[0] for row in conn.execute("SHOW TABLES").fetchall()}
-    assert tables == {"stock", "price_daily", "financial_report"}
+    assert tables == {
+        "stock",
+        "price_daily",
+        "index_daily",
+        "financial_report",
+    }
     conn.close()
 
 
@@ -43,13 +53,20 @@ def test_reset_schema(tmp_path):
     conn.execute(INSEART_SCHEMA)
     # 校验数据是否插入成功
     assert conn.execute("SELECT COUNT(*) FROM stock").fetchone()[0] == 4
+    conn.execute(
+        "INSERT INTO index_daily (index_code, trade_date, close) VALUES "
+        "('000300', DATE '2024-01-02', 3400.0)"
+    )
+    assert conn.execute("SELECT COUNT(*) FROM index_daily").fetchone()[0] == 1
 
     reset_schema(conn)
     # 验证表结构依然存在
     tables = {row[0] for row in conn.execute("SHOW TABLES").fetchall()}
-    assert "stock" in tables 
+    assert "stock" in tables
+    assert "index_daily" in tables
     # 校验数据行数是否为0
     assert conn.execute("SELECT COUNT(*) FROM stock").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM index_daily").fetchone()[0] == 0
 
     conn.close()
 

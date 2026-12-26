@@ -27,6 +27,44 @@ df = ak.stock_zh_a_hist_em(
 
 已验证：600519 返回 218 行（2026 年）。
 
+### 指数行情（沪深300）
+
+> 注：以上 `stock_zh_a_hist_em` 为早期探测记录；当前生产股票行情走腾讯
+> `ak.stock_zh_a_hist_tx`（`app/data/prices.py`），指数行情同样走腾讯源。
+
+回测基准使用沪深300（指数代码 `000300`，腾讯代码 `sh000300`），
+通过 `app/data/index_prices.py` 抓取并写入独立表 `index_daily`：
+
+```python
+df = ak.index_zh_daily_tx(
+    symbol="sh000300",
+    start_date="20230101",
+    end_date="20261211",
+)
+```
+
+- 原始字段：`date / open / close / high / low / volume / turnover / amount`；
+- 入库字段：`index_code / trade_date / open / high / low / close / volume / amount`，
+  主键 `(index_code, trade_date)`，按主键幂等 upsert；
+- 单位：`volume` 为股，`amount` 为元；不保存 `turnover`（指数换手率）；
+- 当前本地已补录 `2023-01-03 ~ 2026-12-11` 共 955 个交易日，与
+  `price_daily` 交易日历完全对齐（缺失 0 天、多余 0 天）；
+- 指数表与 `stock` / `price_daily` 隔离，不进入股票池和因子计算；
+- 东方财富指数接口（`index_zh_hist_em`）在当前本地环境被限流，不作为数据源。
+
+补录与增量命令：
+
+```bash
+# 首次补录（本地无数据时从 20230101 开始）
+python scripts/download_index.py --index-code 000300 --end 20261211
+
+# 后续增量：自动从本地最新交易日的下一天开始，已最新则跳过
+python scripts/download_index.py
+
+# 忽略本地数据，从 --start 全量重抓（幂等 upsert）
+python scripts/download_index.py --full
+```
+
 ### 财务数据
 
 AkShare `1.20.70` 的正确签名：

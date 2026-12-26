@@ -31,6 +31,7 @@ data/research_lens.duckdb
 ├── main
 │   ├── stock
 │   ├── price_daily
+│   ├── index_daily
 │   └── financial_report
 └── logs
     └── data_load_log
@@ -39,7 +40,7 @@ data/research_lens.duckdb
 设计原因：
 
 - 逻辑隔离：日志不混在 `main` 的业务表里；
-- `reset_schema()` 只清 `main` 三张业务数据表，日志保留；
+- `reset_schema()` 只清 `main` 四张业务数据表，日志保留；
 - 跨表查询方便：可以直接 `main.stock JOIN logs.data_load_log`；
 - 当前数据量小，不需要单独日志数据库；未来日志量很大时再拆。
 
