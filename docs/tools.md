@@ -20,6 +20,7 @@
 | `get_financials` | `app/tools/financials.py` | 查询单只股票最近 N 期财务原始科目 | 本地 DuckDB | 10 秒 |
 | `calc_metrics` | `app/tools/metrics.py` | 计算单只股票单期六项财务/估值指标 | 本地 DuckDB | 10 秒 |
 | `screen_stocks` | `app/tools/screener.py` | 按财务/估值条件筛选股票 | 本地 DuckDB | 10 秒 |
+| `calc_factors` / `calc_factor_panel` | `app/tools/factors.py` | 计算单股票 / 横截面动量、价值、质量因子 | 本地 DuckDB | 10 秒 |
 | `search_disclosures` | `app/tools/disclosures.py` | 检索带页码的公告/年报片段 | Qdrant、BM25、DashScope Embedding/Rerank | 30 秒 |
 | `export_excel` | `app/tools/export.py` | 把筛选/财务/指标结果导出为 `.xlsx` | openpyxl、本地文件系统 | 30 秒 |
 
@@ -358,6 +359,37 @@ export_excel(
   并将 IO 错误包装为 `RuntimeError`；
 - 返回导出文件的绝对路径字符串。
 
+### 3.6 `calc_factors` / `calc_factor_panel`（因子计算）
+
+`app/tools/factors.py` 基于 `price_daily`、`financial_report`、`stock` 实时计算三类风格因子（数值越大越符合该风格，便于后续排序选股）：
+
+| 因子 | 定义 | 方向 |
+|---|---|---|
+| `momentum`（动量） | `latest_close / base_close - 1`：`as_of` 最近交易日收盘价相对前第 60 个交易日收盘价的涨幅 | 越大动量越强 |
+| `value`（价值） | `(ttm_net_profit / market_cap + equity / market_cap) / 2`：盈利收益率 E/P 与账面市值比 B/P 的平均 | 越大越便宜 |
+| `quality`（质量） | `ttm_net_profit / equity`：TTM ROE | 越大质量越高 |
+
+数据对齐与口径：
+
+- `as_of` 支持 `YYYY-MM-DD` / `YYYYMMDD`，不传时使用 `price_daily` 最新交易日；
+- 行情取 `as_of` 及之前最近一个交易日收盘价；动量需要该股票最近 61 条有效收盘价；
+- 财报取 `period <= as_of - report_lag_days` 的最新一期（`report_lag_days` 默认 0，用于回测近似披露滞后）；
+- TTM 归母净利润口径与 `calc_metrics` 的 PE 保持一致：年报期取当期 `net_profit`，非年报期取 `本期 + 上年年报 - 上年同期`；
+- 总市值 = `as_of` 收盘价 × 最新报告期 `total_shares`；
+- 缺失数据（行情不足、缺财报、`income_missing`/`balance_missing`、总股本/权益非正、TTM 净利润非正等）返回 `value=None` 并在 `reason` 说明原因，不补 0、不丢弃股票条目；
+- 只读 DuckDB，不落物理因子表；返回结构包含 `code / company_name / industry / as_of / trade_date / report_period / report_lag_days / factors`，每个因子包含 `value / formula / inputs / reason`。
+
+接口：
+
+```python
+calc_factors(code, as_of=None, factors=None, *, report_lag_days=0, db_path=None) -> dict
+calc_factor_panel(as_of=None, factors=None, codes=None, *, report_lag_days=0, db_path=None) -> dict
+```
+
+`calc_factor_panel` 不传 `codes` 时取 `stock` 表全部代码按 `code` 升序；传入时去重保序，不存在的代码保留空因子条目；返回 `{"as_of", "trade_date", "factors", "report_lag_days", "items"}`，所有股票共用同一基准日。
+
+边界：当前数据没有公告披露日期，`report_lag_days` 只是近似；因子尚未接入 Agent planner/act，回测（RL-072/073）仍在后续任务中实现。
+
 ## 4. 测试与验证
 
 工具层测试全部不联网、不读取真实 DuckDB：
@@ -367,6 +399,7 @@ export_excel(
 | `tests/tools/test_tool_financials.py` | 财务查询结构、期数、缺失值、非法参数、数据库异常 |
 | `tests/tools/test_metrics.py` | 六项指标公式、TTM、缺失/分母异常、输入追溯 |
 | `tests/tools/test_screener.py` | SQL 口径、白名单、筛选边界、历史报告期、参数校验 |
+| `tests/tools/test_factors.py` | 动量/价值/质量口径、TTM、report_lag_days、缺失处理、面板、只读与异常 |
 | `tests/tools/test_search_disclosures.py` | 结果格式化、过滤参数透传、空结果、异常传播 |
 | `tests/tools/test_guard.py` | 参数绑定、超时、异常归一、审计脱敏与容错 |
 | `tests/tools/test_tools.py` | 四工具统一契约、跨工具口径一致、JSON 序列化、审计 |
@@ -398,6 +431,6 @@ python -m pytest -q
 - **MCP 适配层**：可选扩展点，当前只注册了 `get_financials` 和 `calc_metrics`；
   `screen_stocks`、`search_disclosures`、`export_excel` 已在工具层实现但尚未注册，
   注册方式与注意事项见 [mcp.md](mcp.md)；
-- **因子回测**：`run_factor_backtest` 仍属于后续因子阶段计划，尚未实现；
+- **因子回测**：因子计算工具 `calc_factors` / `calc_factor_panel`（RL-071）已实现；`run_factor_backtest`（RL-072/073）仍属于后续阶段计划，尚未实现，也暂未接入 MCP 与 Agent planner；
 - 工具层的 `ValueError` / `RuntimeError` 在 MCP 适配层会转换为 `ToolError`，
   让客户端/模型看到可读错误信息。
