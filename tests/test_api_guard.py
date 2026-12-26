@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -188,9 +190,19 @@ def _make_client(
         "chat_heartbeat_seconds": 1.0,
     }
     values.update(settings_overrides)
+    values.setdefault(
+        "app_db_path",
+        os.path.join(tempfile.mkdtemp(prefix="rl-guard-"), "app_state.db"),
+    )
     config = Settings(_env_file=None, **values)
     application = create_app(config, graph_factory=lambda: graph)
-    return TestClient(application), application, config
+    client = TestClient(application)
+    registered = client.post(
+        "/auth/register",
+        json={"username": "tester", "password": "secret1"},
+    )
+    assert registered.status_code in (201, 409)
+    return client, application, config
 
 
 def _parse_sse(text: str) -> list[dict[str, Any]]:

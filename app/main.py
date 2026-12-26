@@ -11,13 +11,18 @@
 3. **路由**：
    - ``GET /health``：健康检查，返回服务状态、应用名与版本；
    - ``GET /``：服务信息与 ``/docs``、``/health``、``/sessions``、``/ui`` 入口提示；
+   - ``POST /auth/register``、``POST /auth/login``、``POST /auth/logout``、
+     ``GET /auth/me``：来自 ``app.api.auth`` 的简单账号认证接口；
    - ``POST /chat``：来自 ``app.api.chat`` 的 SSE 流式问答接口；
    - ``POST /sessions``、``GET /sessions``、``GET /sessions/{id}``、
      ``DELETE /sessions/{id}``：来自 ``app.api.sessions`` 的会话管理接口；
+   - ``GET/POST /admin/users``、``PATCH/DELETE /admin/users/{id}``：来自
+     ``app.api.admin`` 的管理员用户管理接口（首个注册用户为管理员）；
    - ``GET /ui`` 与 ``/ui/static/*``：来自 ``app.api.ui`` 的聊天页面与静态资源；
 4. **请求守卫与会话存储**：``app.api.guard`` 提供传输层校验、限流、超时与
-   重试策略；``app.api.sessions`` 提供进程内存的会话注册表，并在会话删除 /
-   过期 / 淘汰时清理 checkpointer 中对应 thread 的状态；
+   重试策略；``app.api.auth`` 提供账号密码注册/登录与 Cookie 鉴权；
+   ``app.api.sessions`` 通过 SQLite 应用状态库持久化用户会话与多轮上下文，
+   并在会话删除 / 过期 / 淘汰时清理 checkpointer 中对应 thread 的状态；
 5. **启动入口**：
    - 命令行：``uvicorn app.main:app --host 127.0.0.1 --port 8000``；
    - 模块方式：``python -m app.main``，监听 ``APP_HOST`` / ``APP_PORT``。
@@ -34,6 +39,8 @@ import uvicorn
 from fastapi import FastAPI
 
 from app.agent.graph import build_graph
+from app.api.admin import router as admin_router
+from app.api.auth import install_auth
 from app.api.chat import router as chat_router
 from app.api.guard import install_guard
 from app.api.sessions import install_sessions, router as sessions_router
@@ -76,6 +83,7 @@ def create_app(
       默认 ``build_graph()`` 只构建本地图结构与 checkpointer；
     - 图实例先于会话存储创建：会话存储的移除回调需要访问图实例的
       checkpointer，用于在会话删除 / 过期 / 淘汰时清理对应 thread 状态；
+      认证安装先于会话存储，负责创建 SQLite 状态库表并设置应用状态库路径；
     - 健康检查当前是进程存活检查（liveness），不检查外部依赖可达性；
       依赖就绪检查可在后续运维阶段扩展。
     """
@@ -91,7 +99,9 @@ def create_app(
     application.state.graph = (
         graph_factory() if graph_factory is not None else build_graph()
     )
-    # 安装会话存储：会话元数据注册表，并绑定 checkpointer thread 清理回调。
+    # 安装认证：初始化 SQLite 应用状态库（用户/令牌/会话）并挂载 /auth 路由。
+    install_auth(application, current_settings)
+    # 安装会话存储：SQLite 会话注册表，并绑定 checkpointer thread 清理回调。
     install_sessions(application, current_settings)
     # 安装请求守卫：/chat 的 Content-Type/请求体大小校验、按 IP 限流与异常处理。
     install_guard(application, current_settings)
@@ -119,6 +129,8 @@ def create_app(
     # 挂载 /chat SSE 流式路由（app/api/chat.py）与会话管理路由（app/api/sessions.py）。
     application.include_router(chat_router)
     application.include_router(sessions_router)
+    # 挂载管理员用户管理路由（app/api/admin.py，仅管理员可调用）。
+    application.include_router(admin_router)
     # 挂载 /ui 聊天页面与 /ui/static 静态资源（app/api/ui.py）。
     install_ui(application)
 

@@ -14,7 +14,8 @@ checkpointer 清理）以及 `/ui` 纯文本聊天页面。逐字 Token 流式�
 - 聊天页面：[`app/api/ui.py`](../app/api/ui.py) 与 [`app/api/static/`](../app/api/static/)
 - 配置定义：[`app/config.py`](../app/config.py)
 - 环境变量示例：[`.env.example`](../.env.example)
-- 测试：[`tests/test_main.py`](../tests/test_main.py)、[`tests/test_chat.py`](../tests/test_chat.py)、[`tests/test_api_guard.py`](../tests/test_api_guard.py)、[`tests/test_sessions.py`](../tests/test_sessions.py)、[`tests/test_ui.py`](../tests/test_ui.py)
+- 认证与管理：[`app/api/auth.py`](../app/api/auth.py)、[`app/api/admin.py`](../app/api/admin.py)、[`app/storage/app_db.py`](../app/storage/app_db.py)
+- 测试：[`tests/test_main.py`](../tests/test_main.py)、[`tests/test_chat.py`](../tests/test_chat.py)、[`tests/test_api_guard.py`](../tests/test_api_guard.py)、[`tests/test_sessions.py`](../tests/test_sessions.py)、[`tests/test_auth.py`](../tests/test_auth.py)、[`tests/test_ui.py`](../tests/test_ui.py)
 
 ## 1. 启动方式
 
@@ -56,8 +57,10 @@ python -m app.main
 | `api_max_request_bytes` | `API_MAX_REQUEST_BYTES` | `16384` | `/chat` 请求体上限（字节，>= 1） |
 | `api_max_retries` | `API_MAX_RETRIES` | `1` | 流式首次进度前失败的最大重试次数（0~5） |
 | `api_retry_backoff_seconds` | `API_RETRY_BACKOFF_SECONDS` | `0.5` | 重试前的固定等待秒数（>= 0） |
-| `session_ttl_seconds` | `SESSION_TTL_SECONDS` | `86400` | 会话空闲过期时间（秒，> 0） |
-| `session_max_sessions` | `SESSION_MAX_SESSIONS` | `1000` | 进程内存最多保留的会话数量（>= 1） |
+| `session_ttl_seconds` | `SESSION_TTL_SECONDS` | `2592000` | 会话空闲过期时间（秒，> 0，默认 30 天） |
+| `session_max_sessions` | `SESSION_MAX_SESSIONS` | `1000` | 每个用户最多保留的会话数量（>= 1） |
+| `app_db_path` | `APP_DB_PATH` | `data/app_state.db` | 应用状态 SQLite 文件路径（用户 / 登录令牌 / 会话 / 消息状态） |
+| `auth_token_ttl_seconds` | `AUTH_TOKEN_TTL_SECONDS` | `604800` | 登录 Cookie 令牌有效期（秒，> 0，默认 7 天） |
 | `network_prefer_ipv4` | `NETWORK_PREFER_IPV4` | `false` | 本机 IPv6 出口异常时设为 `true`，项目内 Embedding / Rerank / LLM 的 HTTP 请求优先走 IPv4 |
 
 配置约定：
@@ -375,12 +378,37 @@ curl -N -X POST http://127.0.0.1:8000/chat \
 
 #### 当前边界
 
-- 会话元数据与默认 `InMemorySaver` checkpointer 一样保存在**单进程内存**：
-  进程重启即清空、多 worker 不共享；
-- 当前没有鉴权与多用户隔离，任何调用方都可以按 `session_id` 查询 / 删除会话；
-- 会话元数据持久化、多用户鉴权隔离与分布式共享会话属于后续扩展方向。
+- 会话元数据与消息状态快照保存在本地 SQLite（`data/app_state.db`），进程重启后
+  仍在；进程内 checkpointer 在重启后为空时，`/chat` 会自动从 SQLite 快照恢复
+  多轮上下文（`messages / memory_summary / code / codes / time_scope`）；
+- 所有 `/sessions` 与 `/chat` 接口都要求登录，会话按用户隔离：只能查看、删除、
+  续聊自己的会话，访问他人会话统一返回 404；
+- 本地单机演示定位，不处理多进程 / 多机共享（后续可替换为 Redis / PostgreSQL）。
 
-### 4.6 `/ui` 聊天页面
+### 4.6 用户认证与管理员用户管理（`/auth`、`/admin`）
+
+`app/api/auth.py` 提供最小可用的本地账号体系（用户 / 令牌存于 `data/app_state.db`）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/auth/register` | 注册并自动登录，body `{"username", "password"}`；用户名 3~32 位字母/数字/`_`/`-`，密码至少 6 位；重复返回 409 |
+| `POST` | `/auth/login` | 账号密码登录；失败统一返回 401 `invalid_credentials` |
+| `POST` | `/auth/logout` | 删除令牌并清除 Cookie |
+| `GET` | `/auth/me` | 返回当前登录用户信息，未登录返回 401 |
+
+- 密码使用 PBKDF2-HMAC-SHA256 + 随机盐哈希存储；登录成功后写入 HttpOnly、SameSite=Lax 的 Cookie `rl_session`，数据库只保存令牌的 SHA-256 哈希；
+- 第一个注册的用户自动成为管理员（`is_admin=true`）；所有业务接口未登录返回 401 `unauthorized`。
+
+管理员用户管理接口（仅管理员可调用，普通用户返回 403 `forbidden`，可配合 `/docs` 使用）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/admin/users` | 用户列表 |
+| `POST` | `/admin/users` | 新增用户，body `{"username", "password"}` |
+| `PATCH` | `/admin/users/{user_id}` | 修改用户名或重置密码，body 至少提供 `username` 或 `password` |
+| `DELETE` | `/admin/users/{user_id}` | 删除用户（级联删除其令牌与会话）；不能删除当前登录账号 |
+
+### 4.7 `/ui` 聊天页面
 
 `/ui` 是一个纯文本聊天页面，参考 DeepSeek / ChatGPT / Claude 等 AI 网页版的简洁
 两态布局；由 `app/api/ui.py` 返回 HTML，所有 CSS / JS / 图标都在 `/ui/static/`
@@ -437,7 +465,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 页面本身不访问 LLM / Qdrant / DuckDB，离线也能打开并加载会话列表；发送问题后
 才会执行真实工作流（需要外部服务可用）。
 
-### 4.7 `/docs` 与 `/openapi.json`
+### 4.8 `/docs` 与 `/openapi.json`
 
 FastAPI 自动提供 Swagger UI（`/docs`）与 OpenAPI 描述（`/openapi.json`），
 标题与版本来自配置中的 `app_name` / `app_version`，`/health`、`/`、`/chat`

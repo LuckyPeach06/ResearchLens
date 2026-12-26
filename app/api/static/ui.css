@@ -149,7 +149,158 @@ textarea::-webkit-scrollbar-thumb {
 }
 
 /* ==========================================================================
-   一、首页态
+   一、登录 / 注册视图（参考 DeepSeek 登录页：纯白底、居中 logo、极简账密表单）
+   ========================================================================== */
+.auth-view {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  background: #ffffff;
+}
+
+.auth-shell {
+  width: min(380px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.auth-logo-wrap {
+  margin-bottom: 34px;
+}
+
+.auth-logo {
+  height: 44px;
+  width: auto;
+  display: block;
+}
+
+.auth-card {
+  width: 100%;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.auth-field {
+  position: relative;
+  width: 100%;
+}
+
+.auth-input {
+  width: 100%;
+  height: 48px;
+  padding: 0 16px;
+  border: 1px solid #e8eaf2;
+  border-radius: 14px;
+  background: #f7f8fc;
+  font-size: 15px;
+  color: var(--color-ink);
+  outline: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.auth-input::placeholder {
+  color: #98a2b3;
+}
+
+.auth-input:focus {
+  border-color: #a5a6f0;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(91, 91, 214, 0.12);
+}
+
+.auth-password-field .auth-input {
+  padding-right: 46px;
+}
+
+.auth-eye-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.auth-eye-btn:hover {
+  background: #eef0f7;
+  color: var(--color-ink);
+}
+
+.auth-error {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--color-danger-border);
+  border-radius: 10px;
+  background: var(--color-danger-bg);
+  color: #b91c1c;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.auth-submit-btn {
+  width: 100%;
+  height: 46px;
+  margin-top: 4px;
+  border: none;
+  border-radius: 12px;
+  background: var(--color-primary);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.auth-submit-btn:hover:not(:disabled) {
+  background: var(--color-primary-hover);
+}
+
+.auth-submit-btn:disabled {
+  background: var(--color-primary-disabled);
+  cursor: not-allowed;
+}
+
+.auth-switch-btn {
+  display: block;
+  margin-left: auto;
+  margin-top: 12px;
+  padding: 4px 2px;
+  border: none;
+  background: transparent;
+  color: var(--color-primary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.auth-switch-btn:hover {
+  text-decoration: underline;
+}
+
+.auth-hint {
+  margin: 30px 0 0;
+  text-align: center;
+  font-size: 12px;
+  color: #b0b8c7;
+}
+
+/* ==========================================================================
+   二、首页态
    ========================================================================== */
 .home-view {
   min-height: 100vh;
@@ -595,11 +746,14 @@ textarea::-webkit-scrollbar-thumb {
   background: var(--color-danger-bg);
 }
 
-/* 侧栏底部：服务状态（来自 GET /health，替代截图中的账号行） */
+/* 侧栏底部：服务状态 + 当前用户 / 退出登录 */
 .sidebar-footer {
   margin-top: 6px;
   padding: 10px 8px 2px;
   border-top: 1px solid var(--color-border-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .health-status {
@@ -608,6 +762,40 @@ textarea::-webkit-scrollbar-thumb {
   gap: 7px;
   font-size: 12px;
   color: var(--color-text-secondary);
+}
+
+.sidebar-user {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.current-user {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 150px;
+  font-weight: 500;
+  color: #334155;
+}
+
+.logout-btn {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.logout-btn:hover {
+  background: var(--color-primary-soft);
+  color: #4b4bc0;
 }
 
 .health-dot {

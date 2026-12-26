@@ -27,6 +27,7 @@
   const API_SESSIONS = "/sessions";
   const API_CHAT = "/chat";
   const API_HEALTH = "/health";
+  const API_AUTH = "/auth";
   const MAX_QUESTION_LENGTH = 2000;
   const SESSION_LIST_LIMIT = 50;
   const MOBILE_MEDIA_QUERY = "(max-width: 768px)";
@@ -84,6 +85,8 @@
 
   const state = {
     view: "home",
+    authMode: "login",
+    currentUser: null,
     sessions: [],
     activeSessionId: null,
     isStreaming: false,
@@ -109,6 +112,20 @@
   /** 缓存页面中需要频繁访问的 DOM 元素与模板。 */
   function cacheDom() {
     dom.app = byId("app");
+    dom.authView = byId("auth-view");
+    dom.authForm = byId("auth-form");
+    dom.authTitle = byId("auth-title");
+    dom.authUsername = byId("auth-username");
+    dom.authPassword = byId("auth-password");
+    dom.authPasswordToggle = byId("auth-password-toggle");
+    dom.authConfirmWrap = byId("auth-confirm-wrap");
+    dom.authConfirmPassword = byId("auth-confirm-password");
+    dom.authConfirmToggle = byId("auth-confirm-toggle");
+    dom.authSubmit = byId("auth-submit");
+    dom.authSwitch = byId("auth-switch");
+    dom.authError = byId("auth-error");
+    dom.currentUserEl = byId("current-user");
+    dom.logoutBtn = byId("logout-btn");
     dom.homeView = byId("home-view");
     dom.homeSidebarBtn = byId("home-sidebar-btn");
     dom.homeSearchBtn = byId("home-search-btn");
@@ -232,13 +249,20 @@
    * @returns {Promise<any>}
    */
   async function requestJson(url, options) {
-    const response = await fetch(url, options || {});
+    const requestOptions = Object.assign(
+      { credentials: "same-origin" },
+      options || {}
+    );
+    const response = await fetch(url, requestOptions);
     if (!response.ok) {
       let payload = null;
       try {
         payload = await response.json();
       } catch (error) {
         payload = null;
+      }
+      if (response.status === 401 && !String(url).startsWith("/auth/")) {
+        showAuthView("login");
       }
       const requestError = new Error(buildHttpErrorMessage(response, payload));
       requestError.status = response.status;
@@ -283,6 +307,8 @@
   function showHome() {
     state.view = "home";
     dom.app.dataset.view = "home";
+    dom.app.dataset.auth = "authenticated";
+    dom.authView.hidden = true;
     dom.homeView.hidden = false;
     dom.workspaceView.hidden = true;
     closeSidebarDrawer();
@@ -293,10 +319,207 @@
   function showWorkspace() {
     state.view = "workspace";
     dom.app.dataset.view = "workspace";
+    dom.app.dataset.auth = "authenticated";
+    dom.authView.hidden = true;
     dom.homeView.hidden = true;
     dom.workspaceView.hidden = false;
     closeSidebarDrawer();
     syncUrl();
+  }
+
+  /* ------------------------------ 登录 / 注册视图 ------------------------------ */
+
+  /** 清空登录/注册错误提示。 */
+  function clearAuthError() {
+    dom.authError.textContent = "";
+    dom.authError.hidden = true;
+  }
+
+  /** 在登录/注册表单内显示错误提示。 */
+  function showAuthError(message) {
+    dom.authError.textContent = message || "操作失败，请稍后重试";
+    dom.authError.hidden = false;
+  }
+
+  /** 重置密码可见性按钮的文案与输入类型。 */
+  function resetPasswordInput(input, button, label) {
+    input.type = "password";
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  }
+
+  /** 切换某个密码框的明文/密文显示。 */
+  function togglePasswordVisibility(input, button, showLabel, hideLabel) {
+    const showPlain = input.type === "password";
+    input.type = showPlain ? "text" : "password";
+    const label = showPlain ? hideLabel : showLabel;
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  }
+
+  /** 在登录态与注册态之间切换表单文案、确认密码框与输入属性。 */
+  function setAuthMode(mode) {
+    state.authMode = mode === "register" ? "register" : "login";
+    const isRegister = state.authMode === "register";
+    clearAuthError();
+    dom.authTitle.textContent = isRegister ? "注册研镜" : "登录研镜";
+    dom.authUsername.placeholder = "请输入用户名";
+    dom.authUsername.autocomplete = "username";
+    dom.authPassword.value = "";
+    dom.authConfirmPassword.value = "";
+    resetPasswordInput(dom.authPassword, dom.authPasswordToggle, "显示密码");
+    resetPasswordInput(
+      dom.authConfirmPassword,
+      dom.authConfirmToggle,
+      "显示确认密码"
+    );
+    dom.authConfirmWrap.hidden = !isRegister;
+    dom.authPassword.placeholder = isRegister
+      ? "请输入密码（至少 6 位）"
+      : "请输入密码";
+    dom.authPassword.autocomplete = isRegister
+      ? "new-password"
+      : "current-password";
+    dom.authSubmit.textContent = isRegister ? "注册并登录" : "登录";
+    dom.authSwitch.textContent = isRegister ? "已有账号？去登录" : "立即注册";
+    dom.authUsername.focus();
+  }
+
+  /** 显示独立登录/注册视图：隐藏首页/工作台，关闭弹窗并清空当前用户状态。 */
+  function showAuthView(mode) {
+    resetStreamState();
+    closeSessionMenus();
+    closeSearchModal();
+    closeSidebarDrawer();
+    state.view = "auth";
+    state.currentUser = null;
+    dom.app.dataset.view = "auth";
+    dom.app.dataset.auth = "guest";
+    dom.homeView.hidden = true;
+    dom.workspaceView.hidden = true;
+    dom.authView.hidden = false;
+    dom.currentUserEl.textContent = "";
+    setAuthMode(mode || "login");
+  }
+
+  /** 登录/注册成功后进入首页（或按 URL 的 ?session= 恢复历史会话）。 */
+  function enterAuthenticatedApp(user) {
+    state.currentUser = user || null;
+    dom.app.dataset.auth = "authenticated";
+    dom.authView.hidden = true;
+    dom.currentUserEl.textContent = state.currentUser
+      ? state.currentUser.username
+      : "";
+    dom.currentUserEl.title = state.currentUser
+      ? "当前用户：" + state.currentUser.username
+      : "当前用户";
+    refreshHealth();
+    const params = new URLSearchParams(window.location.search);
+    const sessionId = params.get("session");
+    if (sessionId) {
+      refreshSessions();
+      openSession(sessionId);
+    } else {
+      refreshSessions();
+      showHome();
+    }
+  }
+
+  /** 查询当前登录用户；未登录返回 null。 */
+  async function fetchCurrentUser() {
+    try {
+      const response = await fetch(API_AUTH + "/me", {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      return data && typeof data.username === "string" ? data : null;
+    } catch (error) {
+      console.warn("检查登录状态失败", error);
+      return null;
+    }
+  }
+
+  /** 提交登录或注册表单：前端基础校验 → 调用 /auth/login|register → 进入应用。 */
+  async function submitAuth(event) {
+    if (event) event.preventDefault();
+    clearAuthError();
+    const mode = state.authMode;
+    const username = dom.authUsername.value.trim();
+    const password = dom.authPassword.value;
+    const confirmPassword = dom.authConfirmPassword.value;
+
+    if (!username) {
+      showAuthError("请输入用户名");
+      dom.authUsername.focus();
+      return;
+    }
+    if (!password) {
+      showAuthError("请输入密码");
+      dom.authPassword.focus();
+      return;
+    }
+    if (mode === "register") {
+      if (password.length < 6) {
+        showAuthError("密码长度不能少于 6 位");
+        dom.authPassword.focus();
+        return;
+      }
+      if (password !== confirmPassword) {
+        showAuthError("两次输入的密码不一致");
+        dom.authConfirmPassword.focus();
+        return;
+      }
+    }
+
+    dom.authSubmit.disabled = true;
+    dom.authSubmit.textContent = "处理中…";
+    try {
+      const endpoint = API_AUTH + (mode === "register" ? "/register" : "/login");
+      const user = await requestJson(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: username, password: password }),
+      });
+      dom.authPassword.value = "";
+      dom.authConfirmPassword.value = "";
+      enterAuthenticatedApp(user);
+    } catch (error) {
+      showAuthError(error && error.message ? error.message : "操作失败，请稍后重试");
+    } finally {
+      dom.authSubmit.disabled = false;
+      dom.authSubmit.textContent =
+        state.authMode === "register" ? "注册并登录" : "登录";
+    }
+  }
+
+  /** 退出登录：调用 /auth/logout 清 Cookie/令牌，清空本地状态并回到登录视图。 */
+  async function logout() {
+    try {
+      await fetch(API_AUTH + "/logout", {
+        method: "POST",
+        credentials: "same-origin",
+      });
+    } catch (error) {
+      console.warn("退出登录请求失败", error);
+    }
+    resetStreamState();
+    state.activeSessionId = null;
+    state.sessions = [];
+    state.currentUser = null;
+    dom.messages.replaceChildren();
+    dom.sessionList.replaceChildren();
+    dom.homeInput.value = "";
+    dom.questionInput.value = "";
+    autoResize(dom.homeInput);
+    autoResize(dom.questionInput);
+    if (typeof window.history.replaceState === "function") {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("session");
+      window.history.replaceState({}, "", url.toString());
+    }
+    showAuthView("login");
   }
 
   /** 中止当前流式请求并清空流式状态（切换会话 / 新建对话前调用）。 */
@@ -446,6 +669,7 @@
     try {
       await requestJson(API_SESSIONS + "/" + encodeURIComponent(sessionId), { method: "DELETE" });
     } catch (error) {
+      if (error.status === 401) return;
       if (error.status !== 404) {
         showToast(error.message || "删除会话失败");
         return;
@@ -467,6 +691,7 @@
       const data = await requestJson(API_SESSIONS + "?limit=" + SESSION_LIST_LIMIT);
       state.sessions = data && Array.isArray(data.sessions) ? data.sessions : [];
     } catch (error) {
+      if (error && error.status === 401) return;
       console.warn("加载会话列表失败", error);
       showToast("会话列表加载失败");
     }
@@ -519,6 +744,7 @@
       renderSessionList();
     } catch (error) {
       if (state.activeSessionId !== sessionId) return;
+      if (error.status === 401) return;
       showToast(error.message || "会话加载失败");
       if (error.code === "session_not_found" || error.status === 404) {
         state.sessions = state.sessions.filter(function (item) {
@@ -1209,6 +1435,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(requestBody),
         signal: controller.signal,
+        credentials: "same-origin",
       });
       if (!response.ok) {
         let payload = null;
@@ -1216,6 +1443,10 @@
           payload = await response.json();
         } catch (error) {
           payload = null;
+        }
+        if (response.status === 401) {
+          showAuthView("login");
+          return;
         }
         const httpError = new Error(buildHttpErrorMessage(response, payload));
         httpError.status = response.status;
@@ -1457,6 +1688,29 @@
 
   /** 绑定所有按钮、输入框与全局事件。 */
   function bindEvents() {
+    // 登录 / 注册视图：表单提交、登录注册切换、密码可见切换、退出登录。
+    dom.authForm.addEventListener("submit", submitAuth);
+    dom.authSwitch.addEventListener("click", function () {
+      setAuthMode(state.authMode === "register" ? "login" : "register");
+    });
+    dom.authPasswordToggle.addEventListener("click", function () {
+      togglePasswordVisibility(
+        dom.authPassword,
+        dom.authPasswordToggle,
+        "显示密码",
+        "隐藏密码"
+      );
+    });
+    dom.authConfirmToggle.addEventListener("click", function () {
+      togglePasswordVisibility(
+        dom.authConfirmPassword,
+        dom.authConfirmToggle,
+        "显示确认密码",
+        "隐藏确认密码"
+      );
+    });
+    dom.logoutBtn.addEventListener("click", logout);
+
     dom.homeForm.addEventListener("submit", handleHomeSubmit);
     dom.composerForm.addEventListener("submit", handleWorkspaceSubmit);
     dom.homeInput.addEventListener("input", function () {
@@ -1536,21 +1790,19 @@
     });
   }
 
-  /** 页面初始化：缓存 DOM、绑定事件、加载健康状态、会话列表与初始视图。 */
+  /** 页面初始化：缓存 DOM、绑定事件、检查登录态并进入对应视图。 */
   function init() {
     cacheDom();
     bindEvents();
     updateComposerState();
     refreshHealth();
-    const params = new URLSearchParams(window.location.search);
-    const sessionId = params.get("session");
-    if (sessionId) {
-      refreshSessions();
-      openSession(sessionId);
-    } else {
-      refreshSessions();
-      showHome();
-    }
+    fetchCurrentUser().then(function (user) {
+      if (user) {
+        enterAuthenticatedApp(user);
+      } else {
+        showAuthView("login");
+      }
+    });
   }
 
   document.addEventListener("DOMContentLoaded", init);

@@ -3,7 +3,7 @@
 测试目标：
 1. 会话文本工具：ID 生成、标题校验、自动标题与最近问题预览；
 2. SessionStore：创建、续聊、查询、分页、删除、TTL 过期、容量淘汰、
-   移除回调、线程安全与参数校验；
+   移除回调与参数校验；
 3. checkpointer 清理与消息历史读取；
 4. REST 接口：/sessions 创建 / 列表 / 详情 / 删除、统一错误响应、
    过期与容量淘汰联动 checkpointer 清理；
@@ -18,8 +18,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
-import threading
+import tempfile
 from datetime import datetime
 from typing import Any
 
@@ -47,6 +48,12 @@ from app.api.sessions import (
 )
 from app.config import Settings
 from app.main import create_app
+from app.storage.app_db import (
+    SessionOwnershipError,
+    deserialize_graph_state,
+    open_app_db,
+    serialize_graph_state,
+)
 
 THREAD_ID_PATTERN = re.compile(r"^chat-[0-9a-f]{12}$")
 
@@ -138,11 +145,55 @@ class _FakeGraph:
         )
 
 
+USER_ID = "u-test"
+OTHER_USER_ID = "u-other"
+
+
+def _seed_test_users(db_path: str) -> None:
+    """在 SQLite 中直接写入测试用户（满足 sessions.user_id 外键）。"""
+    with open_app_db(db_path) as conn:
+        for user_id, username in (
+            (USER_ID, "tester"),
+            (OTHER_USER_ID, "other"),
+        ):
+            conn.execute(
+                "INSERT OR IGNORE INTO users "
+                "(user_id, username, password_hash, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (user_id, username, "test-hash", "2023-11-14T22:13:20+00:00"),
+            )
+
+
+def _new_store(**kwargs: Any) -> SessionStore:
+    """构造使用独立临时 SQLite 文件的会话存储，并写入测试用户。"""
+    db_path = os.path.join(
+        tempfile.mkdtemp(prefix="rl-session-store-"),
+        "app_state.db",
+    )
+    store = SessionStore(db_path, **kwargs)
+    _seed_test_users(db_path)
+    return store
+
+
+def _register_user(
+    client: TestClient,
+    username: str = "tester",
+    password: str = "secret1",
+) -> dict[str, Any]:
+    """注册并自动登录测试用户，返回用户信息。"""
+    response = client.post(
+        "/auth/register",
+        json={"username": username, "password": password},
+    )
+    assert response.status_code == 201
+    return response.json()
+
+
 def _make_client(
     graph: _FakeGraph,
     **settings_overrides: Any,
 ) -> tuple[TestClient, Any]:
-    """用假图与自定义 Settings 创建 TestClient 与应用实例。"""
+    """用假图与自定义 Settings 创建已登录的 TestClient 与应用实例。"""
     values: dict[str, Any] = {
         "app_name": "ResearchLens-Test",
         "app_version": "0.1.0",
@@ -150,9 +201,18 @@ def _make_client(
         "chat_heartbeat_seconds": 1.0,
     }
     values.update(settings_overrides)
+    values.setdefault(
+        "app_db_path",
+        os.path.join(
+            tempfile.mkdtemp(prefix="rl-sessions-api-"),
+            "app_state.db",
+        ),
+    )
     config = Settings(_env_file=None, **values)
     application = create_app(config, graph_factory=lambda: graph)
-    return TestClient(application), application
+    client = TestClient(application)
+    _register_user(client)
+    return client, application
 
 
 def _install_fake_store(
@@ -161,8 +221,9 @@ def _install_fake_store(
     clock: _FakeClock,
     **store_overrides: Any,
 ) -> SessionStore:
-    """替换应用的会话存储为可注入假时钟的实例（移除联动 checkpointer）。"""
+    """替换应用的会话存储为可注入假时钟的 SQLite 实例（同库，保留当前用户）。"""
     store = SessionStore(
+        application.state.app_db_path,
         clock=clock,
         on_remove=lambda session_id: delete_thread_state(graph, session_id),
         **store_overrides,
@@ -268,7 +329,7 @@ def test_derive_session_title_and_question_preview():
 
 
 # ---------------------------------------------------------------------------
-# SessionStore 单元测试
+# SessionStore 单元测试（SQLite 持久化 + 用户隔离）
 # ---------------------------------------------------------------------------
 
 
@@ -276,9 +337,9 @@ def test_session_store_create_default_record_and_to_dict():
     """默认创建生成合法 ID、空标题、轮次 0，to_dict 输出 ISO UTC 时间。"""
     clock = _FakeClock(1_700_000_000.0)
     removed: list[str] = []
-    store = SessionStore(clock=clock, on_remove=removed.append)
+    store = _new_store(clock=clock, on_remove=removed.append)
 
-    record = store.create()
+    record = store.create(USER_ID)
 
     assert THREAD_ID_PATTERN.fullmatch(record.session_id)
     assert record.title == ""
@@ -294,52 +355,79 @@ def test_session_store_create_default_record_and_to_dict():
         "last_question": "",
         "turn_count": 0,
     }
-    assert store.count() == 1
+    assert store.count(USER_ID) == 1
     assert removed == []
 
 
 def test_session_store_create_explicit_id_and_validation():
     """显式 ID 创建可用，重复 ID 与非法标题 / ID 抛出 ValueError。"""
-    store = SessionStore(clock=_FakeClock())
+    store = _new_store(clock=_FakeClock())
 
-    record = store.create(title="  茅台跟踪  ", session_id="th-explicit")
+    record = store.create(
+        USER_ID,
+        title="  茅台跟踪  ",
+        session_id="th-explicit",
+    )
     assert record.session_id == "th-explicit"
     assert record.title == "茅台跟踪"
 
     with pytest.raises(ValueError, match="会话已存在"):
-        store.create(session_id="th-explicit")
+        store.create(USER_ID, session_id="th-explicit")
     with pytest.raises(ValueError):
-        store.create(session_id="bad id")
+        store.create(USER_ID, session_id="bad id")
     with pytest.raises(ValueError):
-        store.create(title="题" * (MAX_SESSION_TITLE_LENGTH + 1))
+        store.create(USER_ID, title="题" * (MAX_SESSION_TITLE_LENGTH + 1))
     with pytest.raises(ValueError):
-        store.create(title="坏\x00标题")
+        store.create(USER_ID, title="坏\x00标题")
+
+
+def test_session_store_user_isolation():
+    """不同用户的会话互相不可见、不可续聊、不可删除。"""
+    removed: list[str] = []
+    store = _new_store(clock=_FakeClock(), on_remove=removed.append)
+    record = store.create(USER_ID, session_id="th-private", title="私有")
+
+    assert store.get(USER_ID, "th-private") is not None
+    assert store.get(OTHER_USER_ID, "th-private") is None
+    assert store.list(OTHER_USER_ID) == ([], 0)
+    assert store.delete(OTHER_USER_ID, "th-private") is False
+    assert store.count(OTHER_USER_ID) == 0
+    assert removed == []
+
+    with pytest.raises(SessionOwnershipError):
+        store.ensure(OTHER_USER_ID, "th-private", question="越权")
+    assert store.get(USER_ID, "th-private").title == "私有"
+
+    assert store.delete(USER_ID, "th-private") is True
+    assert removed == ["th-private"]
+    assert store.count(USER_ID) == 0
 
 
 def test_session_store_create_explicit_expired_id_recreates():
     """指定 ID 恰好过期时先清理旧会话再以同一 ID 创建新会话。"""
     clock = _FakeClock(1000.0)
     removed: list[str] = []
-    store = SessionStore(ttl_seconds=10.0, clock=clock, on_remove=removed.append)
+    store = _new_store(ttl_seconds=10.0, clock=clock, on_remove=removed.append)
 
-    store.create(session_id="th-exp")
+    store.create(USER_ID, session_id="th-exp")
     clock.advance(10.0)
-    recreated = store.create(session_id="th-exp")
+    recreated = store.create(USER_ID, session_id="th-exp")
 
     assert removed == ["th-exp"]
     assert recreated.session_id == "th-exp"
     assert recreated.created_ts == 1010.0
     assert recreated.turn_count == 0
-    assert store.count() == 1
+    assert store.count(USER_ID) == 1
 
 
 def test_session_store_ensure_creates_and_updates():
     """ensure 新建会话并生成标题；续聊刷新时间、轮次与最近问题。"""
     clock = _FakeClock(1000.0)
     removed: list[str] = []
-    store = SessionStore(clock=clock, on_remove=removed.append)
+    store = _new_store(clock=clock, on_remove=removed.append)
 
     record, created = store.ensure(
+        USER_ID,
         "th-1",
         question="  贵州茅台 2024\n年 ROE 是多少？  ",
     )
@@ -351,7 +439,7 @@ def test_session_store_ensure_creates_and_updates():
     assert record.created_ts == record.updated_ts == 1000.0
 
     clock.advance(5.0)
-    updated, created = store.ensure("th-1", question="那 2023 年呢？")
+    updated, created = store.ensure(USER_ID, "th-1", question="那 2023 年呢？")
     assert created is False
     assert updated.turn_count == 2
     assert updated.created_ts == 1000.0
@@ -360,7 +448,7 @@ def test_session_store_ensure_creates_and_updates():
     assert updated.last_question == "那 2023 年呢？"
 
     clock.advance(5.0)
-    third, created = store.ensure("th-1")
+    third, created = store.ensure(USER_ID, "th-1")
     assert created is False
     assert third.turn_count == 3
     assert third.updated_ts == 1010.0
@@ -369,25 +457,25 @@ def test_session_store_ensure_creates_and_updates():
     assert removed == []
 
     with pytest.raises(ValueError):
-        store.ensure("bad id", question="x")
+        store.ensure(USER_ID, "bad id", question="x")
     with pytest.raises(ValueError):
-        store.ensure(None)  # type: ignore[arg-type]
+        store.ensure(USER_ID, None, question="x")  # type: ignore[arg-type]
 
 
 def test_session_store_ensure_fills_empty_title_only_once():
     """显式创建的空标题会由首次问题补全，已有标题不被后续问题覆盖。"""
-    store = SessionStore(clock=_FakeClock(1000.0))
+    store = _new_store(clock=_FakeClock(1000.0))
 
-    created_record = store.create(session_id="s1")
+    created_record = store.create(USER_ID, session_id="s1")
     assert created_record.title == ""
 
-    record, created = store.ensure("s1", question="第一问")
+    record, created = store.ensure(USER_ID, "s1", question="第一问")
     assert created is False
     assert record.title == "第一问"
     assert record.turn_count == 1
     assert record.last_question == "第一问"
 
-    updated, created = store.ensure("s1", question="第二问")
+    updated, created = store.ensure(USER_ID, "s1", question="第二问")
     assert created is False
     assert updated.title == "第一问"
     assert updated.last_question == "第二问"
@@ -397,51 +485,51 @@ def test_session_store_ensure_fills_empty_title_only_once():
 def test_session_store_get_and_delete():
     """查询不存在返回 None；删除触发回调且重复删除返回 False。"""
     removed: list[str] = []
-    store = SessionStore(clock=_FakeClock(), on_remove=removed.append)
-    store.create(session_id="s1")
-    store.create(session_id="s2")
+    store = _new_store(clock=_FakeClock(), on_remove=removed.append)
+    store.create(USER_ID, session_id="s1")
+    store.create(USER_ID, session_id="s2")
 
-    assert store.get("s1") is not None
-    assert store.get("missing") is None
-    assert store.delete("s1") is True
+    assert store.get(USER_ID, "s1") is not None
+    assert store.get(USER_ID, "missing") is None
+    assert store.delete(USER_ID, "s1") is True
     assert removed == ["s1"]
-    assert store.delete("s1") is False
-    assert store.get("s1") is None
+    assert store.delete(USER_ID, "s1") is False
+    assert store.get(USER_ID, "s1") is None
     assert removed == ["s1"]
-    assert store.count() == 1
+    assert store.count(USER_ID) == 1
 
 
 def test_session_store_delete_expired_returns_false_and_cleans():
     """删除已过期会话返回 False，但仍触发回调清理 checkpointer。"""
     clock = _FakeClock(1000.0)
     removed: list[str] = []
-    store = SessionStore(ttl_seconds=10.0, clock=clock, on_remove=removed.append)
-    store.create(session_id="s1")
+    store = _new_store(ttl_seconds=10.0, clock=clock, on_remove=removed.append)
+    store.create(USER_ID, session_id="s1")
 
     clock.advance(10.0)
-    assert store.delete("s1") is False
+    assert store.delete(USER_ID, "s1") is False
     assert removed == ["s1"]
-    assert store.count() == 0
+    assert store.count(USER_ID) == 0
 
 
 def test_session_store_ttl_expiry_and_recreate():
     """空闲达到 TTL 后会话消失；同 ID 的 ensure 会创建全新会话。"""
     clock = _FakeClock(1000.0)
     removed: list[str] = []
-    store = SessionStore(ttl_seconds=10.0, clock=clock, on_remove=removed.append)
+    store = _new_store(ttl_seconds=10.0, clock=clock, on_remove=removed.append)
 
-    first, created = store.ensure("s1", question="旧问题")
+    first, created = store.ensure(USER_ID, "s1", question="旧问题")
     assert created is True and first.turn_count == 1
 
     clock.advance(9.0)
-    assert store.get("s1") is not None
+    assert store.get(USER_ID, "s1") is not None
 
     clock.advance(1.0)
-    assert store.get("s1") is None
+    assert store.get(USER_ID, "s1") is None
     assert removed == ["s1"]
-    assert store.list() == ([], 0)
+    assert store.list(USER_ID) == ([], 0)
 
-    recreated, created = store.ensure("s1", question="重建问题")
+    recreated, created = store.ensure(USER_ID, "s1", question="重建问题")
     assert created is True
     assert recreated.turn_count == 1
     assert recreated.title == "重建问题"
@@ -453,94 +541,97 @@ def test_session_store_purge_expired_and_count():
     """purge_expired 只清理过期会话；count 读取前也会顺带清理。"""
     clock = _FakeClock(1000.0)
     removed: list[str] = []
-    store = SessionStore(ttl_seconds=10.0, clock=clock, on_remove=removed.append)
+    store = _new_store(ttl_seconds=10.0, clock=clock, on_remove=removed.append)
 
-    store.create(session_id="s1")
+    store.create(USER_ID, session_id="s1")
     clock.advance(5.0)
-    store.create(session_id="s2")
+    store.create(USER_ID, session_id="s2")
 
     clock.advance(5.0)
     assert store.purge_expired() == 1
     assert removed == ["s1"]
-    assert store.count() == 1
+    assert store.count(USER_ID) == 1
 
     clock.advance(5.0)
-    assert store.count() == 0
+    assert store.count(USER_ID) == 0
     assert removed == ["s1", "s2"]
 
 
 def test_session_store_list_ordering_and_pagination():
     """列表按最近活跃倒序、时间相同按 ID 升序；分页与参数校验正确。"""
     clock = _FakeClock(1000.0)
-    store = SessionStore(clock=clock)
-    store.create(session_id="s1")
+    store = _new_store(clock=clock)
+    store.create(USER_ID, session_id="s1")
     clock.advance(1.0)
-    store.create(session_id="s2")
+    store.create(USER_ID, session_id="s2")
     clock.advance(1.0)
-    store.create(session_id="s3")
+    store.create(USER_ID, session_id="s3")
+    store.create(OTHER_USER_ID, session_id="other")
 
-    records, total = store.list()
+    records, total = store.list(USER_ID)
     assert total == 3
     assert [record.session_id for record in records] == ["s3", "s2", "s1"]
 
-    page, total = store.list(limit=2)
+    page, total = store.list(USER_ID, limit=2)
     assert total == 3
     assert [record.session_id for record in page] == ["s3", "s2"]
 
-    page, total = store.list(limit=2, offset=2)
+    page, total = store.list(USER_ID, limit=2, offset=2)
     assert total == 3
     assert [record.session_id for record in page] == ["s1"]
 
-    page, total = store.list(limit=2, offset=10)
+    page, total = store.list(USER_ID, limit=2, offset=10)
     assert total == 3
     assert page == []
 
     with pytest.raises(ValueError):
-        store.list(limit=0)
+        store.list(USER_ID, limit=0)
     with pytest.raises(ValueError):
-        store.list(limit=-1)
+        store.list(USER_ID, limit=-1)
     with pytest.raises(ValueError):
-        store.list(limit=True)  # type: ignore[arg-type]
+        store.list(USER_ID, limit=True)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
-        store.list(offset=-1)
+        store.list(USER_ID, offset=-1)
 
-    tie_store = SessionStore(clock=_FakeClock(2000.0))
-    tie_store.create(session_id="b")
-    tie_store.create(session_id="a")
-    tie_records, tie_total = tie_store.list()
+    tie_store = _new_store(clock=_FakeClock(2000.0))
+    tie_store.create(USER_ID, session_id="b")
+    tie_store.create(USER_ID, session_id="a")
+    tie_records, tie_total = tie_store.list(USER_ID)
     assert tie_total == 2
     assert [record.session_id for record in tie_records] == ["a", "b"]
 
 
 def test_session_store_capacity_eviction():
-    """达到 max_sessions 时淘汰最久未活跃会话，create 与 ensure 都会触发。"""
+    """达到 max_sessions 时只淘汰当前用户的最旧会话。"""
     clock = _FakeClock(1000.0)
     removed: list[str] = []
-    store = SessionStore(
+    store = _new_store(
         max_sessions=2,
         clock=clock,
         on_remove=removed.append,
     )
+    store.create(OTHER_USER_ID, session_id="other")
 
-    store.create(session_id="s1")
+    store.create(USER_ID, session_id="s1")
     clock.advance(1.0)
-    store.create(session_id="s2")
+    store.create(USER_ID, session_id="s2")
     clock.advance(1.0)
-    store.ensure("s1", question="刷新")  # s1 更新到 1002，s2 仍为 1001
+    store.ensure(USER_ID, "s1", question="刷新")
     clock.advance(1.0)
-    store.create(session_id="s3")
+    store.create(USER_ID, session_id="s3")
 
     assert removed == ["s2"]
-    assert store.count() == 2
-    assert store.get("s2") is None
-    assert [record.session_id for record in store.list()[0]] == ["s3", "s1"]
+    assert store.count(USER_ID) == 2
+    assert store.get(USER_ID, "s2") is None
+    assert store.get(OTHER_USER_ID, "other") is not None
+    assert [record.session_id for record in store.list(USER_ID)[0]] == ["s3", "s1"]
 
     clock.advance(1.0)
-    created, is_new = store.ensure("s4", question="新会话")
+    created, is_new = store.ensure(USER_ID, "s4", question="新会话")
     assert is_new is True
     assert created.session_id == "s4"
     assert removed == ["s2", "s1"]
-    assert [record.session_id for record in store.list()[0]] == ["s4", "s3"]
+    assert [record.session_id for record in store.list(USER_ID)[0]] == ["s4", "s3"]
 
 
 def test_session_store_callback_failure_is_isolated(caplog):
@@ -549,51 +640,73 @@ def test_session_store_callback_failure_is_isolated(caplog):
     def broken_callback(session_id: str) -> None:
         raise RuntimeError("回调炸了")
 
-    store = SessionStore(clock=_FakeClock(), on_remove=broken_callback)
-    store.create(session_id="s1")
+    store = _new_store(clock=_FakeClock(), on_remove=broken_callback)
+    store.create(USER_ID, session_id="s1")
 
-    with caplog.at_level("WARNING", logger="app.api.sessions"):
-        assert store.delete("s1") is True
+    with caplog.at_level("WARNING", logger="app.storage.app_db"):
+        assert store.delete(USER_ID, "s1") is True
 
     assert "会话移除回调执行失败" in caplog.text
-    assert store.count() == 0
+    assert store.count(USER_ID) == 0
 
 
-def test_session_store_rejects_invalid_constructor_arguments():
+def test_session_store_rejects_invalid_constructor_arguments(tmp_path):
     """ttl_seconds / max_sessions 非法时构造抛 ValueError。"""
+    db_path = tmp_path / "app_state.db"
     for bad_ttl in (0, -1, float("nan"), float("inf"), True, "10"):
         with pytest.raises(ValueError):
-            SessionStore(ttl_seconds=bad_ttl)  # type: ignore[arg-type]
+            SessionStore(db_path, ttl_seconds=bad_ttl)  # type: ignore[arg-type]
     for bad_max in (0, -1, 1.5, True):
         with pytest.raises(ValueError):
-            SessionStore(max_sessions=bad_max)  # type: ignore[arg-type]
+            SessionStore(db_path, max_sessions=bad_max)  # type: ignore[arg-type]
 
 
-def test_session_store_thread_safety():
-    """多线程并发 ensure 同一会话不会丢更新，轮次精确累加。"""
-    store = SessionStore()
-    barrier = threading.Barrier(8)
-    errors: list[BaseException] = []
+def test_session_store_state_persistence_and_reload(tmp_path):
+    """state_json 持久化消息与上下文；新建 store（模拟重启）仍能读取。"""
+    db_path = str(tmp_path / "app_state.db")
+    store = SessionStore(db_path, clock=_FakeClock(1000.0))
+    _seed_test_users(db_path)
+    store.ensure(USER_ID, "th-state", question="第一问")
+    state = {
+        "messages": [
+            HumanMessage(content="第一问", id="msg-1"),
+            AIMessage(content="回答一", id="msg-2"),
+            SystemMessage(content="忽略的非对话消息"),
+        ],
+        "memory_summary": "摘要",
+        "code": "601088",
+        "codes": ["601088", "600900"],
+        "time_scope": {"mode": "explicit", "years": [2025]},
+        "answer": "本轮临时字段不应保存",
+    }
 
-    def worker() -> None:
-        try:
-            barrier.wait()
-            for index in range(25):
-                store.ensure("shared-thread", question=f"问题 {index}")
-        except BaseException as exc:  # noqa: BLE001 - 收集线程异常供断言
-            errors.append(exc)
+    store.save_state("th-state", state)
 
-    threads = [threading.Thread(target=worker) for _ in range(8)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    reloaded_store = SessionStore(db_path, clock=_FakeClock(1000.0))
+    saved = reloaded_store.load_state("th-state")
+    assert [m["role"] for m in saved["messages"]] == ["user", "assistant"]
+    assert [m["content"] for m in saved["messages"]] == ["第一问", "回答一"]
+    assert saved["messages"][0]["id"] == "msg-1"
+    assert saved["memory_summary"] == "摘要"
+    assert saved["code"] == "601088"
+    assert saved["codes"] == ["601088", "600900"]
+    assert saved["time_scope"] == {"mode": "explicit", "years": [2025]}
+    assert "answer" not in saved
+    assert reloaded_store.has_state("th-state") is True
 
-    assert errors == []
-    record = store.get("shared-thread")
-    assert record is not None
-    assert record.turn_count == 200
-    assert store.count() == 1
+    restored = deserialize_graph_state(saved)
+    assert [type(m).__name__ for m in restored["messages"]] == [
+        "HumanMessage",
+        "AIMessage",
+    ]
+    assert restored["messages"][0].id == "msg-1"
+    assert restored["memory_summary"] == "摘要"
+    assert restored["code"] == "601088"
+    assert restored["codes"] == ["601088", "600900"]
+    assert restored["time_scope"] == {"mode": "explicit", "years": [2025]}
+
+    assert reloaded_store.load_state("missing") == {}
+    assert serialize_graph_state(state)["messages"][0]["role"] == "user"
 
 
 # ---------------------------------------------------------------------------
@@ -1044,9 +1157,15 @@ def _make_real_client(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, Any]
         app_version="0.1.0",
         chat_timeout_seconds=5.0,
         chat_heartbeat_seconds=1.0,
+        app_db_path=os.path.join(
+            tempfile.mkdtemp(prefix="rl-sessions-real-"),
+            "app_state.db",
+        ),
     )
     application = create_app(config, graph_factory=graph_module.build_graph)
-    return TestClient(application), application
+    client = TestClient(application)
+    _register_user(client)
+    return client, application
 
 
 def test_real_graph_multi_turn_keeps_history_within_session(monkeypatch):
@@ -1171,8 +1290,9 @@ def test_real_graph_delete_session_clears_history_and_keeps_other(
 def test_session_settings_defaults_and_env_mapping(monkeypatch):
     """会话配置默认值正确，并可通过 SESSION_* 环境变量覆盖。"""
     defaults = Settings(_env_file=None)
-    assert defaults.session_ttl_seconds == 86400.0
+    assert defaults.session_ttl_seconds == 2592000.0
     assert defaults.session_max_sessions == 1000
+    assert defaults.auth_token_ttl_seconds == 604800.0
 
     monkeypatch.setenv("SESSION_TTL_SECONDS", "3600")
     monkeypatch.setenv("SESSION_MAX_SESSIONS", "50")

@@ -50,11 +50,13 @@ import threading
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
+from app.api.auth import UserResponse, get_current_user
 from app.api.guard import (
+    GuardError,
     MAX_QUESTION_LENGTH,
     MAX_THREAD_ID_LENGTH,
     Deadline,
@@ -64,8 +66,16 @@ from app.api.guard import (
 )
 # generate_thread_id 由会话模块统一维护（session_id 与 thread_id 同值），
 # 此处重新导出以保持 ``app.api.chat.generate_thread_id`` 的兼容入口。
-from app.api.sessions import generate_thread_id, get_session_store
+from app.api.sessions import (
+    SessionStore,
+    generate_thread_id,
+    get_session_store,
+)
 from app.config import Settings, settings
+from app.storage.app_db import (
+    SessionOwnershipError,
+    deserialize_graph_state,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -496,6 +506,7 @@ async def _stream_chat_events(
     timeout_seconds: float,
     heartbeat_seconds: float,
     retry_policy: RetryPolicy | None = None,
+    session_store: SessionStore | None = None,
 ) -> AsyncIterator[str]:
     """执行工作流并异步产出 SSE 文本块。
 
@@ -516,6 +527,12 @@ async def _stream_chat_events(
     retry_policy:
         可选的流式失败重试策略；None 时默认不重试。只会在尚未输出任何
         ``progress`` 事件前按策略重试。
+    session_store:
+        可选的 SQLite 会话存储；传入时用于：
+
+        - 续聊首轮若 checkpointer 无历史，从 ``state_json`` 恢复跨轮上下文
+          （进程重启后仍可接着聊）；
+        - 每轮结束/异常/停止时把最终状态快照写回 ``state_json``。
 
     生成
     ----
@@ -576,11 +593,59 @@ async def _stream_chat_events(
             attempt = 1
             progress_emitted = False
 
+            def snapshot_state() -> Mapping[str, Any] | None:
+                """读取当前图状态快照；失败返回 None。"""
+                try:
+                    snapshot = graph.get_state(config)
+                    values = getattr(snapshot, "values", snapshot)
+                    return values if isinstance(values, Mapping) else None
+                except Exception as exc:  # noqa: BLE001 - 状态读取失败不阻断
+                    logger.warning(
+                        "读取图状态失败（thread_id=%s）：%s: %s",
+                        thread_id,
+                        type(exc).__name__,
+                        exc,
+                    )
+                    return None
+
+            def persist_state(state: Mapping[str, Any] | None) -> None:
+                """把图状态快照写入 SQLite 会话状态（失败只记 warning）。"""
+                if session_store is None or not isinstance(state, Mapping):
+                    return
+                try:
+                    session_store.save_state(thread_id, state)
+                except Exception as exc:  # noqa: BLE001 - 保存失败不影响本轮回答
+                    logger.warning(
+                        "保存会话状态失败（thread_id=%s）：%s: %s",
+                        thread_id,
+                        type(exc).__name__,
+                        exc,
+                    )
+
+            def build_stream_input() -> dict[str, Any]:
+                """构造 graph.stream 输入：必要时从 SQLite 快照恢复上下文。"""
+                payload: dict[str, Any] = {"question": question}
+                if session_store is None:
+                    return payload
+                persisted = session_store.load_state(thread_id)
+                if not isinstance(persisted, Mapping) or not persisted.get("messages"):
+                    return payload
+                existing = snapshot_state()
+                existing_messages = (
+                    existing.get("messages") if isinstance(existing, Mapping) else None
+                )
+                if isinstance(existing_messages, (list, tuple)) and existing_messages:
+                    # 当前进程 checkpointer 已有状态，无需重复注入历史消息。
+                    return payload
+                restored = deserialize_graph_state(persisted)
+                payload.update(restored)
+                return payload
+
             while True:
                 stream_iterator: Any = None
                 try:
                     stream_iterator = graph.stream(
-                        {"question": question},
+                        build_stream_input(),
                         config=config,
                         stream_mode="updates",
                     )
@@ -610,12 +675,16 @@ async def _stream_chat_events(
                             )
 
                     if stop_event.is_set():
+                        # 超时/断连时尽量保存已产生的状态（例如已写入的用户问题）。
+                        persist_state(snapshot_state())
                         return
 
                     snapshot = graph.get_state(config)
                     state = getattr(snapshot, "values", snapshot)
                     if not isinstance(state, Mapping):
                         state = {}
+                    # 先把最终状态落盘，再发送 answer/done，保证立即刷新或重启可见。
+                    persist_state(state)
                     enqueue(
                         format_sse_event(
                             "answer",
@@ -631,6 +700,7 @@ async def _stream_chat_events(
                     return
                 except BaseException as exc:  # noqa: BLE001 - 后台线程异常需转成事件
                     if stop_event.is_set():
+                        persist_state(snapshot_state())
                         return
 
                     if policy.should_retry(
@@ -659,6 +729,8 @@ async def _stream_chat_events(
                         type(exc).__name__,
                         _format_payload_exception(exc),
                     )
+                    # 异常时也尽量保存已产生的状态（例如 prepare_turn 写入的用户消息）。
+                    persist_state(snapshot_state())
                     enqueue(
                         format_sse_event(
                             "error",
@@ -750,6 +822,7 @@ router = APIRouter(tags=["chat"])
 async def chat_stream(
     request: Request,
     payload: ChatRequest,
+    user: UserResponse = Depends(get_current_user),
 ) -> StreamingResponse:
     """接收问题并以 SSE 流式返回处理进度与最终答案。
 
@@ -759,6 +832,8 @@ async def chat_stream(
         FastAPI 请求对象，用于读取应用配置 / 图实例与检测客户端断连。
     payload:
         已校验的请求体（``question`` 必填，``thread_id`` 可选）。
+    user:
+        当前登录用户（Cookie 鉴权注入）；会话归属与隔离按 user_id 判断。
 
     返回
     ----
@@ -767,17 +842,31 @@ async def chat_stream(
 
     说明
     ----
-    - 在返回流式响应前调用会话存储 ``ensure``：新 ``thread_id`` 自动注册
-      会话，已有 ``thread_id`` 刷新活跃时间、递增轮次并更新最近问题；
-    - 会话存储未安装（独立使用路由的测试场景）时跳过会话记录，其余流程
-      保持不变。
+    - 在返回流式响应前调用 SQLite 会话存储 ``ensure``：新 ``thread_id`` 归属
+      当前用户并自动注册，已有自己的 ``thread_id`` 刷新活跃时间、递增轮次并
+      更新最近问题；若 ``thread_id`` 属于其他用户则返回 404；
+    - 流式 worker 在续聊首轮自动从 SQLite 快照恢复跨轮上下文，并在每轮
+      结束/异常/停止时保存最新状态，重启后历史仍然保留；
+    - 会话存储未安装（独立使用路由的测试场景）时跳过会话记录与持久化，
+      其余流程保持不变。
     """
     chat_settings = _get_chat_settings(request)
     graph = get_graph(request)
     thread_id = payload.thread_id or generate_thread_id()
     session_store = get_session_store(request)
     if session_store is not None:
-        session_store.ensure(thread_id, question=payload.question)
+        try:
+            session_store.ensure(
+                user.user_id,
+                thread_id,
+                question=payload.question,
+            )
+        except SessionOwnershipError as exc:
+            raise GuardError(
+                404,
+                "session_not_found",
+                "会话不存在或已过期",
+            ) from exc
     retry_policy = RetryPolicy(
         max_retries=getattr(chat_settings, "api_max_retries", 0),
         backoff_seconds=getattr(
@@ -796,6 +885,7 @@ async def chat_stream(
             timeout_seconds=chat_settings.chat_timeout_seconds,
             heartbeat_seconds=chat_settings.chat_heartbeat_seconds,
             retry_policy=retry_policy,
+            session_store=session_store,
         ),
         media_type=SSE_MEDIA_TYPE,
         headers=dict(SSE_HEADERS),

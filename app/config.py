@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     # API 服务监听地址与端口（用于 python -m app.main / uvicorn 启动）
     app_host: str = "127.0.0.1"
     app_port: int = Field(default=8000, ge=1, le=65535)
+    # 应用状态 SQLite 文件（用户、登录令牌、会话元数据与多轮上下文）
+    app_db_path: str = "data/app_state.db"
 
     # API / SSE 流式
     # 单次 /chat SSE 请求的最长持续时间（秒）与心跳间隔（秒）
@@ -53,9 +55,11 @@ class Settings(BaseSettings):
     api_max_retries: int = Field(default=1, ge=0, le=5)
     api_retry_backoff_seconds: float = Field(default=0.5, ge=0)
 
-    # 会话管理：内存会话注册表的空闲过期时间（秒）与最大保留会话数量
-    session_ttl_seconds: float = Field(default=86400.0, gt=0)
+    # 会话管理：SQLite 会话注册表的空闲过期时间（秒）与每用户最大会话数量
+    session_ttl_seconds: float = Field(default=2592000.0, gt=0)
     session_max_sessions: int = Field(default=1000, ge=1)
+    # 登录 Cookie 令牌有效期（秒），默认 7 天
+    auth_token_ttl_seconds: float = Field(default=604800.0, gt=0)
 
     # Rerank（DashScope 原生 text-rerank 接口）
     # rerank_api_key 为空时回退使用 embed_api_key，便于复用同一个 DashScope 账号。

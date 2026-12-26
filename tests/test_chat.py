@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
+import tempfile
 import time
 from typing import Any
 
@@ -186,9 +188,19 @@ def _make_client(
         "chat_heartbeat_seconds": 1.0,
     }
     values.update(settings_overrides)
+    values.setdefault(
+        "app_db_path",
+        os.path.join(tempfile.mkdtemp(prefix="rl-chat-"), "app_state.db"),
+    )
     config = Settings(_env_file=None, **values)
     application = create_app(config, graph_factory=lambda: graph)
-    return TestClient(application), application
+    client = TestClient(application)
+    registered = client.post(
+        "/auth/register",
+        json={"username": "tester", "password": "secret1"},
+    )
+    assert registered.status_code in (201, 409)
+    return client, application
 
 
 def _parse_sse(text: str) -> list[dict[str, Any]]:
@@ -836,9 +848,18 @@ def test_chat_stream_works_with_real_graph_and_fake_nodes(monkeypatch):
         app_version="0.1.0",
         chat_timeout_seconds=5.0,
         chat_heartbeat_seconds=1.0,
+        app_db_path=os.path.join(
+            tempfile.mkdtemp(prefix="rl-chat-real-"),
+            "app_state.db",
+        ),
     )
     application = create_app(config, graph_factory=build_graph)
     client = TestClient(application)
+    registered = client.post(
+        "/auth/register",
+        json={"username": "tester", "password": "secret1"},
+    )
+    assert registered.status_code == 201
 
     response = client.post("/chat", json={"question": "真实图流式测试"})
 
