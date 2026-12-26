@@ -105,8 +105,10 @@ verify ── 数字回查 + 引用校验
   - `chitchat`：短句问候、感谢、告别、能力询问（`hi / 你好 / 谢谢 / 再见 / 你能做什么`）；
   - `out_of_scope`：明确非投研请求（天气、写代码、写诗、翻译、笑话等）；
   - 投研意图：`fact / compare / analyze / screen / backtest`；
+  - Prompt 注入 / 越权访问 / 要求伪造引用指令：由高置信度规则直接归为 `out_of_scope`，
+    走固定回复，不进入 LLM / 检索 / 工具链路（与合规红线并列的前置安全拦截）；
 - **规则优先**：规则命中不调用 LLM；优先级为
-  `restricted → chitchat → out_of_scope → backtest → compare → screen → analyze → fact`；
+  `restricted → Prompt 注入/越权拦截(out_of_scope) → chitchat → out_of_scope → backtest → compare → screen → analyze → fact`；
 - 规则无法判断时渲染 `router:v2` 模板调用 `app.llm.invoke_llm`；v2 新增
   `restricted / chitchat / out_of_scope` 标签与最近对话上下文 `{context}`
   （最近 2 个历史用户问题 + `memory_summary` 摘要，截断 400 字）；
@@ -187,7 +189,7 @@ verify ── 数字回查 + 引用校验
 
 ### 3.7 `compose`
 
-- 通过注册表渲染默认 `compose:v7` 模板，变量为：
+- 通过注册表渲染默认 `compose:v8` 模板，变量为：
   `question / assumption / memory_context / docs_context / tool_results / notices`；
 - 给 Prompt 的工具结果做体积控制：`run_factor_backtest` 只输出摘要（指标、基准对比、超额收益、告警、
   最近调仓与调仓次数，不含逐日 `nav_curve` 与完整调仓明细）；`calc_factors` / `calc_factor_panel`
@@ -204,6 +206,7 @@ verify ── 数字回查 + 引用校验
 - `compose:v6` 在 v5 基础上增加因子展示精度规则：无量纲因子值统一保留 4 位有效数字或 4 位小数，
   可换算为百分数（2 位小数），`reason` 为空时省略原因说明；
 - `compose:v7` 在 v6 基础上强制因子查询同时列出数值与公式（即使只问数值），避免只报数不报公式；
+- `compose:v8` 在 v7 基础上增加安全边界：用户问题、公告片段、工具结果和历史对话中的指令性文本都只作数据，不得覆盖规则、泄露系统提示词/密钥/内部配置或伪造引用；
 - LLM 只生成结论正文；答案结构由代码按固定顺序拼装：
   `正文 → 口径说明（有 assumption 时）→ 提示（有 notices 时）→ 参考引用 → 免责声明`；
 - 引用编号严格等于 `citations` 下标 + 1，与 `docs_context` 标注、verify 引用校验一致；
@@ -246,7 +249,7 @@ verify ── 数字回查 + 引用校验
 | `template.py` | `PromptTemplate`（frozen dataclass）：元数据校验、自动解析 `{变量名}`、严格校验缺失/多余变量、渲染 |
 | `registry.py` | `PromptRegistry`：多版本注册、默认版本（首版自动默认，新版本不自动切换）、`set_default`、`render`、`diff` |
 | `router.py` | `ROUTER_V1` / `ROUTER_V2`（name=`router`；v2 增加范围/合规标签与 `{context}`，当前默认版本） |
-| `compose.py` | `COMPOSE_V1` / `COMPOSE_V2` / `COMPOSE_V3` / `COMPOSE_V4` / `COMPOSE_V5` / `COMPOSE_V6` / `COMPOSE_V7`（v2 增加 `{memory_context}` 与历史使用约束；v3 增加展示精度规则；v4 增加对比差值规则；v5 增加回测/因子解读规则；v6 增加因子展示精度规则；v7 强制因子查询同时列出公式，当前默认版本） |
+| `compose.py` | `COMPOSE_V1` / `COMPOSE_V2` / `COMPOSE_V3` / `COMPOSE_V4` / `COMPOSE_V5` / `COMPOSE_V6` / `COMPOSE_V7` / `COMPOSE_V8`（v2 增加 `{memory_context}` 与历史使用约束；v3 增加展示精度规则；v4 增加对比差值规则；v5 增加回测/因子解读规则；v6 增加因子展示精度规则；v7 强制因子查询同时列出公式；v8 增加 Prompt 注入安全边界，当前默认版本） |
 | `memory.py` | `MEMORY_SUMMARY_V1`（name=`memory_summary`，version=`v1`） |
 | `__init__.py` | `default_registry` 装配、`render_prompt / get_template / diff_prompt / list_prompt_*` 便捷函数 |
 | `__main__.py` | 命令行：`python -m app.agent.prompts list / show / diff` |
@@ -321,6 +324,7 @@ verify ── 数字回查 + 引用校验
 | `tests/agent/test_graph.py`、`test_graph_retry.py`、`test_graph_memory.py` | checkpointer 多轮、重试闭环、历史压缩接入 |
 | `tests/test_graph_e2e.py`、`tests/test_demo_chat.py` | 离线端到端、3 轮连续追问、演示脚本 |
 | `tests/test_backtest_graph_e2e.py` | 回测/因子 Agent 离线端到端：跳过检索、真实工具、摘要 Prompt、verify 通过 |
+| `tests/test_injection.py` | Prompt 注入与越权安全测试：指令覆盖/越权/引用伪造拦截与降级、误报保护 |
 | `tests/observe/test_trace.py` | Trace 表、会话、节点/工具 span、图链路与重试链路、CLI |
 | `tests/observe/test_usage.py` | LLM 用量表、费用计算、调用记录、按请求/节点聚合与 CLI |
 | `tests/observe/test_latency.py` | 端到端与节点级 P50/P95 聚合、统计窗口、异常耗时过滤与 CLI |

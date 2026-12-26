@@ -25,7 +25,7 @@ LangGraph 工作流（当前已实现）
          └─ 回测/因子计划 → 跳过 retrieve 直接进入 act
     → act（工具执行：get_financials / calc_metrics / screen_stocks /
            calc_factors / calc_factor_panel / run_factor_backtest）
-    → compose（Prompt v7 + LLM 正文 + 代码拼装答案结构；回测/因子结果使用摘要）
+    → compose（Prompt v8 + LLM 正文 + 代码拼装答案结构；回测/因子结果使用摘要，安全边界约束）
     → verify（数字回查 + 引用校验）
          ├─ pass / give_up → END
          └─ retry → prepare_retry → retrieve | act（最多 2 次重试）
@@ -61,12 +61,12 @@ LangGraph 工作流（当前已实现）
 | 节点 | 职责 | 失败处理 |
 |---|---|---|
 | `prepare_turn` | 压缩超预算历史、重置本轮临时字段、追加本轮 `HumanMessage` | 摘要失败由 memory 层确定性兜底 |
-| `router` | 意图分类：事实 / 对比 / 分析 / 筛选 / 回测 | 规则优先；LLM 异常或非法标签回退 `analyze` |
+| `router` | 意图分类：事实 / 对比 / 分析 / 筛选 / 回测；前置拦截合规红线、Prompt 注入与越权请求 | 规则优先；LLM 异常或非法标签回退 `analyze` |
 | `plan` | 意图 → 工具计划，选择真实工具名；backtest 按问题动态选 `run_factor_backtest` / `calc_factors` / `calc_factor_panel` | 确定性映射，不调用 LLM |
 | `parse_params` | 解析公司、年份/报告期、指标、筛选条件、因子与回测日期并补齐 `plan.args` | 缺失字段保持缺失，由后续工具校验/降级 |
 | `retrieve` | 混合检索公告/年报，派生去重引用；回测/因子计划不包含 retrieve 步骤时由条件边跳过 | 空结果不伪造文档，写 `notices` 提示；异常上抛 |
 | `act` | 顺序执行计划中的工具步骤，记录 `tool_results`（含因子与回测工具） | 单步失败记 `error` 并继续独立步骤，汇总提示 |
-| `compose` | 渲染 Prompt v7、LLM 生成正文、拼装口径/提示/引用/免责声明；回测/因子结果向 LLM 提供精简摘要 | LLM 异常向上抛出；正文不依赖工具/引用由 Prompt 约束 |
+| `compose` | 渲染 Prompt v8、LLM 生成正文、拼装口径/提示/引用/免责声明；回测/因子结果向 LLM 提供精简摘要，Prompt 声明数据与指令安全边界 | LLM 异常向上抛出；正文不依赖工具/引用由 Prompt 约束 |
 | `verify` | 数字回查 + 引用校验，写入校验结果与重试目标 | 不通过按 `retry_target` 重试，最多 2 次 |
 
 详细字段读写关系、Prompt 版本化、记忆压缩与演示脚本见 [agent-orchestration.md](agent-orchestration.md)。

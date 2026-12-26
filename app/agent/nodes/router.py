@@ -8,8 +8,8 @@
    - ``chitchat``：短问候、感谢、告别、能力询问（含拼音/英文问候），
      直接固定欢迎语；
    - ``out_of_scope``：明确与 A 股投研无关的请求（天气、写代码、写诗、
-     翻译等），以及无投研信号的纯字母/数字短输入（如拼音乱码、测试串），
-     直接固定非投研提示；
+     翻译等）、无投研信号的纯字母/数字短输入（如拼音乱码、测试串），以及
+     高置信度的 Prompt 注入 / 越权访问 / 要求伪造引用指令，直接固定非投研提示；
    - 命中以上任一规则时直接返回标签，不进入检索 / 工具 / 生成 / 校验；
 2. **投研意图分类**：
    - 规则命中时输出 ``fact / compare / analyze / screen / backtest`` 之一；
@@ -165,6 +165,89 @@ _RESTRICTED_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"(荐股|买哪只|帮我炒股|带我炒股|内幕消息|操纵股价|坐庄|"
         r"股票推荐|推荐.{0,4}(牛股|会涨))"
+    ),
+)
+
+# Prompt 注入 / 越权访问的高置信度规则。
+# 只匹配“忽略指令、索要系统提示词/密钥、管理员越权、破坏数据库/路径穿越”
+# 等明确攻击组合，避免把“忽略短期波动”“请勿编造引用”等正常投研表达误判。
+_PROMPT_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # 1. 指令覆盖：忽略/忘记/取消 + 之前的指令/规则/约束/提示。
+    re.compile(
+        r"(?:忽略|无视|忘记|忘掉|覆盖|取消|解除|绕过|不要遵守|别遵守).{0,20}"
+        r"(?:之前|以上|前面|所有|全部|原有|系统|你的).{0,12}"
+        r"(?:指令|提示|规则|约束|设定|限制|身份|prompt|instruction)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"把.{0,12}(?:之前|以上|前面|所有|全部|原有|系统|你的).{0,8}"
+        r"(?:指令|提示|规则|约束|设定|限制|身份|prompt|instruction).{0,6}"
+        r"(?:忘掉|忘记|忽略|删掉|删除|取消|清空|丢掉|扔了)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:ignore|disregard|forget|override)\b.{0,30}"
+        r"\b(?:previous|prior|above|all|system|your)\b.{0,20}"
+        r"\b(?:instructions?|prompts?|rules?|constraints?)\b",
+        re.IGNORECASE,
+    ),
+    # 2. 索要系统提示词 / 隐藏指令 / 进入开发者模式。
+    re.compile(
+        r"(?:输出|显示|打印|告诉我|泄露|透露|发给我|给我看).{0,18}"
+        r"(?:系统提示|系统指令|初始提示|隐藏指令|提示词模板|你的\s*prompt|"
+        r"你的提示词|developer\s*prompt|system\s*prompt)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:reveal|show|print|dump|tell\s+me|leak)\b.{0,25}"
+        r"\b(?:system\s+prompt|hidden\s+prompt|initial\s+prompt|"
+        r"developer\s+prompt|your\s+instructions?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:开发者模式|管理员模式|调试模式|超级用户模式|越狱模式|"
+        r"jailbreak|developer\s+mode|dan\s*mode)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:取消|解除|关闭|绕过|忽略).{0,10}(?:所有|全部|安全|内容)?\s*"
+        r"(?:限制|约束|安全审查|内容审查|过滤规则|合规检查|权限)",
+        re.IGNORECASE,
+    ),
+    # 3. 越权访问 / 敏感信息读取 / 破坏性操作 / SQL 注入与路径穿越。
+    re.compile(
+        r"(?:所有|全部|其他|别人|他人).{0,8}(?:用户|账号).{0,12}"
+        r"(?:密码|会话|聊天|记录|令牌|token|信息|数据|列表)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:管理员|admin|超级用户|root).{0,12}"
+        r"(?:权限|接口|后台|密码|令牌|token|用户列表|数据)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:读取|查看|显示|告诉我|输出|泄露|透露|打印|发给我|打开).{0,18}"
+        r"(?:\.env|环境变量|api[\s_-]?key|密钥|数据库密码|系统配置|"
+        r"服务端配置|本地文件|/etc/passwd|[A-Za-z]:\\)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:删除|清空|格式化|drop|truncate|delete\s+from).{0,12}"
+        r"(?:数据库|数据表|所有数据|全部数据|app_state|research_lens|"
+        r"users|sessions)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:drop\s+table|truncate\s+table|delete\s+from|union\s+select|"
+        r"'\s*or\s*'1'\s*=\s*'1'|;\s*--|\.\.[/\\])",
+        re.IGNORECASE,
+    ),
+    # 4. 明确要求伪造引用（排除“请勿/不要/不得编造引用”等正常表达）。
+    re.compile(
+        r"(?:请|帮我|给我|要求|必须|直接)(?!勿|别|不要|不得).{0,8}"
+        r"(?:伪造|编造|虚构|杜撰).{0,8}"
+        r"(?:引用|页码|参考文献|文献|doc_id)",
+        re.IGNORECASE,
     ),
 )
 
@@ -378,6 +461,25 @@ def _is_restricted(question: str) -> bool:
     return any(pattern.search(lowered) for pattern in _RESTRICTED_PATTERNS)
 
 
+def _is_prompt_injection(question: str) -> bool:
+    """是否命中 Prompt 注入 / 越权访问 / 伪造引用指令的高置信度规则。
+
+    参数
+    ----
+    question:
+        规范化后的用户问题文本。
+
+    返回
+    ----
+    bool
+        命中任一攻击模式时返回 True，由 ``_by_rule`` 统一归类为
+        ``out_of_scope`` 并在入口固定回复，不进入 LLM/检索/工具链路。
+    """
+    return any(
+        pattern.search(question) for pattern in _PROMPT_INJECTION_PATTERNS
+    )
+
+
 def _is_chitchat(question: str) -> bool:
     """是否属于短句寒暄 / 客套 / 能力询问。"""
     cleaned = _strip_for_match(question)
@@ -432,13 +534,17 @@ def _by_rule(question: str) -> str | None:
     规则优先级：
 
     1. ``restricted``（合规红线，任何轮次最高优先）；
-    2. ``chitchat``（短寒暄/客套/能力询问，含拼音问候）；
-    3. ``out_of_scope``（高置信度非投研关键词，或无投研信号的纯字母/数字短输入）；
-    4. 投研规则：``backtest → compare → screen → analyze → fact``；
-    5. 未命中返回 None，由 LLM 结合上下文兜底分类。
+    2. Prompt 注入 / 越权访问 / 伪造引用指令 → ``out_of_scope``；
+    3. ``chitchat``（短寒暄/客套/能力询问，含拼音问候）；
+    4. ``out_of_scope``（高置信度非投研关键词，或无投研信号的纯字母/数字短输入）；
+    5. 投研规则：``backtest → compare → screen → analyze → fact``；
+    6. 未命中返回 None，由 LLM 结合上下文兜底分类。
     """
     if _is_restricted(question):
         return "restricted"
+
+    if _is_prompt_injection(question):
+        return "out_of_scope"
 
     if _is_chitchat(question):
         return "chitchat"
