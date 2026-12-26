@@ -70,6 +70,29 @@ EXPECTED_IDS = {
     "search-modal-input",
     "search-modal-close",
     "search-modal-results",
+    "source-modal",
+    "source-modal-backdrop",
+    "source-modal-card",
+    "source-resize-handle",
+    "source-modal-title",
+    "source-modal-meta",
+    "source-modal-close",
+    "source-modal-body",
+    "source-modal-status",
+    "source-modal-chunks",
+    "source-tab-image",
+    "source-tab-text",
+    "source-zoom-controls",
+    "source-zoom-out",
+    "source-zoom-in",
+    "source-zoom-value",
+    "source-modal-image-wrap",
+    "source-modal-image",
+    "source-prev-btn",
+    "source-page-indicator",
+    "source-next-btn",
+    "source-open-pdf",
+    "source-download-pdf",
     "tpl-session-item",
     "tpl-user-message",
     "tpl-assistant-message",
@@ -174,11 +197,23 @@ def test_ui_page_includes_required_templates(client):
 
     for class_name in (
         "session-item",
+        "session-date",
         "message-user",
+        "user-bubble",
         "message-assistant",
         "process-card",
         "process-step",
         "citation-item",
+        "citation-card",
+        "citation-card-head",
+        "citation-card-title",
+        "citation-card-download",
+        "citation-pages",
+        "citation-doc",
+        "source-modal",
+        "source-card",
+        "source-chunks",
+        "source-footer",
         "notice-item",
         "message-error",
         "retry-btn",
@@ -340,6 +375,97 @@ def test_ui_html_ids_match_script_references(client):
         assert key_id in referenced_ids
 
 
+def test_ui_script_markdown_rendering_contract(client):
+    """ui.js 包含安全 Markdown 渲染、原始答案保留与日期格式化契约。"""
+    js = client.get("/ui/static/ui.js").text
+    css = client.get("/ui/static/ui.css").text
+
+    for keyword in (
+        "renderMarkdown",
+        "sanitizeMarkdownUrl",
+        "assistant.rawAnswer",
+        "md-table-wrap",
+        "formatSessionDate",
+        "formatSessionDateTime",
+        "昨天",
+    ):
+        assert keyword in js
+
+    # 危险协议拒绝逻辑（静态检查）与链接安全属性。
+    assert "noopener noreferrer" in js
+    assert 'target", "_blank"' in js
+    # Markdown 排版样式存在且答案正文不再使用 pre-wrap 整体保留空白。
+    assert ".md-table-wrap" in css
+    assert ".user-bubble" in css
+    assert ".session-date" in css
+    assert "white-space: pre-wrap" not in css.split(".answer-text {", 1)[1].split("}", 1)[0]
+
+
+def test_ui_script_source_viewer_contract(client):
+    """ui.js / ui.css 包含原文弹窗、引用角标与 PDF 下载链接契约。"""
+    js = client.get("/ui/static/ui.js").text
+    css = client.get("/ui/static/ui.css").text
+
+    for function_name in (
+        "openSourceViewer",
+        "closeSourceViewer",
+        "loadSourcePage",
+        "applySourcePageData",
+        "sourcePageImageUrl",
+        "setSourceMode",
+        "adjustSourceZoom",
+        "startSourceResize",
+        "applySourceCardWidth",
+        "renderCitations",
+        "linkAnswerCitations",
+        "stripEmbeddedReferences",
+    ):
+        assert f"function {function_name}" in js
+
+    for keyword in (
+        'API_REPORTS = "/reports"',
+        "/pages/",
+        "/image",
+        "/download",
+        "/file",
+        "preventDefault",
+        "inline-citation",
+        "citation-page-link",
+        "citation-card-download",
+        "citation-card-title",
+        "sourceViewer",
+        "原页图片",
+        "提取文本",
+        "stripEmbeddedReferences",
+    ):
+        assert keyword in js
+
+    for style in (
+        ".source-modal",
+        ".source-body",
+        "overflow-y: auto",
+        ".source-toolbar",
+        ".source-tabs",
+        ".source-image-wrap",
+        ".source-page-image",
+        ".source-resize-handle",
+        "ew-resize",
+        "1280px",
+        "92vh",
+        ".source-chunks",
+        ".inline-citation",
+        ".citation-list",
+        ".citation-card",
+        ".citation-pages",
+        ".citation-page-link",
+    ):
+        assert style in css
+
+    # 下载链接使用服务端 attachment 接口，弹窗 PDF 预览新标签打开。
+    assert 'setAttribute("href", reportDownloadUrl' in js
+    assert 'target="_blank"' in client.get("/ui").text
+
+
 def test_ui_script_view_switch_and_grouping_helpers(client):
     """脚本包含两态切换与时间分组逻辑的关键函数与分组标签。"""
     js = client.get("/ui/static/ui.js").text
@@ -355,6 +481,9 @@ def test_ui_script_view_switch_and_grouping_helpers(client):
         "openSearchModal",
         "closeSearchModal",
         "renderSearchResults",
+        "renderMarkdown",
+        "sanitizeMarkdownUrl",
+        "formatSessionDate",
     ):
         assert f"function {function_name}" in js
 

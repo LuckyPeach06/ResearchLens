@@ -28,6 +28,7 @@
   const API_CHAT = "/chat";
   const API_HEALTH = "/health";
   const API_AUTH = "/auth";
+  const API_REPORTS = "/reports";
   const MAX_QUESTION_LENGTH = 2000;
   const SESSION_LIST_LIMIT = 50;
   const MOBILE_MEDIA_QUERY = "(max-width: 768px)";
@@ -94,6 +95,22 @@
     stopRequested: false,
     currentAssistant: null,
     toastTimer: null,
+    sourceViewer: {
+      docId: "",
+      page: 0,
+      pageCount: null,
+      prevPage: null,
+      nextPage: null,
+      mode: "image",
+      zoom: 100,
+      textReady: false,
+      imageReady: false,
+      textError: "",
+      imageError: "",
+      requestSeq: 0,
+      lastFocus: null,
+      cardWidth: null,
+    },
   };
 
   const dom = {};
@@ -168,6 +185,29 @@
     dom.searchModalInput = byId("search-modal-input");
     dom.searchModalClose = byId("search-modal-close");
     dom.searchModalResults = byId("search-modal-results");
+    dom.sourceModal = byId("source-modal");
+    dom.sourceModalBackdrop = byId("source-modal-backdrop");
+    dom.sourceCard = byId("source-modal-card");
+    dom.sourceResizeHandle = byId("source-resize-handle");
+    dom.sourceModalTitle = byId("source-modal-title");
+    dom.sourceModalMeta = byId("source-modal-meta");
+    dom.sourceModalClose = byId("source-modal-close");
+    dom.sourceModalBody = byId("source-modal-body");
+    dom.sourceModalStatus = byId("source-modal-status");
+    dom.sourceModalChunks = byId("source-modal-chunks");
+    dom.sourceTabImage = byId("source-tab-image");
+    dom.sourceTabText = byId("source-tab-text");
+    dom.sourceZoomControls = byId("source-zoom-controls");
+    dom.sourceZoomOut = byId("source-zoom-out");
+    dom.sourceZoomIn = byId("source-zoom-in");
+    dom.sourceZoomValue = byId("source-zoom-value");
+    dom.sourceImageWrap = byId("source-modal-image-wrap");
+    dom.sourceImage = byId("source-modal-image");
+    dom.sourcePrevBtn = byId("source-prev-btn");
+    dom.sourcePageIndicator = byId("source-page-indicator");
+    dom.sourceNextBtn = byId("source-next-btn");
+    dom.sourceOpenPdf = byId("source-open-pdf");
+    dom.sourceDownloadPdf = byId("source-download-pdf");
   }
 
   /** 克隆模板内容（返回 DocumentFragment，调用方可直接 appendChild）。 */
@@ -390,6 +430,7 @@
     resetStreamState();
     closeSessionMenus();
     closeSearchModal();
+    closeSourceViewer();
     closeSidebarDrawer();
     state.view = "auth";
     state.currentUser = null;
@@ -563,6 +604,45 @@
   }
 
   /**
+   * 把 ISO-8601 时间格式化为会话列表中的短日期。
+   * 规则：今天 / 昨天显示“今天 HH:mm”“昨天 HH:mm”；今年其他日期显示
+   * “MM-DD HH:mm”；更早显示“YYYY-MM-DD”。
+   * @param {string} isoString ISO-8601 时间字符串
+   * @param {Date} [now] 当前时间，默认 new Date()（测试可注入）
+   * @returns {string}
+   */
+  function formatSessionDate(isoString, now) {
+    const date = new Date(isoString);
+    if (Number.isNaN(date.getTime())) return "";
+    const reference = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+    const startOfDay = function (value) {
+      return new Date(value.getFullYear(), value.getMonth(), value.getDate());
+    };
+    const dayDiff = Math.round((startOfDay(reference) - startOfDay(date)) / 86400000);
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    const time = String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
+    if (dayDiff <= 0) return "今天 " + time;
+    if (dayDiff === 1) return "昨天 " + time;
+    if (date.getFullYear() === reference.getFullYear()) return month + "-" + day + " " + time;
+    return date.getFullYear() + "-" + month + "-" + day;
+  }
+
+  /**
+   * 把 ISO-8601 时间格式化为完整日期时间（用于会话项悬停提示）。
+   * @param {string} isoString ISO-8601 时间字符串
+   * @returns {string} “YYYY-MM-DD HH:mm”
+   */
+  function formatSessionDateTime(isoString) {
+    const date = new Date(isoString);
+    if (Number.isNaN(date.getTime())) return "";
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    const time = String(date.getHours()).padStart(2, "0") + ":" + String(date.getMinutes()).padStart(2, "0");
+    return date.getFullYear() + "-" + month + "-" + day + " " + time;
+  }
+
+  /**
    * 计算单个会话所属的时间分组标签。
    * @param {string} updatedAt ISO-8601 时间字符串
    * @param {Date} now 当前时间
@@ -627,6 +707,7 @@
     const item = fragment.querySelector(".session-item");
     const openBtn = fragment.querySelector(".session-open");
     const titleEl = fragment.querySelector(".session-title");
+    const dateEl = fragment.querySelector(".session-date");
     const moreBtn = fragment.querySelector(".session-more");
     const menu = fragment.querySelector(".session-menu");
     const deleteBtn = fragment.querySelector(".session-delete");
@@ -634,7 +715,12 @@
     item.dataset.sessionId = session.session_id;
     if (session.session_id === state.activeSessionId) item.classList.add("active");
     titleEl.textContent = title;
-    openBtn.title = title;
+    const dateSource = toText(session.updated_at) || toText(session.created_at);
+    const dateText = formatSessionDate(dateSource);
+    dateEl.textContent = dateText;
+    dateEl.hidden = !dateText;
+    const fullDateTime = formatSessionDateTime(dateSource);
+    openBtn.title = fullDateTime ? title + " · " + fullDateTime : title;
     openBtn.addEventListener("click", function () {
       closeSessionMenus();
       openSession(session.session_id);
@@ -724,6 +810,7 @@
     const keepCollapsed = state.view === "workspace" && dom.workspaceView.classList.contains("sidebar-collapsed");
     resetStreamState();
     closeSearchModal();
+    closeSourceViewer();
     closeSessionMenus();
     state.activeSessionId = sessionId;
     dom.messages.replaceChildren();
@@ -766,6 +853,7 @@
     const opts = options || {};
     resetStreamState();
     closeSearchModal();
+    closeSourceViewer();
     closeSessionMenus();
     state.activeSessionId = null;
     dom.questionInput.value = "";
@@ -820,6 +908,357 @@
     }
   }
 
+  /* ------------------------------ Markdown 安全渲染 ------------------------------ */
+
+  /**
+   * 校验 Markdown 链接地址是否安全。
+   * 仅允许 http/https 绝对地址与站内 "/" 开头的路径；
+   * 拒绝 javascript:、data:、// 开头等危险或协议相对地址。
+   * @param {string} rawUrl 原始链接地址
+   * @returns {string} 安全地址；不安全时返回空字符串
+   */
+  function sanitizeMarkdownUrl(rawUrl) {
+    const url = String(rawUrl == null ? "" : rawUrl).trim();
+    if (!url) return "";
+    if (/^https?:\/\//i.test(url)) return url;
+    if (url.charAt(0) === "/" && url.charAt(1) !== "/" && url.charAt(1) !== "\\") return url;
+    return "";
+  }
+
+  /**
+   * 把一行 Markdown 表格拆分为单元格文本（去掉首尾竖线与空白）。
+   * @param {string} line 表格行
+   * @returns {Array<string>}
+   */
+  function splitMarkdownTableRow(line) {
+    let text = String(line || "").trim();
+    if (text.charAt(0) === "|") text = text.slice(1);
+    if (text.charAt(text.length - 1) === "|") text = text.slice(0, -1);
+    return text.split("|").map(function (cell) {
+      return cell.trim();
+    });
+  }
+
+  /**
+   * 判断一行是否为 Markdown 表格分隔行（如 | --- | --- |）。
+   * @param {string} line 行文本
+   * @returns {boolean}
+   */
+  function isMarkdownTableSeparator(line) {
+    const cells = splitMarkdownTableRow(line);
+    if (!cells.length) return false;
+    return cells.every(function (cell) {
+      return /^:?-{2,}:?$/.test(cell);
+    });
+  }
+
+  /**
+   * 判断从 lines[index] 开始是否为一张 Markdown 表格。
+   * @param {Array<string>} lines 全部行
+   * @param {number} index 当前行下标
+   * @returns {boolean}
+   */
+  function isMarkdownTableStart(lines, index) {
+    if (index + 1 >= lines.length) return false;
+    if (String(lines[index]).indexOf("|") === -1) return false;
+    return isMarkdownTableSeparator(lines[index + 1]);
+  }
+
+  /**
+   * 解析行内 Markdown（行内代码、安全链接、加粗、斜体），全部使用 DOM API 写入节点。
+   * 原始 HTML 标签不会被解释，只会作为普通文本展示。
+   * @param {HTMLElement} parent 目标父节点
+   * @param {string} text 行内文本
+   */
+  function appendInlineMarkdown(parent, text) {
+    const source = String(text == null ? "" : text);
+    let buffer = "";
+    const flush = function () {
+      if (!buffer) return;
+      parent.appendChild(document.createTextNode(buffer));
+      buffer = "";
+    };
+    let index = 0;
+    while (index < source.length) {
+      const char = source.charAt(index);
+
+      // 行内代码：`code`
+      if (char === "`") {
+        const end = source.indexOf("`", index + 1);
+        if (end > index + 1) {
+          flush();
+          const code = document.createElement("code");
+          code.textContent = source.slice(index + 1, end);
+          parent.appendChild(code);
+          index = end + 1;
+          continue;
+        }
+      }
+
+      // Markdown 链接：[文字](地址)，仅安全地址生成 <a>
+      if (char === "[") {
+        const match = /^\[([^\]\n]+)\]\(([^)\s]+)\)/.exec(source.slice(index));
+        if (match) {
+          const url = sanitizeMarkdownUrl(match[2]);
+          if (url) {
+            flush();
+            const link = document.createElement("a");
+            link.textContent = match[1];
+            link.setAttribute("href", url);
+            if (/^https?:\/\//i.test(url)) {
+              link.setAttribute("target", "_blank");
+              link.setAttribute("rel", "noopener noreferrer");
+            }
+            parent.appendChild(link);
+          } else {
+            // 危险协议或非法地址：按普通文本原样展示，不生成可点击链接。
+            buffer += match[0];
+          }
+          index += match[0].length;
+          continue;
+        }
+      }
+
+      // 加粗：**bold**
+      if (char === "*" && source.charAt(index + 1) === "*") {
+        const end = source.indexOf("**", index + 2);
+        if (end > index + 2) {
+          flush();
+          const strong = document.createElement("strong");
+          appendInlineMarkdown(strong, source.slice(index + 2, end));
+          parent.appendChild(strong);
+          index = end + 2;
+          continue;
+        }
+      }
+
+      // 斜体：*italic* / _italic_（要求两侧为词边界，避免误伤 snake_case）
+      if (char === "*" || char === "_") {
+        const prev = index > 0 ? source.charAt(index - 1) : "";
+        const next = index + 1 < source.length ? source.charAt(index + 1) : "";
+        const validStart = !/[A-Za-z0-9]/.test(prev) && next && !/\s/.test(next);
+        if (validStart) {
+          const end = source.indexOf(char, index + 1);
+          if (end > index + 1 && !/\s/.test(source.charAt(end - 1))) {
+            flush();
+            const em = document.createElement("em");
+            appendInlineMarkdown(em, source.slice(index + 1, end));
+            parent.appendChild(em);
+            index = end + 1;
+            continue;
+          }
+        }
+      }
+
+      buffer += char;
+      index += 1;
+    }
+    flush();
+  }
+
+  /**
+   * 按块级语法解析 Markdown 并追加到容器：代码块、分隔线、标题、引用、
+   * 表格、无序/有序列表、普通段落。
+   * @param {HTMLElement} container 目标容器
+   * @param {string} text 原始 Markdown 文本
+   */
+  function renderMarkdownBlocks(container, text) {
+    const lines = String(text == null ? "" : text).replace(/\r\n?/g, "\n").split("\n");
+    const isFenceStart = function (line) { return /^\s*```/.test(line); };
+    const isHorizontalRule = function (line) { return /^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line); };
+    const headingMatch = function (line) { return /^\s*(#{1,4})\s+(.*)$/.exec(line); };
+    const unorderedMatch = function (line) { return /^\s*[-*+]\s+(.*)$/.exec(line); };
+    const orderedMatch = function (line) { return /^\s*\d+[.)]\s+(.*)$/.exec(line); };
+    const isQuoteLine = function (line) { return /^\s*>\s?/.test(line); };
+    let index = 0;
+    while (index < lines.length) {
+      const line = lines[index];
+      if (!line.trim()) {
+        index += 1;
+        continue;
+      }
+
+      // 围栏代码块 ```lang ... ```（内部内容原样保留，不再解析 Markdown）
+      if (isFenceStart(line)) {
+        const language = line.trim().slice(3).trim().replace(/[^A-Za-z0-9_+-]/g, "");
+        const codeLines = [];
+        index += 1;
+        while (index < lines.length && !isFenceStart(lines[index])) {
+          codeLines.push(lines[index]);
+          index += 1;
+        }
+        if (index < lines.length) index += 1;
+        const pre = document.createElement("pre");
+        const code = document.createElement("code");
+        if (language) code.className = "language-" + language;
+        code.textContent = codeLines.join("\n");
+        pre.appendChild(code);
+        container.appendChild(pre);
+        continue;
+      }
+
+      if (isHorizontalRule(line)) {
+        container.appendChild(document.createElement("hr"));
+        index += 1;
+        continue;
+      }
+
+      // 标题 # ~ ####
+      const heading = headingMatch(line);
+      if (heading) {
+        const level = Math.min(4, heading[1].length);
+        const element = document.createElement("h" + level);
+        appendInlineMarkdown(element, heading[2].trim());
+        container.appendChild(element);
+        index += 1;
+        continue;
+      }
+
+      // 引用 > ...（收集连续引用行后递归按块级语法解析）
+      if (isQuoteLine(line)) {
+        const quoteLines = [];
+        while (index < lines.length && isQuoteLine(lines[index])) {
+          quoteLines.push(lines[index].replace(/^\s*>\s?/, ""));
+          index += 1;
+        }
+        const quote = document.createElement("blockquote");
+        renderMarkdownBlocks(quote, quoteLines.join("\n"));
+        container.appendChild(quote);
+        continue;
+      }
+
+      // 表格：表头行 + 分隔行 + 若干数据行
+      if (isMarkdownTableStart(lines, index)) {
+        const headerCells = splitMarkdownTableRow(lines[index]);
+        const wrap = document.createElement("div");
+        wrap.className = "md-table-wrap";
+        const table = document.createElement("table");
+        const thead = document.createElement("thead");
+        const headRow = document.createElement("tr");
+        headerCells.forEach(function (cellText) {
+          const th = document.createElement("th");
+          appendInlineMarkdown(th, cellText);
+          headRow.appendChild(th);
+        });
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+        index += 2;
+        const bodyRows = [];
+        while (index < lines.length && lines[index].trim() && lines[index].indexOf("|") !== -1) {
+          bodyRows.push(lines[index]);
+          index += 1;
+        }
+        if (bodyRows.length) {
+          const tbody = document.createElement("tbody");
+          bodyRows.forEach(function (rowLine) {
+            const cells = splitMarkdownTableRow(rowLine);
+            const row = document.createElement("tr");
+            for (let col = 0; col < headerCells.length; col += 1) {
+              const cell = document.createElement("td");
+              appendInlineMarkdown(cell, cells[col] || "");
+              row.appendChild(cell);
+            }
+            tbody.appendChild(row);
+          });
+          table.appendChild(tbody);
+        }
+        wrap.appendChild(table);
+        container.appendChild(wrap);
+        continue;
+      }
+
+      // 无序列表 - / * / +
+      if (unorderedMatch(line)) {
+        const list = document.createElement("ul");
+        while (index < lines.length && unorderedMatch(lines[index])) {
+          const item = document.createElement("li");
+          appendInlineMarkdown(item, unorderedMatch(lines[index])[1]);
+          list.appendChild(item);
+          index += 1;
+        }
+        container.appendChild(list);
+        continue;
+      }
+
+      // 有序列表 1. / 1)
+      if (orderedMatch(line)) {
+        const list = document.createElement("ol");
+        while (index < lines.length && orderedMatch(lines[index])) {
+          const item = document.createElement("li");
+          appendInlineMarkdown(item, orderedMatch(lines[index])[1]);
+          list.appendChild(item);
+          index += 1;
+        }
+        container.appendChild(list);
+        continue;
+      }
+
+      // 普通段落：收集连续行，直到空行或下一个块级语法起点；段内换行转 <br>
+      const paragraphLines = [];
+      while (index < lines.length && lines[index].trim()) {
+        const current = lines[index];
+        if (
+          paragraphLines.length > 0 &&
+          (isFenceStart(current) ||
+            isHorizontalRule(current) ||
+            headingMatch(current) ||
+            isQuoteLine(current) ||
+            unorderedMatch(current) ||
+            orderedMatch(current) ||
+            isMarkdownTableStart(lines, index))
+        ) {
+          break;
+        }
+        paragraphLines.push(current);
+        index += 1;
+      }
+      const paragraph = document.createElement("p");
+      paragraphLines.forEach(function (paragraphLine, lineIndex) {
+        if (lineIndex > 0) paragraph.appendChild(document.createElement("br"));
+        appendInlineMarkdown(paragraph, paragraphLine);
+      });
+      container.appendChild(paragraph);
+    }
+  }
+
+  /**
+   * 把 Markdown 文本安全渲染到指定容器（清空后重建，解析异常降级为纯文本）。
+   * @param {HTMLElement} container 目标容器（如 .answer-text）
+   * @param {string} text 原始 Markdown 文本
+   */
+  function renderMarkdown(container, text) {
+    if (!container) return;
+    const source = String(text == null ? "" : text);
+    container.replaceChildren();
+    try {
+      renderMarkdownBlocks(container, source);
+    } catch (error) {
+      console.warn("Markdown 渲染失败，降级为纯文本", error);
+      container.replaceChildren();
+      container.textContent = source;
+    }
+  }
+
+  /**
+   * 去掉答案正文中 compose 追加的纯文本「**参考引用**」段落。
+   * 仅当页面改用结构化引用区（可点击原文 + 下载 PDF）展示参考文献时调用；
+   * 复制按钮仍使用未裁剪的原始 Markdown 文本。
+   * @param {string} text 原始答案文本
+   * @returns {string}
+   */
+  function stripEmbeddedReferences(text) {
+    const source = String(text == null ? "" : text);
+    const marker = "**参考引用**";
+    const markerIndex = source.indexOf(marker);
+    if (markerIndex === -1) return source;
+    const before = source.slice(0, markerIndex).replace(/\s+$/, "");
+    const afterMarker = source.slice(markerIndex + marker.length);
+    const separatorIndex = afterMarker.indexOf("\n\n---");
+    const tail = separatorIndex === -1 ? "" : afterMarker.slice(separatorIndex);
+    if (!before) return tail.replace(/^\n+/, "");
+    return before + tail;
+  }
+
   /* ------------------------------ 消息渲染 ------------------------------ */
 
   /** 把消息容器滚动到底部。 */
@@ -829,7 +1268,7 @@
   }
 
   /**
-   * 构造用户消息节点（左对齐纯文本）。
+   * 构造用户消息节点（右侧聊天气泡，内部 .user-text 保留换行）。
    * @param {string} text 用户问题
    * @returns {HTMLElement}
    */
@@ -884,6 +1323,7 @@
       refs: refs,
       steps: [],
       question: "",
+      rawAnswer: "",
       answered: false,
       failed: false,
       stopped: false,
@@ -918,7 +1358,8 @@
     refs.intentBadge.hidden = true;
     refs.verifyBadge.hidden = true;
     refs.retryBadge.hidden = true;
-    refs.answerText.textContent = "";
+    assistant.rawAnswer = "";
+    refs.answerText.replaceChildren();
     refs.answerText.hidden = true;
     refs.citations.hidden = true;
     refs.citationList.replaceChildren();
@@ -933,15 +1374,58 @@
     scrollToBottom();
   }
 
-  /** 构造历史会话中的助手文本消息（无研究过程 / 引用 / 校验信息）。 */
-  function createHistoryAssistantMessage(content) {
+  /**
+   * 构造历史会话中的助手消息：正文按 Markdown 渲染，并还原保存的
+   * 意图 / 校验徽标与结构化参考文献（蓝色可点击链接 + 下载 PDF）。
+   * @param {object|string} message 历史消息对象（兼容旧版纯文本字符串）
+   * @returns {HTMLElement}
+   */
+  function createHistoryAssistantMessage(message) {
+    const data = typeof message === "string"
+      ? { content: message }
+      : (message && typeof message === "object" ? message : {});
+    const text = toText(data.content);
+    const citations = asArray(data.citations).filter(function (item) {
+      return item && typeof item === "object";
+    });
+    const intent = toText(data.intent);
+    const intentLabel = INTENT_LABELS[intent] || intent;
+    const isDirectReply =
+      data.direct_reply === true || DIRECT_REPLY_INTENTS.has(intent);
     const assistant = createAssistantMessage({ streaming: false });
-    assistant.refs.processCard.hidden = true;
-    assistant.refs.meta.hidden = true;
-    assistant.refs.answerText.textContent = content || "";
-    assistant.refs.answerText.hidden = false;
-    assistant.refs.actions.hidden = false;
-    assistant.refs.loading.hidden = true;
+    const refs = assistant.refs;
+    assistant.rawAnswer = text;
+    refs.processCard.hidden = true;
+
+    const displayText = !isDirectReply && citations.length
+      ? stripEmbeddedReferences(text)
+      : text;
+    renderMarkdown(refs.answerText, displayText);
+    refs.answerText.hidden = false;
+
+    if (intentLabel) {
+      refs.intentBadge.textContent = intentLabel;
+      refs.intentBadge.hidden = false;
+    }
+    if (!isDirectReply && typeof data.verify_passed === "boolean") {
+      const passed = data.verify_passed === true;
+      refs.verifyBadge.textContent = passed ? "已通过数字与引用校验" : "校验未通过";
+      refs.verifyBadge.classList.toggle("ok", passed);
+      refs.verifyBadge.classList.toggle("warn", !passed);
+      refs.verifyBadge.hidden = false;
+      const retryCount = toNumber(data.retry_count) || 0;
+      refs.retryBadge.textContent = "重试 " + retryCount + " 次";
+      refs.retryBadge.hidden = retryCount <= 0;
+    }
+    refs.meta.hidden =
+      !intentLabel && refs.verifyBadge.hidden && refs.retryBadge.hidden;
+
+    if (!isDirectReply && citations.length) {
+      linkAnswerCitations(refs.answerText, citations);
+      renderCitations(assistant, citations);
+    }
+    refs.actions.hidden = false;
+    refs.loading.hidden = true;
     return assistant.root;
   }
 
@@ -965,7 +1449,7 @@
       if (item.role === "user") {
         dom.messages.appendChild(createUserMessage(content));
       } else if (item.role === "assistant") {
-        dom.messages.appendChild(createHistoryAssistantMessage(content));
+        dom.messages.appendChild(createHistoryAssistantMessage(item));
       }
     }
     scrollToBottom();
@@ -1074,9 +1558,400 @@
     scrollToBottom();
   }
 
+  /* ------------------------------ 年报原文弹窗 ------------------------------ */
+
+  /**
+   * 解析引用条目中的定位信息，返回可用的 {docId, page}；不合法返回 null。
+   * @param {object} citation 引用条目（含 doc_id / page）
+   * @returns {{docId: string, page: number}|null}
+   */
+  function parseCitationTarget(citation) {
+    if (!citation || typeof citation !== "object") return null;
+    const docId = toText(citation.doc_id);
+    if (!/^[0-9]{1,32}$/.test(docId)) return null;
+    const rawPage = toNumber(citation.page);
+    if (rawPage === null || !Number.isInteger(rawPage) || rawPage <= 0) return null;
+    return { docId: docId, page: rawPage };
+  }
+
+  /** 构造年报某页原文接口地址。 */
+  function sourcePageUrl(docId, page) {
+    return API_REPORTS + "/" + encodeURIComponent(docId) + "/pages/" + encodeURIComponent(String(page));
+  }
+
+  /** 构造年报某页原页图片（PNG）接口地址。 */
+  function sourcePageImageUrl(docId, page) {
+    return sourcePageUrl(docId, page) + "/image";
+  }
+
+  /** 构造年报 PDF 预览（inline）与下载（attachment）地址。 */
+  function reportFileUrl(docId, page) {
+    const url = API_REPORTS + "/" + encodeURIComponent(docId) + "/file";
+    return page ? url + "#page=" + encodeURIComponent(String(page)) : url;
+  }
+
+  function reportDownloadUrl(docId) {
+    return API_REPORTS + "/" + encodeURIComponent(docId) + "/download";
+  }
+
+  /** 在正文区显示纯状态文案并隐藏图片/文本内容。 */
+  function setSourceStatus(text) {
+    dom.sourceModalStatus.replaceChildren();
+    dom.sourceModalStatus.hidden = false;
+    dom.sourceModalStatus.textContent = text || "";
+    dom.sourceModalChunks.hidden = true;
+    dom.sourceImageWrap.hidden = true;
+  }
+
+  /** 在弹窗正文区显示加载失败文案与“重试”按钮。 */
+  function showSourceError(message, docId, page) {
+    setSourceStatus(message || "原文加载失败");
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "source-retry-btn";
+    retryBtn.textContent = "重试";
+    retryBtn.addEventListener("click", function () {
+      loadSourcePage(docId, page);
+    });
+    dom.sourceModalStatus.appendChild(retryBtn);
+  }
+
+  /** 应用当前缩放比例到原页图片（60%~200%）。 */
+  function applySourceZoom() {
+    const zoom = state.sourceViewer.zoom;
+    dom.sourceZoomValue.textContent = zoom + "%";
+    dom.sourceImage.style.width = zoom + "%";
+  }
+
+  /** 更新弹窗当前视图（原页图片 / 提取文本）的按钮状态与内容显隐。 */
+  function applySourceViewState() {
+    const sv = state.sourceViewer;
+    if (!dom.sourceModal || dom.sourceModal.hidden) return;
+    const isImage = sv.mode !== "text";
+    dom.sourceTabImage.classList.toggle("is-active", isImage);
+    dom.sourceTabText.classList.toggle("is-active", !isImage);
+    dom.sourceTabImage.setAttribute("aria-selected", isImage ? "true" : "false");
+    dom.sourceTabText.setAttribute("aria-selected", !isImage ? "true" : "false");
+    dom.sourceZoomControls.hidden = !isImage;
+
+    if (isImage) {
+      dom.sourceModalChunks.hidden = true;
+      if (sv.imageError) {
+        showSourceError(sv.imageError, sv.docId, sv.page);
+      } else if (sv.imageReady) {
+        dom.sourceModalStatus.hidden = true;
+        dom.sourceImageWrap.hidden = false;
+      } else {
+        setSourceStatus("加载原页图片…");
+      }
+      return;
+    }
+
+    dom.sourceImageWrap.hidden = true;
+    if (sv.textError) {
+      showSourceError(sv.textError, sv.docId, sv.page);
+    } else if (sv.textReady) {
+      dom.sourceModalStatus.hidden = true;
+      dom.sourceModalChunks.hidden = false;
+    } else {
+      setSourceStatus("加载原文…");
+    }
+  }
+
+  /** 切换原文视图：image=原页图片，text=提取文本。 */
+  function setSourceMode(mode) {
+    state.sourceViewer.mode = mode === "text" ? "text" : "image";
+    dom.sourceModalBody.scrollTop = 0;
+    applySourceViewState();
+  }
+
+  /** 调整原页图片缩放比例（每次 ±10%，范围 60%~200%）。 */
+  function adjustSourceZoom(delta) {
+    const next = Math.max(60, Math.min(200, state.sourceViewer.zoom + delta));
+    state.sourceViewer.zoom = next;
+    applySourceZoom();
+  }
+
+  /** 应用用户拖拽保存的弹窗宽度（仅限当前会话内记忆）。 */
+  function applySourceCardWidth() {
+    if (!dom.sourceCard) return;
+    const width = state.sourceViewer.cardWidth;
+    if (typeof width === "number" && width > 0) {
+      dom.sourceCard.style.width = Math.round(width) + "px";
+    } else {
+      dom.sourceCard.style.width = "";
+    }
+  }
+
+  /**
+   * 开始拖拽调整弹窗宽度：弹窗居中显示，宽度变化量按鼠标位移 2 倍换算，
+   * 使右侧手柄始终跟随光标；宽度限制在 480px 到视口宽度减 32px 之间。
+   */
+  function startSourceResize(event) {
+    if (!dom.sourceCard) return;
+    if (event && event.button !== undefined && event.button !== 0) return;
+    if (event) event.preventDefault();
+    const startX = event && typeof event.clientX === "number" ? event.clientX : 0;
+    const startWidth = dom.sourceCard.getBoundingClientRect().width;
+    const viewportMax = Math.max(480, window.innerWidth - 32);
+    const minWidth = Math.min(480, viewportMax);
+    const onMove = function (moveEvent) {
+      const delta = (moveEvent.clientX - startX) * 2;
+      const next = Math.round(Math.max(minWidth, Math.min(viewportMax, startWidth + delta)));
+      state.sourceViewer.cardWidth = next;
+      dom.sourceCard.style.width = next + "px";
+    };
+    const onEnd = function () {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+      document.body.classList.remove("source-resizing");
+    };
+    document.body.classList.add("source-resizing");
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  }
+
+  /** 渲染接口返回的某页文本数据（标题/元信息/chunks/翻页按钮），不决定显隐。 */
+  function applySourcePageData(data) {
+    const info = data && typeof data === "object" ? data : {};
+    const page = toNumber(info.page) || state.sourceViewer.page;
+    const pageCount = toNumber(info.page_count);
+    const title = toText(info.title);
+    const company = toText(info.company_name);
+    const year = toNumber(info.report_year);
+    const fallbackTitle = [company, year ? year + " 年报" : ""].filter(Boolean).join(" · ");
+    dom.sourceModalTitle.textContent = title || fallbackTitle || "年报原文";
+
+    const section = toText(info.section);
+    const metaParts = [];
+    if (section) metaParts.push(section);
+    let pageLabel = "第 " + page + " 页";
+    if (pageCount !== null && pageCount > 0) pageLabel += " / 共 " + pageCount + " 页";
+    metaParts.push(pageLabel);
+    dom.sourceModalMeta.textContent = metaParts.join(" · ");
+
+    dom.sourceModalChunks.replaceChildren();
+    const chunks = asArray(info.chunks);
+    chunks.forEach(function (chunk) {
+      if (!chunk || typeof chunk !== "object") return;
+      const block = document.createElement("div");
+      block.className = "source-chunk";
+      block.textContent = toText(chunk.text);
+      dom.sourceModalChunks.appendChild(block);
+    });
+    if (!chunks.length) {
+      const empty = document.createElement("p");
+      empty.className = "source-empty";
+      empty.textContent = "本页暂无可展示的原文文本";
+      dom.sourceModalChunks.appendChild(empty);
+    }
+
+    state.sourceViewer.page = page;
+    state.sourceViewer.pageCount = pageCount;
+    state.sourceViewer.prevPage = info.has_prev === true ? toNumber(info.prev_page) : null;
+    state.sourceViewer.nextPage = info.has_next === true ? toNumber(info.next_page) : null;
+    dom.sourcePrevBtn.disabled = !(info.has_prev === true && state.sourceViewer.prevPage !== null);
+    dom.sourceNextBtn.disabled = !(info.has_next === true && state.sourceViewer.nextPage !== null);
+    dom.sourcePageIndicator.textContent = pageLabel;
+  }
+
+  /** 原页图片加载完成：仅在仍属于当前请求时更新界面。 */
+  function handleSourceImageLoad() {
+    const sv = state.sourceViewer;
+    if (dom.sourceImage.dataset.requestSeq !== String(sv.requestSeq)) return;
+    if (dom.sourceModal.hidden) return;
+    sv.imageReady = true;
+    sv.imageError = "";
+    applySourceZoom();
+    applySourceViewState();
+  }
+
+  /** 原页图片加载失败：记录错误并展示重试入口。 */
+  function handleSourceImageError() {
+    const sv = state.sourceViewer;
+    if (dom.sourceImage.dataset.requestSeq !== String(sv.requestSeq)) return;
+    if (dom.sourceModal.hidden) return;
+    sv.imageReady = false;
+    sv.imageError = "原页图片加载失败，可切换「提取文本」或重试";
+    applySourceViewState();
+  }
+
+  /**
+   * 加载指定年报的指定页：文本接口提供元信息/翻页/提取文本，
+   * 同时并行加载原页 PNG 图片；请求序号保证快速翻页时旧响应被丢弃。
+   */
+  async function loadSourcePage(docId, page) {
+    const sv = state.sourceViewer;
+    const seq = sv.requestSeq + 1;
+    sv.requestSeq = seq;
+    sv.docId = docId;
+    sv.page = page;
+    sv.prevPage = null;
+    sv.nextPage = null;
+    sv.textReady = false;
+    sv.imageReady = false;
+    sv.textError = "";
+    sv.imageError = "";
+    dom.sourcePrevBtn.disabled = true;
+    dom.sourceNextBtn.disabled = true;
+    dom.sourceModalChunks.replaceChildren();
+    dom.sourceImageWrap.hidden = true;
+    dom.sourceModalBody.scrollTop = 0;
+    dom.sourceOpenPdf.setAttribute("href", reportFileUrl(docId, page));
+    dom.sourceDownloadPdf.setAttribute("href", reportDownloadUrl(docId));
+    dom.sourceImage.dataset.requestSeq = String(seq);
+    dom.sourceImage.removeAttribute("src");
+    dom.sourceImage.setAttribute("src", sourcePageImageUrl(docId, page));
+    applySourceViewState();
+    try {
+      const data = await requestJson(sourcePageUrl(docId, page));
+      if (seq !== sv.requestSeq) return;
+      if (dom.sourceModal.hidden) return;
+      applySourcePageData(data);
+      sv.textReady = true;
+      sv.textError = "";
+      applySourceViewState();
+    } catch (error) {
+      if (seq !== sv.requestSeq) return;
+      if (dom.sourceModal.hidden) return;
+      if (error && error.status === 401) return;
+      sv.textError = "加载原文失败：" + ((error && error.message) || "请稍后重试");
+      applySourceViewState();
+    }
+  }
+
+  /**
+   * 打开年报原文悬浮弹窗（不跳转页面、不改变 URL）；默认显示原页图片。
+   * @param {{docId: string, page: number, companyName?: string, reportYear?: number}} target
+   */
+  function openSourceViewer(target) {
+    if (!target || typeof target !== "object") return;
+    const docId = toText(target.docId);
+    const page = toNumber(target.page);
+    if (!/^[0-9]{1,32}$/.test(docId) || page === null || page <= 0) return;
+    const wasHidden = dom.sourceModal.hidden;
+    if (wasHidden) state.sourceViewer.lastFocus = document.activeElement;
+    state.sourceViewer.mode = "image";
+    state.sourceViewer.zoom = 100;
+    applySourceZoom();
+    const label = [toText(target.companyName), toNumber(target.reportYear) ? toNumber(target.reportYear) + " 年报" : ""]
+      .filter(Boolean)
+      .join(" · ");
+    dom.sourceModalTitle.textContent = label || "年报原文";
+    dom.sourceModalMeta.textContent = "";
+    dom.sourcePageIndicator.textContent = "";
+    dom.sourcePrevBtn.disabled = true;
+    dom.sourceNextBtn.disabled = true;
+    applySourceCardWidth();
+    dom.sourceModal.hidden = false;
+    loadSourcePage(docId, page);
+  }
+
+  /** 关闭年报原文弹窗，忽略未完成的请求并恢复打开前的焦点。 */
+  function closeSourceViewer() {
+    if (!dom.sourceModal || dom.sourceModal.hidden) return;
+    state.sourceViewer.requestSeq += 1;
+    dom.sourceModal.hidden = true;
+    dom.sourceImage.removeAttribute("src");
+    dom.sourceModalChunks.replaceChildren();
+    dom.sourceModalChunks.hidden = true;
+    dom.sourceImageWrap.hidden = true;
+    dom.sourceModalStatus.replaceChildren();
+    dom.sourceModalStatus.hidden = false;
+    dom.sourceModalStatus.textContent = "加载原文…";
+    dom.sourceModalTitle.textContent = "";
+    dom.sourceModalMeta.textContent = "";
+    dom.sourcePageIndicator.textContent = "";
+    dom.sourcePrevBtn.disabled = true;
+    dom.sourceNextBtn.disabled = true;
+    state.sourceViewer.mode = "image";
+    state.sourceViewer.zoom = 100;
+    state.sourceViewer.textReady = false;
+    state.sourceViewer.imageReady = false;
+    state.sourceViewer.textError = "";
+    state.sourceViewer.imageError = "";
+    const lastFocus = state.sourceViewer.lastFocus;
+    state.sourceViewer.lastFocus = null;
+    if (lastFocus && typeof lastFocus.focus === "function" && document.contains(lastFocus)) {
+      try {
+        lastFocus.focus();
+      } catch (error) {
+        console.warn("恢复原文弹窗焦点失败", error);
+      }
+    }
+  }
+
+  /** 把答案正文文本节点中的 [n] 角标替换为可点击的蓝色按钮（仅匹配有效引用）。 */
+  function linkAnswerCitations(container, citations) {
+    const list = asArray(citations);
+    const targets = list.map(function (citation) {
+      const target = parseCitationTarget(citation);
+      if (!target) return null;
+      return {
+        docId: target.docId,
+        page: target.page,
+        companyName: toText(citation.company_name),
+        reportYear: toNumber(citation.report_year),
+      };
+    });
+    if (!targets.some(function (item) { return item !== null; })) return;
+    if (typeof document.createTreeWalker !== "function") return;
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (parent.closest("a, code, pre, button")) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const textNodes = [];
+    while (walker.nextNode()) textNodes.push(walker.currentNode);
+    const pattern = /\[(\d{1,3})\]/g;
+    textNodes.forEach(function (node) {
+      const text = node.nodeValue || "";
+      pattern.lastIndex = 0;
+      if (!pattern.test(text)) return;
+      pattern.lastIndex = 0;
+      const fragment = document.createDocumentFragment();
+      let lastIndex = 0;
+      let match;
+      while ((match = pattern.exec(text)) !== null) {
+        const number = Number(match[1]);
+        const target = number >= 1 && number <= targets.length ? targets[number - 1] : null;
+        if (!target) continue;
+        if (match.index > lastIndex) {
+          fragment.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+        }
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "inline-citation";
+        button.textContent = match[0];
+        button.title = "查看原文";
+        button.addEventListener("click", function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          openSourceViewer(target);
+        });
+        fragment.appendChild(button);
+        lastIndex = match.index + match[0].length;
+      }
+      if (lastIndex === 0) return;
+      if (lastIndex < text.length) {
+        fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
+      }
+      if (node.parentNode) node.parentNode.replaceChild(fragment, node);
+    });
+  }
+
   /* ------------------------------ 答案渲染 ------------------------------ */
 
-  /** 渲染参考引用列表（company_name / report_year / page / doc_id）。 */
+  /**
+   * 渲染参考引用：按 doc_id/公司分组为卡片。
+   * 卡片头部展示「公司 · 年份 年报」与下载 PDF 链接，页码以蓝色可点击标签
+   * 展示（保留原始引用编号 [n]），点击打开对应页原文弹窗。
+   */
   function renderCitations(assistant, citations) {
     const list = assistant.refs.citationList;
     list.replaceChildren();
@@ -1087,23 +1962,85 @@
       assistant.refs.citations.hidden = true;
       return;
     }
+
+    // 按 doc_id 分组，保持引用首次出现顺序；无 doc_id 的条目各自成组。
+    const groups = [];
+    const groupMap = new Map();
     items.forEach(function (citation, index) {
-      const fragment = cloneTemplate(dom.tplCitationItem);
-      fragment.querySelector(".citation-index").textContent = "[" + (index + 1) + "]";
-      const company = toText(citation.company_name);
       const docId = toText(citation.doc_id);
+      const company = toText(citation.company_name);
       const yearValue = toNumber(citation.report_year) || toText(citation.report_year);
-      const page = toNumber(citation.page);
-      const parts = [];
-      if (company) parts.push(company);
-      if (yearValue) parts.push(yearValue + " 年报");
-      if (page !== null) parts.push("第 " + page + " 页");
-      fragment.querySelector(".citation-main").textContent = parts.length
-        ? parts.join(" · ")
-        : docId || "公告片段";
+      const key = docId ? "doc:" + docId : "raw:" + company + "|" + yearValue + "|" + index;
+      let group = groupMap.get(key);
+      if (!group) {
+        group = {
+          docId: docId,
+          company: company,
+          year: yearValue,
+          entries: [],
+        };
+        groupMap.set(key, group);
+        groups.push(group);
+      }
+      if (!group.company && company) group.company = company;
+      if (!group.year && yearValue) group.year = yearValue;
+      group.entries.push({ citation: citation, index: index + 1 });
+    });
+
+    groups.forEach(function (group) {
+      const fragment = cloneTemplate(dom.tplCitationItem);
+      const titleParts = [];
+      if (group.company) titleParts.push(group.company);
+      if (group.year) titleParts.push(group.year + " 年报");
+      const cardTitle = titleParts.length ? titleParts.join(" · ") : group.docId || "公告片段";
+      fragment.querySelector(".citation-card-title").textContent = cardTitle;
+
+      const downloadEl = fragment.querySelector(".citation-card-download");
+      if (/^[0-9]{1,32}$/.test(group.docId)) {
+        downloadEl.href = reportDownloadUrl(group.docId);
+        downloadEl.title = "下载 " + cardTitle + " PDF";
+        downloadEl.hidden = false;
+      }
+
+      const pagesEl = fragment.querySelector(".citation-pages");
+      group.entries.forEach(function (entry) {
+        const citation = entry.citation;
+        const target = parseCitationTarget(citation);
+        const page = toNumber(citation.page);
+        const pageLabel = "第 " + (page !== null ? page : "未知") + " 页";
+        if (target) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "citation-page-link";
+          button.title = "查看原文：" + cardTitle + " " + pageLabel;
+          const indexEl = document.createElement("span");
+          indexEl.className = "citation-page-index";
+          indexEl.textContent = "[" + entry.index + "]";
+          button.appendChild(indexEl);
+          button.appendChild(document.createTextNode(" " + pageLabel));
+          button.addEventListener("click", function (event) {
+            event.preventDefault();
+            openSourceViewer({
+              docId: target.docId,
+              page: target.page,
+              companyName: toText(citation.company_name) || group.company,
+              reportYear: toNumber(citation.report_year),
+            });
+          });
+          pagesEl.appendChild(button);
+        } else {
+          const span = document.createElement("span");
+          span.className = "citation-page-text";
+          span.textContent = "[" + entry.index + "] " + pageLabel;
+          pagesEl.appendChild(span);
+        }
+      });
+
       const docEl = fragment.querySelector(".citation-doc");
-      docEl.textContent = docId ? "doc_id: " + docId : "";
-      docEl.hidden = !docId;
+      if (group.docId) {
+        docEl.textContent = "doc_id: " + group.docId;
+        docEl.hidden = false;
+      }
       list.appendChild(fragment);
     });
     assistant.refs.citations.hidden = false;
@@ -1148,7 +2085,13 @@
     const passed = data.verify_passed === true;
     const retryCount = toNumber(data.retry_count) || 0;
 
-    refs.answerText.textContent = toText(data.answer);
+    const answerText = toText(data.answer);
+    const citations = asArray(data.citations);
+    assistant.rawAnswer = answerText;
+    const displayText = !isDirectReply && citations.length
+      ? stripEmbeddedReferences(answerText)
+      : answerText;
+    renderMarkdown(refs.answerText, displayText);
     refs.answerText.hidden = false;
 
     refs.intentBadge.textContent = intentLabel;
@@ -1173,7 +2116,8 @@
       refs.retryBadge.hidden = retryCount <= 0;
       refs.meta.hidden = false;
 
-      renderCitations(assistant, asArray(data.citations));
+      linkAnswerCitations(refs.answerText, citations);
+      renderCitations(assistant, citations);
       renderNotices(assistant, asArray(data.notices));
     }
 
@@ -1201,9 +2145,9 @@
     scrollToBottom();
   }
 
-  /** 复制助手答案正文到剪贴板，并在按钮上短暂反馈。 */
+  /** 复制助手答案正文到剪贴板（优先复制原始 Markdown 文本），并在按钮上短暂反馈。 */
   function copyAssistantAnswer(assistant) {
-    const text = assistant.refs.answerText.textContent || "";
+    const text = assistant.rawAnswer || assistant.refs.answerText.textContent || "";
     if (!text) return;
     const button = assistant.refs.copyBtn;
     const feedback = function (label) {
@@ -1770,6 +2714,39 @@
     dom.searchModalBackdrop.addEventListener("click", closeSearchModal);
     dom.searchModalInput.addEventListener("input", renderSearchResults);
 
+    // 年报原文弹窗：关闭按钮 / 遮罩 / 上一页 / 下一页 / 视图切换 / 缩放 / 图片加载。
+    dom.sourceModalClose.addEventListener("click", closeSourceViewer);
+    dom.sourceModalBackdrop.addEventListener("click", closeSourceViewer);
+    dom.sourceTabImage.addEventListener("click", function () {
+      setSourceMode("image");
+    });
+    dom.sourceTabText.addEventListener("click", function () {
+      setSourceMode("text");
+    });
+    dom.sourceZoomOut.addEventListener("click", function () {
+      adjustSourceZoom(-10);
+    });
+    dom.sourceZoomIn.addEventListener("click", function () {
+      adjustSourceZoom(10);
+    });
+    dom.sourceImage.addEventListener("load", handleSourceImageLoad);
+    dom.sourceImage.addEventListener("error", handleSourceImageError);
+    dom.sourceResizeHandle.addEventListener("pointerdown", startSourceResize);
+    dom.sourceResizeHandle.addEventListener("dblclick", function () {
+      state.sourceViewer.cardWidth = null;
+      applySourceCardWidth();
+    });
+    dom.sourcePrevBtn.addEventListener("click", function () {
+      const prev = state.sourceViewer.prevPage;
+      if (prev === null || !state.sourceViewer.docId) return;
+      loadSourcePage(state.sourceViewer.docId, prev);
+    });
+    dom.sourceNextBtn.addEventListener("click", function () {
+      const next = state.sourceViewer.nextPage;
+      if (next === null || !state.sourceViewer.docId) return;
+      loadSourcePage(state.sourceViewer.docId, next);
+    });
+
     document.querySelectorAll(".home-brand, .sidebar-brand").forEach(function (link) {
       link.addEventListener("click", function (event) {
         event.preventDefault();
@@ -1781,6 +2758,10 @@
     document.addEventListener("click", closeSessionMenus);
     document.addEventListener("keydown", function (event) {
       if (event.key !== "Escape") return;
+      if (!dom.sourceModal.hidden) {
+        closeSourceViewer();
+        return;
+      }
       if (!dom.searchModal.hidden) {
         closeSearchModal();
         return;

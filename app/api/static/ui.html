@@ -340,13 +340,60 @@
     </div>
   </div>
 
+  <!-- ==================== 年报原文悬浮弹窗 ==================== -->
+  <!-- 点击正文引用角标 [n] 或底部参考文献打开：当前页浮层展示原文，不改变页面 URL -->
+  <div id="source-modal" class="source-modal" role="dialog" aria-modal="true" aria-labelledby="source-modal-title" hidden>
+    <div id="source-modal-backdrop" class="source-modal-backdrop"></div>
+    <section id="source-modal-card" class="source-card">
+      <header class="source-header">
+        <div class="source-heading">
+          <h3 id="source-modal-title" class="source-title"></h3>
+          <p id="source-modal-meta" class="source-meta"></p>
+        </div>
+        <button type="button" id="source-modal-close" class="source-close" aria-label="关闭原文" title="关闭">×</button>
+      </header>
+      <div class="source-toolbar">
+        <div class="source-tabs" role="tablist" aria-label="原文视图">
+          <button type="button" id="source-tab-image" class="source-tab is-active" role="tab" aria-selected="true">原页图片</button>
+          <button type="button" id="source-tab-text" class="source-tab" role="tab" aria-selected="false">提取文本</button>
+        </div>
+        <div id="source-zoom-controls" class="source-zoom">
+          <button type="button" id="source-zoom-out" class="source-zoom-btn" aria-label="缩小" title="缩小">−</button>
+          <span id="source-zoom-value" class="source-zoom-value">100%</span>
+          <button type="button" id="source-zoom-in" class="source-zoom-btn" aria-label="放大" title="放大">＋</button>
+        </div>
+      </div>
+      <div id="source-modal-body" class="source-body" tabindex="0">
+        <p id="source-modal-status" class="source-status">加载原文…</p>
+        <div id="source-modal-chunks" class="source-chunks" hidden></div>
+        <div id="source-modal-image-wrap" class="source-image-wrap" hidden>
+          <img id="source-modal-image" class="source-page-image" alt="年报原页图片">
+        </div>
+      </div>
+      <footer class="source-footer">
+        <div class="source-pager">
+          <button type="button" id="source-prev-btn" class="source-page-btn">上一页</button>
+          <span id="source-page-indicator" class="source-page-indicator"></span>
+          <button type="button" id="source-next-btn" class="source-page-btn">下一页</button>
+        </div>
+        <div class="source-links">
+          <a id="source-open-pdf" class="source-link" href="#" target="_blank" rel="noopener noreferrer">在 PDF 中打开</a>
+          <a id="source-download-pdf" class="source-link" href="#">下载 PDF</a>
+        </div>
+      </footer>
+      <!-- 右侧拖拽手柄：左右拖动调整弹窗宽度 -->
+      <div id="source-resize-handle" class="source-resize-handle" role="separator" aria-orientation="vertical" aria-label="拖动调整弹窗宽度" title="左右拖动调整宽度"></div>
+    </section>
+  </div>
+
   <!-- ==================== DOM 模板 ==================== -->
 
-  <!-- 会话列表项：标题按钮 + 更多操作（删除） -->
+  <!-- 会话列表项：标题按钮（标题 + 日期）+ 更多操作（删除） -->
   <template id="tpl-session-item">
     <div class="session-item">
       <button type="button" class="session-open">
         <span class="session-title"></span>
+        <span class="session-date"></span>
       </button>
       <button type="button" class="session-more" aria-label="更多操作" title="更多操作">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
@@ -361,10 +408,12 @@
     </div>
   </template>
 
-  <!-- 用户消息：左对齐纯文本块 -->
+  <!-- 用户消息：右侧聊天气泡 -->
   <template id="tpl-user-message">
     <article class="message message-user">
-      <div class="user-text"></div>
+      <div class="user-bubble">
+        <div class="user-text"></div>
+      </div>
     </article>
   </template>
 
@@ -393,7 +442,7 @@
 
         <div class="answer-citations" hidden>
           <h4 class="section-title">参考引用</h4>
-          <ol class="citation-list"></ol>
+          <div class="citation-list"></div>
         </div>
 
         <div class="answer-notices" hidden>
@@ -432,13 +481,14 @@
 
   <!-- 参考引用单条 -->
   <template id="tpl-citation-item">
-    <li class="citation-item">
-      <span class="citation-index"></span>
-      <div class="citation-body">
-        <span class="citation-main"></span>
-        <span class="citation-doc"></span>
+    <div class="citation-card">
+      <div class="citation-card-head">
+        <span class="citation-card-title"></span>
+        <a class="citation-card-download" href="#" hidden>下载 PDF</a>
       </div>
-    </li>
+      <div class="citation-pages"></div>
+      <span class="citation-doc" hidden></span>
+    </div>
   </template>
 
   <!-- 提示单条 -->
