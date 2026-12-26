@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>研镜 ResearchLens</title>
+  <link rel="icon" type="image/svg+xml" href="/ui/static/favicon.svg">
+  <link rel="stylesheet" href="/ui/static/ui.css">
+  <script src="/ui/static/ui.js" defer></script>
+</head>
+<body>
+  <!--
+    研镜 ResearchLens 聊天页面（纯文本）。
+
+    页面包含两种视图，由 app/api/static/ui.js 控制切换：
+    1. 首页态（#home-view）：极简欢迎页，左上角 logo 与快捷图标按钮，
+       中间问候语与大圆角输入框；
+    2. 工作台态（#workspace-view）：左侧会话栏（列表 / 搜索 / 新建 /
+       删除 / 服务状态）+ 中间消息列 + 底部悬浮输入区。
+    所有服务端/模型返回的文本都由 JS 以 textContent 渲染，不使用
+    动态 HTML 拼接，避免 XSS。
+  -->
+  <div id="app" class="app" data-view="home">
+
+    <!-- ==================== 首页态 ==================== -->
+    <section id="home-view" class="home-view" aria-label="研镜首页">
+      <header class="home-topbar">
+        <a class="home-brand" href="/ui" aria-label="研镜首页">
+          <img src="/ui/static/favicon.svg" alt="" class="home-brand-icon">
+        </a>
+        <div class="home-nav" role="toolbar" aria-label="快捷操作">
+          <button type="button" id="home-sidebar-btn" class="icon-btn" title="会话列表" aria-label="打开会话列表">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+              <path d="M9 4v16"></path>
+            </svg>
+          </button>
+          <button type="button" id="home-search-btn" class="icon-btn" title="搜索会话" aria-label="搜索会话">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="6.5"></circle>
+              <path d="M16 16l4.5 4.5"></path>
+            </svg>
+          </button>
+          <button type="button" id="home-new-chat-btn" class="icon-btn" title="新对话" aria-label="新对话">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="M12 8v8M8 12h8"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="home-center">
+        <h1 id="home-greeting" class="home-greeting">
+          <img src="/ui/static/favicon.svg" alt="" class="home-greeting-icon">
+          <span>你好，我能帮什么忙吗？</span>
+        </h1>
+
+        <form id="home-form" class="composer composer-home" autocomplete="off">
+          <label class="sr-only" for="home-input">给研镜发送消息</label>
+          <textarea
+            id="home-input"
+            class="composer-input"
+            rows="1"
+            maxlength="2000"
+            placeholder="给研镜发送消息"
+            aria-label="给研镜发送消息"
+          ></textarea>
+          <div class="composer-bar">
+            <span id="home-char-count" class="composer-hint" hidden>0/2000</span>
+            <button type="submit" id="home-send-btn" class="send-btn" aria-label="发送" title="发送" disabled>
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 19V5"></path>
+                <path d="M5 12l7-7 7 7"></path>
+              </svg>
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- ==================== 工作台态 ==================== -->
+    <section id="workspace-view" class="workspace-view" aria-label="研镜工作台" hidden>
+      <div id="sidebar-overlay" class="sidebar-overlay" hidden></div>
+
+      <aside id="sidebar" class="sidebar" aria-label="会话列表">
+        <header class="sidebar-header">
+          <a class="sidebar-brand" href="/ui" aria-label="研镜首页">
+            <img src="/ui/static/logo.svg" alt="研镜 ResearchLens" class="brand-logo">
+          </a>
+          <div class="sidebar-actions">
+            <button type="button" id="sidebar-search-btn" class="icon-btn" title="搜索会话" aria-label="搜索会话">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="6.5"></circle>
+                <path d="M16 16l4.5 4.5"></path>
+              </svg>
+            </button>
+            <button type="button" id="sidebar-toggle" class="icon-btn" title="收起侧栏" aria-label="收起侧栏">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+                <path d="M9 4v16"></path>
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <button type="button" id="new-chat-btn" class="new-chat-btn">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M12 8v8M8 12h8"></path>
+          </svg>
+          <span>开启新对话</span>
+        </button>
+
+        <nav class="session-nav" aria-label="历史会话">
+          <div id="session-list" class="session-list"></div>
+          <p id="session-empty" class="session-empty" hidden>暂无历史会话</p>
+        </nav>
+
+        <footer class="sidebar-footer">
+          <span id="sidebar-health" class="health-status" data-status="loading">
+            <span class="health-dot" aria-hidden="true"></span>
+            <span id="sidebar-health-text">正在检查服务…</span>
+          </span>
+        </footer>
+      </aside>
+
+      <main id="main" class="main">
+        <header class="workspace-topbar">
+          <!-- 侧栏收起或窄屏时显示：logo + 胶囊三按钮（展开侧栏 / 搜索 / 新对话），对齐 DeepSeek 折叠侧栏顶部样式 -->
+          <div id="workspace-brand" class="workspace-brand">
+            <a class="topbar-brand" href="/ui" aria-label="研镜首页">
+              <img src="/ui/static/favicon.svg" alt="" class="topbar-brand-icon">
+            </a>
+            <div class="topbar-nav" role="toolbar" aria-label="快捷操作">
+              <button type="button" id="sidebar-open-btn" class="icon-btn" title="展开侧栏" aria-label="展开侧栏">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+                  <path d="M9 4v16"></path>
+                </svg>
+              </button>
+              <button type="button" id="workspace-search-btn" class="icon-btn" title="搜索会话" aria-label="搜索会话">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="6.5"></circle>
+                  <path d="M16 16l4.5 4.5"></path>
+                </svg>
+              </button>
+              <button type="button" id="workspace-new-chat-btn" class="icon-btn" title="新对话" aria-label="新对话">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <path d="M12 8v8M8 12h8"></path>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <h2 id="chat-title" class="chat-title">新对话</h2>
+        </header>
+
+        <div id="empty-workspace" class="empty-workspace" hidden></div>
+
+        <!-- 消息容器：用户问题 / 助手回复由 ui.js 通过模板动态追加 -->
+        <div id="messages" class="messages" role="log" aria-live="polite"></div>
+
+        <div class="composer-wrap">
+          <form id="composer-form" class="composer composer-workspace" autocomplete="off">
+            <label class="sr-only" for="question-input">问点什么，一起探索</label>
+            <textarea
+              id="question-input"
+              class="composer-input"
+              rows="1"
+              maxlength="2000"
+              placeholder="问点什么，一起探索"
+              aria-label="问点什么，一起探索"
+            ></textarea>
+            <div class="composer-bar">
+              <span id="char-count" class="composer-hint">0/2000</span>
+              <button type="button" id="stop-btn" class="stop-btn" hidden aria-label="停止生成" title="停止生成">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+                </svg>
+                <span>停止</span>
+              </button>
+              <button type="submit" id="send-btn" class="send-btn" aria-label="发送" title="发送" disabled>
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 19V5"></path>
+                  <path d="M5 12l7-7 7 7"></path>
+                </svg>
+              </button>
+            </div>
+          </form>
+          <p id="composer-disclaimer" class="composer-disclaimer">内容由 AI 生成，仅供参考，不构成投资建议</p>
+        </div>
+      </main>
+    </section>
+  </div>
+
+  <!-- 全局轻提示：用于会话加载失败等非消息内错误 -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- ==================== 会话搜索弹窗 ==================== -->
+  <!-- 点击首页 / 侧栏搜索图标打开：背景模糊遮罩 + 居中圆角搜索框 + 实时结果 -->
+  <div id="search-modal" class="search-modal" role="dialog" aria-modal="true" aria-label="搜索会话" hidden>
+    <div id="search-modal-backdrop" class="search-modal-backdrop"></div>
+    <div class="search-modal-panel">
+      <div class="search-modal-box">
+        <span class="search-modal-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="6.5"></circle>
+            <path d="M16 16l4.5 4.5"></path>
+          </svg>
+        </span>
+        <input
+          type="search"
+          id="search-modal-input"
+          class="search-modal-input"
+          placeholder="搜索对话内容..."
+          aria-label="搜索对话内容"
+          autocomplete="off"
+        >
+        <button type="button" id="search-modal-close" class="search-modal-close" aria-label="关闭搜索" title="关闭">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18"></path>
+          </svg>
+        </button>
+      </div>
+      <div id="search-modal-results" class="search-modal-results" hidden></div>
+    </div>
+  </div>
+
+  <!-- ==================== DOM 模板 ==================== -->
+
+  <!-- 会话列表项：标题按钮 + 更多操作（删除） -->
+  <template id="tpl-session-item">
+    <div class="session-item">
+      <button type="button" class="session-open">
+        <span class="session-title"></span>
+      </button>
+      <button type="button" class="session-more" aria-label="更多操作" title="更多操作">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+          <circle cx="5" cy="12" r="1.6"></circle>
+          <circle cx="12" cy="12" r="1.6"></circle>
+          <circle cx="19" cy="12" r="1.6"></circle>
+        </svg>
+      </button>
+      <div class="session-menu" hidden>
+        <button type="button" class="session-delete">删除会话</button>
+      </div>
+    </div>
+  </template>
+
+  <!-- 用户消息：左对齐纯文本块 -->
+  <template id="tpl-user-message">
+    <article class="message message-user">
+      <div class="user-text"></div>
+    </article>
+  </template>
+
+  <!-- 助手消息：研究过程卡片 + 答案元信息 + 正文 + 引用 + 提示 + 操作 -->
+  <template id="tpl-assistant-message">
+    <article class="message message-assistant">
+      <div class="assistant-avatar" aria-hidden="true">
+        <img src="/ui/static/favicon.svg" alt="">
+      </div>
+      <div class="assistant-body">
+        <details class="process-card" open>
+          <summary class="process-summary">
+            <span class="process-title">研究过程</span>
+            <span class="process-state">分析中…</span>
+          </summary>
+          <ol class="process-steps"></ol>
+        </details>
+
+        <div class="answer-meta" hidden>
+          <span class="badge badge-intent" hidden></span>
+          <span class="badge badge-verify" hidden></span>
+          <span class="badge badge-retry" hidden></span>
+        </div>
+
+        <div class="answer-text" hidden></div>
+
+        <div class="answer-citations" hidden>
+          <h4 class="section-title">参考引用</h4>
+          <ol class="citation-list"></ol>
+        </div>
+
+        <div class="answer-notices" hidden>
+          <h4 class="section-title">提示</h4>
+          <ul class="notice-list"></ul>
+        </div>
+
+        <div class="answer-actions" hidden>
+          <button type="button" class="copy-btn" title="复制答案">复制</button>
+          <span class="trace-chip" hidden></span>
+        </div>
+
+        <div class="assistant-loading" aria-label="正在思考">
+          <span class="loading-dot" aria-hidden="true"></span>
+          <span>正在分析…</span>
+        </div>
+
+        <p class="stopped-note" hidden>已停止生成</p>
+
+        <div class="message-error" hidden>
+          <p class="error-text"></p>
+          <button type="button" class="retry-btn">重试</button>
+        </div>
+      </div>
+    </article>
+  </template>
+
+  <!-- 研究过程单步 -->
+  <template id="tpl-process-step">
+    <li class="process-step">
+      <span class="step-dot" aria-hidden="true"></span>
+      <span class="step-name"></span>
+      <span class="step-summary"></span>
+    </li>
+  </template>
+
+  <!-- 参考引用单条 -->
+  <template id="tpl-citation-item">
+    <li class="citation-item">
+      <span class="citation-index"></span>
+      <div class="citation-body">
+        <span class="citation-main"></span>
+        <span class="citation-doc"></span>
+      </div>
+    </li>
+  </template>
+
+  <!-- 提示单条 -->
+  <template id="tpl-notice-item">
+    <li class="notice-item"></li>
+  </template>
+
+  <!-- 会话搜索结果单条 -->
+  <template id="tpl-search-result">
+    <button type="button" class="search-result-item">
+      <span class="search-result-title"></span>
+      <span class="search-result-preview"></span>
+    </button>
+  </template>
+</body>
+</html>

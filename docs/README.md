@@ -17,7 +17,7 @@
 | 端到端评测报告 | [e2e/reports/report.md](../app/eval/e2e/reports/report.md) | 当前评测结论、四项指标、失败案例、改进项与复现命令 | 研发、交付 |
 | 评测迭代记录 | [e2e/reports/iteration_report.md](../app/eval/e2e/reports/iteration_report.md) | W8/v1~v5 版本演进、verify 与多公司对比修复复盘 | 研发 |
 | MCP 适配层 | [mcp.md](mcp.md) | 可选 MCP 工具暴露、客户端配置与追加工具方式 | 研发 |
-| API 服务说明 | [api.md](api.md) | FastAPI 骨架、启动方式、配置加载、`/health`、`/chat` SSE、请求守卫（校验/限流/超时/重试）与会话管理（`/sessions` 生命周期与 checkpointer 清理） | 研发、运维 |
+| API 服务说明 | [api.md](api.md) | FastAPI 骨架、启动方式、配置加载、`/health`、`/chat` SSE、请求守卫（校验/限流/超时/重试）、会话管理（`/sessions` 生命周期与 checkpointer 清理）与 `/ui` 纯文本聊天页面 | 研发、运维 |
 | 脚本说明 | [scripts/README.md](../scripts/README.md) | 生产入口、调试脚本、一次性探测脚本索引 | 研发、运维 |
 | 项目文档索引 | [project-docs/README.md](project-docs/README.md) | ERD、PRD、企业交付文档入口 | 产品、交付 |
 | 问题记录 | [project-docs/issues/README.md](project-docs/issues/README.md) | 开发中踩过的坑与解决方案 | 所有人 |

@@ -48,6 +48,7 @@ def test_module_app_health_and_root():
         "docs": "/docs",
         "health": "/health",
         "sessions": "/sessions",
+        "ui": "/ui",
     }
 
 

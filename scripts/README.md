@@ -25,9 +25,10 @@ python scripts/build_chunks.py
 ## API 服务
 
 ```bash
-# 启动 FastAPI 服务（/health、/chat SSE、/sessions 会话管理、请求守卫）；配置见 docs/api.md
+# 启动 FastAPI 服务（/health、/chat SSE、/sessions 会话管理、/ui 聊天页面、请求守卫）；配置见 docs/api.md
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 python -m app.main
+# 浏览器打开聊天页面：http://127.0.0.1:8000/ui（纯文本聊天，首页态 + 工作台态）
 
 # SSE 流式问答（需要真实 LLM / 检索 / DuckDB 可用）
 curl -N -X POST http://127.0.0.1:8000/chat \

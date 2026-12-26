@@ -268,18 +268,20 @@ verify ── 数字回查 + 引用校验
 | `tests/test_main.py`、`tests/test_chat.py` | FastAPI 骨架、`/health`、`/chat` SSE 事件流/心跳/超时/断连 |
 | `tests/test_api_guard.py` | 请求校验、滑动窗口限流、415/413/429、Deadline/RetryPolicy 与首次进度前重试 |
 | `tests/test_sessions.py` | 会话存储生命周期、`/sessions` 接口、`/chat` 自动注册与真实图多轮连续/隔离 |
+| `tests/test_ui.py` | `/ui` 页面结构与文案、本地静态资源、脚本接口/SSE/中文映射契约、安全渲染与 id 一致性 |
 
 W7 结束时全量测试 1111 项通过；端到端与演示测试使用临时 DuckDB、mock 检索与 LLM，不访问真实外部服务。
 
 ### 6.2 当前边界与后续计划
 
-- **服务化/流式**：FastAPI 骨架、`/chat` SSE 流式接口、请求守卫与会话管理已实现
-  （`app/main.py`、`app/api/chat.py`、`app/api/guard.py`、`app/api/sessions.py`：
-  `start / progress / answer / done / error` 事件、心跳/断连/超时、Content-Type /
-  请求体大小校验、按 IP 滑动窗口限流、首次进度前重试，以及 `/sessions` 创建 /
-  列表 / 详情 / 删除、TTL 过期与容量淘汰联动清理 checkpointer，见 `docs/api.md`）；
-  简单 UI 在后续 W10 任务实现；逐字 Token 流式、流式 Trace 接入与会话元数据
-  持久化 / 多用户隔离 / 分布式共享已记录为后续扩展任务；
+- **服务化/流式**：FastAPI 骨架、`/chat` SSE 流式接口、请求守卫、会话管理与 `/ui`
+  聊天页面已实现（`app/main.py`、`app/api/chat.py`、`app/api/guard.py`、
+  `app/api/sessions.py`、`app/api/ui.py` 与 `app/api/static/`：`start / progress /
+  answer / done / error` 事件、心跳/断连/超时、Content-Type / 请求体大小校验、
+  按 IP 滑动窗口限流、首次进度前重试，`/sessions` 创建 / 列表 / 详情 / 删除、
+  TTL 过期与容量淘汰联动清理 checkpointer，以及首页态 + 工作台态的纯文本聊天页，
+  见 `docs/api.md`）；逐字 Token 流式、流式 Trace 接入与会话元数据持久化 /
+  多用户隔离 / 分布式共享已记录为后续扩展任务；
 - **评测**：检索评测与端到端评测均已实现；端到端包含 20 题金标集、runner、LLM Judge、
   质量/延迟/Token/幻觉率指标与报告（见 `app/eval/e2e/README.md` 与 `app/eval/e2e/reports/report.md`）；
 - **可观测**：Tool 审计日志走 `researchlens.tool_audit` logger；Trace 记录与工具审计

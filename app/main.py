@@ -1,4 +1,4 @@
-"""FastAPI 服务入口：应用工厂、健康检查、/chat SSE 与 Uvicorn 启动。
+"""FastAPI 服务入口：应用工厂、健康检查、/chat SSE、会话管理、/ui 与启动。
 
 本模块是服务化层的入口，负责：
 
@@ -10,10 +10,11 @@
    ``app.state.settings``，图实例挂在 ``app.state.graph``；
 3. **路由**：
    - ``GET /health``：健康检查，返回服务状态、应用名与版本；
-   - ``GET /``：服务信息与 ``/docs``、``/health``、``/sessions`` 入口提示；
+   - ``GET /``：服务信息与 ``/docs``、``/health``、``/sessions``、``/ui`` 入口提示；
    - ``POST /chat``：来自 ``app.api.chat`` 的 SSE 流式问答接口；
    - ``POST /sessions``、``GET /sessions``、``GET /sessions/{id}``、
      ``DELETE /sessions/{id}``：来自 ``app.api.sessions`` 的会话管理接口；
+   - ``GET /ui`` 与 ``/ui/static/*``：来自 ``app.api.ui`` 的聊天页面与静态资源；
 4. **请求守卫与会话存储**：``app.api.guard`` 提供传输层校验、限流、超时与
    重试策略；``app.api.sessions`` 提供进程内存的会话注册表，并在会话删除 /
    过期 / 淘汰时清理 checkpointer 中对应 thread 的状态；
@@ -21,7 +22,7 @@
    - 命令行：``uvicorn app.main:app --host 127.0.0.1 --port 8000``；
    - 模块方式：``python -m app.main``，监听 ``APP_HOST`` / ``APP_PORT``。
 
-简单 UI 与部署脚本属于后续服务化任务。
+部署/启动脚本属于后续服务化任务。
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from app.agent.graph import build_graph
 from app.api.chat import router as chat_router
 from app.api.guard import install_guard
 from app.api.sessions import install_sessions, router as sessions_router
+from app.api.ui import install_ui
 from app.config import Settings, settings
 
 __all__ = ["app", "create_app", "main"]
@@ -62,9 +64,9 @@ def create_app(
     返回
     ----
     FastAPI
-        已注册 ``/health``、``/``、``/chat`` 与会话管理路由的应用实例；当前
-        生效配置挂在 ``application.state.settings``，图实例挂在
-        ``application.state.graph``，会话存储挂在
+        已注册 ``/health``、``/``、``/chat``、会话管理路由与 ``/ui`` 聊天页面
+        的应用实例；当前生效配置挂在 ``application.state.settings``，图实例
+        挂在 ``application.state.graph``，会话存储挂在
         ``application.state.session_store``。
 
     说明
@@ -105,17 +107,20 @@ def create_app(
 
     @application.get("/")
     def root() -> dict[str, str]:
-        """根路由：返回服务名与文档 / 健康检查 / 会话入口。"""
+        """根路由：返回服务名与文档 / 健康检查 / 会话 / 聊天页面入口。"""
         return {
             "name": current_settings.app_name,
             "docs": "/docs",
             "health": "/health",
             "sessions": "/sessions",
+            "ui": "/ui",
         }
 
     # 挂载 /chat SSE 流式路由（app/api/chat.py）与会话管理路由（app/api/sessions.py）。
     application.include_router(chat_router)
     application.include_router(sessions_router)
+    # 挂载 /ui 聊天页面与 /ui/static 静态资源（app/api/ui.py）。
+    install_ui(application)
 
     return application
 

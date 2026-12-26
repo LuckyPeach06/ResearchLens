@@ -4,13 +4,13 @@
 > Prompt 模板版本化、会话内记忆压缩与多公司对比）与多轮对话 demo，端到端评测
 >（20 题金标集、LLM Judge、四项核心指标与报告），Trace 记录、工具审计持久化、
 > Token/成本统计与 P95 延迟统计（主库 `logs` schema，显式开启），以及 FastAPI 服务
-> 骨架、`/chat` SSE 流式接口、请求守卫（校验/限流/超时/重试）与会话管理
-> （`/sessions`）；简单 UI 与看板属于后续阶段计划。编排层细节见
+> 骨架、`/chat` SSE 流式接口、请求守卫（校验/限流/超时/重试）、会话管理
+> （`/sessions`）与 `/ui` 纯文本聊天页面；看板属于后续阶段计划。编排层细节见
 > [agent-orchestration.md](agent-orchestration.md)，可观测细节见
 > [observability.md](observability.md)，API 服务见 [api.md](api.md)。
 
 ```text
-UI / API（已实现 FastAPI 骨架 + /chat SSE + 请求守卫 + /sessions 会话管理；计划中：前端）
+UI / API（已实现 FastAPI 骨架 + /chat SSE + 请求守卫 + /sessions 会话管理 + /ui 聊天页面）
       │
       ▼
 LangGraph 工作流（当前已实现）
@@ -112,5 +112,5 @@ run_factor_backtest(factor: str, start: str, end: str, top_n: int = 10) -> dict 
 | `/chat` SSE 流式接口（W10，RL-066） | 已实现；`start / progress / answer / done / error` 事件 + 心跳/断连/超时，见 `docs/api.md` |
 | 请求校验/限流/超时/重试守卫（W10，RL-067） | 已实现；Content-Type/请求体大小校验、按 IP 内存滑动窗口限流、SSE 首次进度前重试，见 `docs/api.md` |
 | 会话管理（W10，RL-068） | 已实现；`app/api/sessions.py` 提供 `/sessions` 创建 / 列表 / 详情 / 删除，会话 ID 即 `thread_id`，默认 24h 空闲过期与 1000 上限 LRU 淘汰，删除 / 过期 / 淘汰联动清理 checkpointer，见 `docs/api.md` |
-| 简单 UI（W10，RL-069） | 计划中 |
+| 简单 UI（W10，RL-069） | 已实现；`app/api/ui.py` 与 `app/api/static/` 提供 `/ui` 纯文本聊天页面（首页态 + 工作台态、会话分组列表、研究过程、引用与校验展示、错误提示与停止生成），无外部 CDN 依赖，见 `docs/api.md` |
 | 因子回测、工具依赖级联跳过、多年度趋势展开 | 后续扩展 |

@@ -1,9 +1,9 @@
 # API 服务说明
 
-本文说明 W10 服务化阶段已落地的 HTTP 接口：FastAPI 启动骨架、配置加载、健康
-检查、`POST /chat` SSE 流式问答、请求守卫（参数校验、限流、超时与首次进度前
-重试）以及会话管理（`/sessions` 创建 / 列表 / 详情 / 删除、生命周期与
-checkpointer 清理）。简单 UI 属于后续服务化任务；逐字 Token 流式属于后续扩展任务。
+本文说明 W10 服务化阶段已落地的 HTTP 接口与页面：FastAPI 启动骨架、配置加载、
+健康检查、`POST /chat` SSE 流式问答、请求守卫（参数校验、限流、超时与首次进度
+前重试）、会话管理（`/sessions` 创建 / 列表 / 详情 / 删除、生命周期与
+checkpointer 清理）以及 `/ui` 纯文本聊天页面。逐字 Token 流式属于后续扩展任务。
 
 相关代码与文档：
 
@@ -11,9 +11,10 @@ checkpointer 清理）。简单 UI 属于后续服务化任务；逐字 Token �
 - SSE 流式接口：[`app/api/chat.py`](../app/api/chat.py)
 - 请求守卫：[`app/api/guard.py`](../app/api/guard.py)
 - 会话管理：[`app/api/sessions.py`](../app/api/sessions.py)
+- 聊天页面：[`app/api/ui.py`](../app/api/ui.py) 与 [`app/api/static/`](../app/api/static/)
 - 配置定义：[`app/config.py`](../app/config.py)
 - 环境变量示例：[`.env.example`](../.env.example)
-- 测试：[`tests/test_main.py`](../tests/test_main.py)、[`tests/test_chat.py`](../tests/test_chat.py)、[`tests/test_api_guard.py`](../tests/test_api_guard.py)、[`tests/test_sessions.py`](../tests/test_sessions.py)
+- 测试：[`tests/test_main.py`](../tests/test_main.py)、[`tests/test_chat.py`](../tests/test_chat.py)、[`tests/test_api_guard.py`](../tests/test_api_guard.py)、[`tests/test_sessions.py`](../tests/test_sessions.py)、[`tests/test_ui.py`](../tests/test_ui.py)
 
 ## 1. 启动方式
 
@@ -120,7 +121,9 @@ application = create_app(config, graph_factory=lambda: fake_graph)
 {
   "name": "ResearchLens",
   "docs": "/docs",
-  "health": "/health"
+  "health": "/health",
+  "sessions": "/sessions",
+  "ui": "/ui"
 }
 ```
 
@@ -371,7 +374,61 @@ curl -N -X POST http://127.0.0.1:8000/chat \
 - 当前没有鉴权与多用户隔离，任何调用方都可以按 `session_id` 查询 / 删除会话；
 - 会话元数据持久化、多用户鉴权隔离与分布式共享会话属于后续扩展方向。
 
-### 4.6 `/docs` 与 `/openapi.json`
+### 4.6 `/ui` 聊天页面
+
+`/ui` 是一个纯文本聊天页面，参考 DeepSeek / ChatGPT / Claude 等 AI 网页版的简洁
+两态布局；由 `app/api/ui.py` 返回 HTML，所有 CSS / JS / 图标都在 `/ui/static/`
+下本地提供，不使用任何外部 CDN、字体或前端构建工具。
+
+#### 页面两态
+
+| 状态 | 触发 | 布局 |
+|---|---|---|
+| 首页态（默认） | 打开 `/ui` | 左上角 logo 与快捷图标（会话列表 / 搜索会话 / 新对话）；中间问候语“你好，我能帮什么忙吗？”与大圆角输入框（placeholder `给研镜发送消息`） |
+| 工作台态 | 发送问题、点击历史会话、或 `/ui?session=<id>` | 左侧会话栏 + 中间消息列 + 底部悬浮输入区（placeholder `问点什么，一起探索`），下方免责声明“内容由 AI 生成，仅供参考，不构成投资建议” |
+
+- 首页发送问题后立即切到工作台态：先渲染用户问题与“正在分析”的助手消息，再流式
+  消费 `/chat` 的 SSE 事件；`start` 返回的 `thread_id` 即当前会话 ID，写入地址栏
+  `?session=` 并刷新左侧会话列表；
+- 工作台“开启新对话”回到首页态；“删除当前会话”也回到首页态；刷新页面带
+  `?session=<id>` 可直接恢复该会话历史；
+- 窄屏（≤ 768px）侧栏变为抽屉（遮罩 + Esc 关闭），首页与输入区自适应宽度。
+
+#### 接入的现有能力
+
+| 界面区域 | 说明 |
+|---|---|
+| 左侧会话栏 | 调用 `GET /sessions?limit=50` 按 `updated_at` 分组展示：今天 / 昨天 / 7 天内 / 30 天内 / 更早按 `YYYY-MM`；悬停 `⋯` 删除（`DELETE /sessions/{id}`，二次确认）；底部调用 `GET /health` 显示服务状态与版本 |
+| 会话搜索弹窗 | 点击首页或侧栏的搜索图标打开居中弹窗：背景变暗并模糊（`backdrop-filter`），圆角搜索框 placeholder 为“搜索对话内容...”，右侧 `×` 关闭；输入关键词实时过滤会话（匹配标题与最近问题并高亮命中），点击结果直接进入对应会话；支持点击遮罩与 `Esc` 关闭 |
+| 侧栏收起顶栏 | 桌面端点击侧栏收起按钮（或窄屏抽屉关闭）后，主区域顶部显示 logo 图标 + 胶囊三按钮（展开侧栏 / 搜索 / 新对话）+ 当前会话标题，与 DeepSeek 折叠侧栏样式一致；搜索弹窗与新建对话行为不变 |
+| 多轮对话 | 同一会话后续问题自动携带 `thread_id`，复用 checkpointer 历史（如省略公司名的追问）；历史会话通过 `GET /sessions/{id}` 的 `messages` 还原用户 / 助手文本 |
+| 研究过程卡片 | 消费 `/chat` 的 `progress` 事件，按节点展示中文步骤：准备对话、理解问题（意图标签）、规划步骤（工具中文名）、解析参数（股票代码 / 年份 / 报告期）、检索公告（片段数 / 引用数）、查询数据（工具名与成功 / 失败）、生成回答（字数）、校验答案（通过 / 错误数 / 重试目标）、调整重试（重试次数）；流式时展开，完成后折叠为摘要，可点击展开 |
+| 答案展示 | `answer` 事件的正文（`pre-wrap` 纯文本，不做 Markdown 渲染）、意图标签、校验徽标（“已通过数字与引用校验”或“校验未通过” + 重试次数）、参考引用（`company_name` / `report_year` / `page` / `doc_id`）、`notices` 提示、复制按钮；状态中存在 `trace_id` 时才显示 Trace 标签（当前流式入口未开启 Trace） |
+| 请求守卫错误 | HTTP 错误体 `{status, code, message}` 映射为可读提示：429 展示 `Retry-After` 秒数，413 / 422 / 5xx 对应中文说明；SSE `error` 事件（`timeout` / `stream_error`）在消息内显示错误卡片并提供“重试”按钮 |
+| 发送控制 | 输入框自动增高、2000 字计数、`Enter` 发送 / `Shift+Enter` 换行；发送中可点“停止”通过 `AbortController` 断开请求；请求进行中禁止重复发送 |
+
+#### 安全与边界
+
+- 所有来自接口 / 模型 / 会话列表的文本都通过 `textContent` 写入 DOM，不拼接
+  HTML 字符串，不执行动态脚本；
+- 页面对应的 `/ui` 与 `/ui/static/*` 不经过 `/chat` 的请求守卫中间件；
+- 当前边界：纯文本聊天，不支持逐字 Token 流式（SSE `delta`，后续扩展）、Markdown
+  渲染、附件 / 语音 / 多模态、模型切换、登录鉴权；历史会话只还原文本消息，当轮的
+  研究过程 / 引用 / 校验信息不落库；
+- `/ui` 不在 OpenAPI 中展示（`include_in_schema=False`）。
+
+#### 手动打开
+
+```bash
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+# 浏览器打开：
+#   http://127.0.0.1:8000/ui
+```
+
+页面本身不访问 LLM / Qdrant / DuckDB，离线也能打开并加载会话列表；发送问题后
+才会执行真实工作流（需要外部服务可用）。
+
+### 4.7 `/docs` 与 `/openapi.json`
 
 FastAPI 自动提供 Swagger UI（`/docs`）与 OpenAPI 描述（`/openapi.json`），
 标题与版本来自配置中的 `app_name` / `app_version`，`/health`、`/`、`/chat`
@@ -387,22 +444,24 @@ uvicorn app.main:app / python -m app.main
         │
         ▼
 create_app()：设置 title/version，构建图实例，安装会话存储（绑定 checkpointer
-              清理回调）与请求守卫中间件，注册 /health、/、/chat 与会话路由
+              清理回调）与请求守卫中间件，注册 /health、/、/chat、会话路由与
+              /ui 页面及静态资源
         │
         ▼
 监听 APP_HOST:APP_PORT（或 uvicorn 命令行参数）
         │
-        ├── GET  /health → 健康检查
-        ├── GET  /       → 服务入口提示
-        ├── GET  /docs   → Swagger UI
-        ├── POST /chat   → 先过守卫（Content-Type/大小/限流），再进入 SSE 流
-        └── /sessions*   → 会话创建 / 列表 / 详情 / 删除（会话 ID 即 thread_id）
+        ├── GET  /health      → 健康检查
+        ├── GET  /            → 服务入口提示
+        ├── GET  /docs        → Swagger UI
+        ├── GET  /ui          → 纯文本聊天页面（/ui/static/* 本地静态资源）
+        ├── POST /chat        → 先过守卫（Content-Type/大小/限流），再进入 SSE 流
+        └── /sessions*        → 会话创建 / 列表 / 详情 / 删除（会话 ID 即 thread_id）
 ```
 
 ## 6. 测试与验证
 
 ```bash
-pytest tests/test_main.py tests/test_chat.py tests/test_api_guard.py tests/test_sessions.py -q
+pytest tests/test_main.py tests/test_chat.py tests/test_api_guard.py tests/test_sessions.py tests/test_ui.py -q
 pytest -q
 ```
 
@@ -426,6 +485,12 @@ Deadline / RetryPolicy 规则、首次进度前重试与已有进度不重试、
 删除后重建，以及真实 `build_graph`（假节点）多轮连续、会话隔离与删除后清空
 历史。
 
+`tests/test_ui.py` 覆盖：`/ui` 页面结构与文案（首页 / 工作台关键 id、placeholder、
+免责声明、模板）、仅引用本地静态资源、CSS / JS / logo / favicon 资源访问与类型、
+未知资源与路径穿越 404、脚本接口与 SSE 事件契约、节点 / 意图 / 工具中文映射、
+安全渲染（`textContent`、无动态 HTML 拼接与动态脚本）、HTML 与 JS 的 id 一致性、
+根路由 `ui` 入口与 OpenAPI / `/health` 回归。
+
 手工验证：
 
 ```bash
@@ -437,10 +502,12 @@ curl http://127.0.0.1:8000/sessions
 curl -N -X POST http://127.0.0.1:8000/chat \
   -H "Content-Type: application/json" \
   -d '{"question": "贵州茅台 2024 年 ROE 是多少？"}'
+# 浏览器打开聊天页面：
+#   http://127.0.0.1:8000/ui
 ```
 
-> `/chat` 会调用真实的 LLM / 检索 / DuckDB，需要外部服务可用；离线自动化测试
-> 使用假图，不访问外部服务。
+> `/chat` 与页面里的问答会调用真实的 LLM / 检索 / DuckDB，需要外部服务可用；
+> 离线自动化测试使用假图，不访问外部服务。
 
 ## 7. 当前边界与后续计划
 
@@ -449,8 +516,10 @@ curl -N -X POST http://127.0.0.1:8000/chat \
   （Content-Type / 请求体大小校验、按 IP 内存滑动窗口限流、首次进度前重试、
   `Deadline` 超时预算）、会话管理（`/sessions` 创建 / 列表 / 详情 / 删除、
   默认 24h 闲置过期与 1000 上限 LRU 淘汰、删除 / 过期 / 淘汰联动清理
-  checkpointer、进程内存存储）、`uvicorn` / `python -m` 启动；
-- 后续服务化任务：简单 UI（可选，RL-069）、部署/启动脚本（RL-070）；
+  checkpointer、进程内存存储）、`/ui` 纯文本聊天页面（首页态 / 工作台态、
+  会话分组列表、研究过程、引用与校验展示、错误提示与停止生成）、`uvicorn` /
+  `python -m` 启动；
+- 后续服务化任务：部署/启动脚本（RL-070）；
 - 后续扩展任务：逐字 Token 流式（SSE `delta` 事件，涉及 `app/llm.py` 与
   `app/agent/nodes/compose.py`）、流式入口 Trace / 用量记录、网页版可观测看板；
   会话元数据持久化 / 多用户鉴权隔离 / 分布式共享会话；多进程/分布式限流
