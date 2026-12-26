@@ -18,6 +18,9 @@
      ``DELETE /sessions/{id}``：来自 ``app.api.sessions`` 的会话管理接口；
    - ``GET/POST /admin/users``、``PATCH/DELETE /admin/users/{id}``：来自
      ``app.api.admin`` 的管理员用户管理接口（首个注册用户为管理员）；
+   - ``GET /reports/{doc_id}/pages/{page}``、``/reports/{doc_id}/pages/{page}/image``、
+     ``/reports/{doc_id}/file``、``/reports/{doc_id}/download``：来自
+     ``app.api.reports`` 的年报原文、原页图片与下载接口；
    - ``GET /ui`` 与 ``/ui/static/*``：来自 ``app.api.ui`` 的聊天页面与静态资源；
 4. **请求守卫与会话存储**：``app.api.guard`` 提供传输层校验、限流、超时与
    重试策略；``app.api.auth`` 提供账号密码注册/登录与 Cookie 鉴权；
@@ -43,6 +46,7 @@ from app.api.admin import router as admin_router
 from app.api.auth import install_auth
 from app.api.chat import router as chat_router
 from app.api.guard import install_guard
+from app.api.reports import install_reports
 from app.api.sessions import install_sessions, router as sessions_router
 from app.api.ui import install_ui
 from app.config import Settings, settings
@@ -131,6 +135,8 @@ def create_app(
     application.include_router(sessions_router)
     # 挂载管理员用户管理路由（app/api/admin.py，仅管理员可调用）。
     application.include_router(admin_router)
+    # 挂载年报原文查看与 PDF 下载路由（app/api/reports.py，需登录）。
+    install_reports(application)
     # 挂载 /ui 聊天页面与 /ui/static 静态资源（app/api/ui.py）。
     install_ui(application)
 
