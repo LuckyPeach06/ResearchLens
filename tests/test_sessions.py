@@ -709,6 +709,173 @@ def test_session_store_state_persistence_and_reload(tmp_path):
     assert serialize_graph_state(state)["messages"][0]["role"] == "user"
 
 
+def test_save_state_persists_turn_meta_and_keeps_history(tmp_path):
+    """每轮回答的引用/意图/校验元信息挂到最后一条助手消息并在多轮保存中保留。"""
+    from app.storage.app_db import extract_messages_from_saved_state
+
+    db_path = str(tmp_path / "app_state.db")
+    store = SessionStore(db_path, clock=_FakeClock(1000.0))
+    _seed_test_users(db_path)
+    store.ensure(USER_ID, "th-meta", question="对比 ROE")
+
+    citation_a = {
+        "doc_id": "1225064293",
+        "code": "601088",
+        "company_name": "中国神华",
+        "report_year": 2025,
+        "page": 33,
+    }
+    citation_b = {
+        "doc_id": "1225262036",
+        "code": "600900",
+        "company_name": "长江电力",
+        "report_year": 2025,
+        "page": 215,
+    }
+    turn1 = {
+        "messages": [
+            HumanMessage(content="第一问", id="m1"),
+            AIMessage(content="第一答", id="m2"),
+        ],
+        "answer": "第一答",
+        "citations": [citation_a],
+        "intent": "fact",
+        "verify_passed": True,
+        "retry_count": 0,
+    }
+    store.save_state("th-meta", turn1)
+    saved = store.load_state("th-meta")
+    assert saved["messages"][0].get("meta") is None
+    meta1 = saved["messages"][1]["meta"]
+    assert meta1["citations"] == [citation_a]
+    assert meta1["intent"] == "fact"
+    assert meta1["verify_passed"] is True
+    assert meta1["retry_count"] == 0
+
+    # 第二轮：第一条助手消息的 meta 保留，新助手消息挂第二轮 meta。
+    turn2 = {
+        "messages": [
+            HumanMessage(content="第一问", id="m1"),
+            AIMessage(content="第一答", id="m2"),
+            HumanMessage(content="第二问", id="m3"),
+            AIMessage(content="第二答", id="m4"),
+        ],
+        "answer": "第二答",
+        "citations": [citation_a, citation_b],
+        "intent": "compare",
+        "verify_passed": False,
+        "retry_count": 1,
+    }
+    store.save_state("th-meta", turn2)
+    saved = store.load_state("th-meta")
+    assert saved["messages"][1]["meta"]["citations"] == [citation_a]
+    assert saved["messages"][1]["meta"]["intent"] == "fact"
+    meta2 = saved["messages"][3]["meta"]
+    assert meta2["citations"] == [citation_a, citation_b]
+    assert meta2["intent"] == "compare"
+    assert meta2["verify_passed"] is False
+    assert meta2["retry_count"] == 1
+
+    # 失败轮次（没有新答案）不覆盖已有助手消息的 meta。
+    failed_state = dict(turn2)
+    failed_state["answer"] = ""
+    failed_state["citations"] = []
+    store.save_state("th-meta", failed_state)
+    saved = store.load_state("th-meta")
+    assert saved["messages"][3]["meta"]["citations"] == [citation_a, citation_b]
+
+    extracted = extract_messages_from_saved_state(saved)
+    assert [item["role"] for item in extracted] == [
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert extracted[1]["citations"] == [citation_a]
+    assert extracted[3]["citations"] == [citation_a, citation_b]
+    assert extracted[3]["intent"] == "compare"
+
+
+def test_extract_messages_recovers_citations_from_answer_text():
+    """升级前没有 meta 的老会话可从答案正文参考引用段恢复 citations。"""
+    from app.storage.app_db import extract_messages_from_saved_state
+
+    content = (
+        "长江电力更高。\n\n"
+        "**参考引用**\n"
+        "[1] 中国神华《2025年年度报告》第 33 页（doc_id: 1225064293）\n"
+        "[2] 长江电力《2025年年度报告》第 215 页（doc_id: 1225262036）\n\n"
+        "---\n"
+        "免责声明：仅供参考。"
+    )
+    state = {
+        "messages": [
+            {"role": "user", "content": "谁更高？"},
+            {"role": "assistant", "content": content, "id": "old-a1"},
+            {
+                "role": "assistant",
+                "content": "**参考引用**\n[1] 只有一条（doc_id: 1225064293）",
+            },
+            {"role": "assistant", "content": "你好，我是研镜。"},
+        ]
+    }
+    extracted = extract_messages_from_saved_state(state)
+    assert extracted[0] == {"role": "user", "content": "谁更高？"}
+    assert extracted[1]["citations"] == [
+        {
+            "doc_id": "1225064293",
+            "company_name": "中国神华",
+            "report_year": 2025,
+            "page": 33,
+        },
+        {
+            "doc_id": "1225262036",
+            "company_name": "长江电力",
+            "report_year": 2025,
+            "page": 215,
+        },
+    ]
+    # 格式不完整或没有参考引用段的文本不恢复引用。
+    assert "citations" not in extracted[2]
+    assert "citations" not in extracted[3]
+
+
+def test_session_detail_api_returns_saved_citations():
+    """GET /sessions/{id} 返回历史助手消息保存的引用元信息。"""
+    graph = _FakeGraph()
+    client, application = _make_client(graph)
+    session_id = client.post("/sessions").json()["session_id"]
+    citation = {
+        "doc_id": "1225064293",
+        "company_name": "中国神华",
+        "report_year": 2025,
+        "page": 33,
+    }
+    application.state.session_store.save_state(
+        session_id,
+        {
+            "messages": [
+                HumanMessage(content="ROE 多少？", id="h1"),
+                AIMessage(content="ROE 为 10.32%。", id="a1"),
+            ],
+            "answer": "ROE 为 10.32%。",
+            "citations": [citation],
+            "intent": "fact",
+            "verify_passed": True,
+            "retry_count": 0,
+        },
+    )
+
+    data = client.get(f"/sessions/{session_id}").json()
+    assert data["messages"][0] == {"role": "user", "content": "ROE 多少？"}
+    assistant = data["messages"][1]
+    assert assistant["content"] == "ROE 为 10.32%。"
+    assert assistant["citations"] == [citation]
+    assert assistant["intent"] == "fact"
+    assert assistant["verify_passed"] is True
+    assert assistant["retry_count"] == 0
+
+
 # ---------------------------------------------------------------------------
 # checkpointer 清理与消息历史读取
 # ---------------------------------------------------------------------------
@@ -1200,9 +1367,21 @@ def test_real_graph_multi_turn_keeps_history_within_session(monkeypatch):
     assert detail["turn_count"] == 2
     assert detail["messages"] == [
         {"role": "user", "content": "第一问"},
-        {"role": "assistant", "content": "这是回答"},
+        {
+            "role": "assistant",
+            "content": "这是回答",
+            "intent": "fact",
+            "verify_passed": True,
+            "retry_count": 0,
+        },
         {"role": "user", "content": "第二问"},
-        {"role": "assistant", "content": "这是回答"},
+        {
+            "role": "assistant",
+            "content": "这是回答",
+            "intent": "fact",
+            "verify_passed": True,
+            "retry_count": 0,
+        },
     ]
 
 

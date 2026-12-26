@@ -805,16 +805,150 @@ def deserialize_graph_state(data: Mapping[str, Any] | None) -> dict[str, Any]:
     return restored
 
 
+def _build_turn_meta(state: Mapping[str, Any]) -> dict[str, Any]:
+    """提取本轮回答需要随消息持久化的元信息（引用、意图、校验等）。"""
+    meta: dict[str, Any] = {}
+    raw_citations = state.get("citations")
+    if isinstance(raw_citations, (list, tuple)):
+        citations = [
+            dict(item)
+            for item in raw_citations
+            if isinstance(item, Mapping) and item
+        ]
+        if citations:
+            meta["citations"] = citations
+    raw_intent = state.get("intent")
+    if isinstance(raw_intent, str) and raw_intent:
+        meta["intent"] = raw_intent
+    if state.get("direct_reply") is True:
+        meta["direct_reply"] = True
+    raw_verify = state.get("verify_passed")
+    if isinstance(raw_verify, bool):
+        meta["verify_passed"] = raw_verify
+    raw_retry = state.get("retry_count")
+    if (
+        isinstance(raw_retry, int)
+        and not isinstance(raw_retry, bool)
+        and raw_retry >= 0
+    ):
+        meta["retry_count"] = raw_retry
+    return meta
+
+
+def _merge_message_meta(
+    new_messages: list[dict[str, Any]],
+    old_messages: Any,
+    state: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """合并历史消息 meta，并把本轮回答的元信息挂到最后一条助手消息上。
+
+    多轮会话中旧轮次的消息 meta 按消息 id（缺失时按位置 + 角色 + 文本）
+    从旧快照继承；只有本轮答案文本与最后一条助手消息内容一致时，才把本轮
+    ``citations / intent / ...`` 写入其 ``meta``，避免失败轮次覆盖旧元信息。
+    """
+    old_list = old_messages if isinstance(old_messages, (list, tuple)) else []
+    old_by_id: dict[str, dict[str, Any]] = {}
+    for item in old_list:
+        if not isinstance(item, Mapping):
+            continue
+        message_id = item.get("id")
+        meta = item.get("meta")
+        if (
+            isinstance(message_id, str)
+            and message_id
+            and isinstance(meta, Mapping)
+            and meta
+        ):
+            old_by_id[message_id] = dict(meta)
+
+    for index, item in enumerate(new_messages):
+        if not isinstance(item, dict):
+            continue
+        meta = None
+        message_id = item.get("id")
+        if isinstance(message_id, str) and message_id in old_by_id:
+            meta = old_by_id[message_id]
+        elif index < len(old_list) and isinstance(old_list[index], Mapping):
+            previous = old_list[index]
+            candidate = previous.get("meta")
+            if (
+                previous.get("role") == item.get("role")
+                and previous.get("content") == item.get("content")
+                and isinstance(candidate, Mapping)
+                and candidate
+            ):
+                meta = dict(candidate)
+        if meta:
+            item["meta"] = meta
+
+    if (
+        new_messages
+        and isinstance(new_messages[-1], dict)
+        and new_messages[-1].get("role") == "assistant"
+    ):
+        answer = state.get("answer")
+        if (
+            isinstance(answer, str)
+            and answer
+            and new_messages[-1].get("content") == answer
+        ):
+            turn_meta = _build_turn_meta(state)
+            if turn_meta:
+                new_messages[-1]["meta"] = turn_meta
+            else:
+                new_messages[-1].pop("meta", None)
+    return new_messages
+
+
+# 答案文本中 compose 生成的参考引用行：
+# [1] 中国神华《2025年年度报告》第 33 页（doc_id: 1225064293）
+_REFERENCE_LINE_PATTERN = re.compile(
+    r"^\[(\d+)\]\s*(.+?)《(\d{4})年年度报告》第\s*(\d+)\s*页"
+    r"（doc_id:\s*(\d+)）\s*$"
+)
+
+
+def _recover_citations_from_answer(content: str) -> list[dict[str, Any]]:
+    """从旧版答案文本的「参考引用」段解析恢复结构化 citations；失败返回空列表。"""
+    if not isinstance(content, str) or "参考引用" not in content:
+        return []
+    recovered: dict[int, dict[str, Any]] = {}
+    for line in content.splitlines():
+        match = _REFERENCE_LINE_PATTERN.match(line.strip())
+        if match is None:
+            continue
+        number = int(match.group(1))
+        if number <= 0 or number in recovered:
+            continue
+        recovered[number] = {
+            "doc_id": match.group(5),
+            "company_name": match.group(2).strip(),
+            "report_year": int(match.group(3)),
+            "page": int(match.group(4)),
+        }
+    if not recovered:
+        return []
+    if sorted(recovered) != list(range(1, len(recovered) + 1)):
+        return []
+    return [recovered[number] for number in sorted(recovered)]
+
+
 def extract_messages_from_saved_state(
     state: Mapping[str, Any] | None,
-) -> list[dict[str, str]]:
-    """从保存的状态快照中提取对外消息历史 ``[{role, content}]``。"""
+) -> list[dict[str, Any]]:
+    """从保存的状态快照中提取对外消息历史。
+
+    每条消息包含 ``role / content``；助手消息若保存了 ``meta``，会附带
+    ``citations / intent / direct_reply / verify_passed / retry_count``。
+    对升级前保存、没有 meta 的老会话，会尝试从答案正文的「参考引用」
+    文本段落解析恢复 ``citations``。
+    """
     if not isinstance(state, Mapping):
         return []
     raw_messages = state.get("messages")
     if not isinstance(raw_messages, (list, tuple)):
         return []
-    result: list[dict[str, str]] = []
+    result: list[dict[str, Any]] = []
     for item in raw_messages:
         if not isinstance(item, Mapping):
             continue
@@ -824,7 +958,38 @@ def extract_messages_from_saved_state(
         content = item.get("content", "")
         if not isinstance(content, str):
             content = str(content)
-        result.append({"role": role, "content": content})
+        entry: dict[str, Any] = {"role": role, "content": content}
+        meta = item.get("meta")
+        if isinstance(meta, Mapping):
+            raw_citations = meta.get("citations")
+            if isinstance(raw_citations, (list, tuple)):
+                citations = [
+                    dict(citation)
+                    for citation in raw_citations
+                    if isinstance(citation, Mapping) and citation
+                ]
+                if citations:
+                    entry["citations"] = citations
+            intent = meta.get("intent")
+            if isinstance(intent, str) and intent:
+                entry["intent"] = intent
+            if meta.get("direct_reply") is True:
+                entry["direct_reply"] = True
+            verify_passed = meta.get("verify_passed")
+            if isinstance(verify_passed, bool):
+                entry["verify_passed"] = verify_passed
+            retry_count = meta.get("retry_count")
+            if (
+                isinstance(retry_count, int)
+                and not isinstance(retry_count, bool)
+                and retry_count >= 0
+            ):
+                entry["retry_count"] = retry_count
+        elif role == "assistant":
+            recovered = _recover_citations_from_answer(content)
+            if recovered:
+                entry["citations"] = recovered
+        result.append(entry)
     return result
 
 
@@ -1196,8 +1361,21 @@ class SqliteSessionStore:
         return total
 
     def save_state(self, session_id: str, state: Mapping[str, Any]) -> None:
-        """把图状态快照序列化后保存到会话的 state_json（会话不存在时忽略）。"""
+        """把图状态快照序列化后保存到会话的 state_json（会话不存在时忽略）。
+
+        同时把本轮回答的引用/意图/校验等元信息挂到最后一条助手消息的
+        ``meta`` 上，并合并历史轮次已保存的 ``meta``，保证重启后历史会话
+        仍能展示参考文献与下载链接。
+        """
         payload = serialize_graph_state(state)
+        existing = self.load_state(session_id)
+        messages = payload.get("messages")
+        if isinstance(messages, list):
+            payload["messages"] = _merge_message_meta(
+                messages,
+                existing.get("messages"),
+                state,
+            )
         serialized = json.dumps(payload, ensure_ascii=False)
         with open_app_db(self._db_path) as conn:
             conn.execute(

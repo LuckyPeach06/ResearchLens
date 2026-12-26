@@ -286,10 +286,20 @@ class SessionCreateRequest(BaseModel):
 
 
 class SessionMessage(BaseModel):
-    """会话消息历史中的单条消息。"""
+    """会话消息历史中的单条消息。
+
+    ``citations / intent / direct_reply / verify_passed / retry_count``
+    为助手消息的可选元信息（历史元数据或从旧版答案文本恢复的引用），
+    没有时响应中不输出这些字段。
+    """
 
     role: str
     content: str
+    citations: list[dict[str, Any]] = Field(default_factory=list)
+    intent: str = ""
+    direct_reply: bool = False
+    verify_passed: bool | None = None
+    retry_count: int = 0
 
 
 class SessionResponse(BaseModel):
@@ -388,7 +398,11 @@ def list_sessions(
     )
 
 
-@router.get("/sessions/{session_id}", response_model=SessionDetailResponse)
+@router.get(
+    "/sessions/{session_id}",
+    response_model=SessionDetailResponse,
+    response_model_exclude_unset=True,
+)
 def get_session(
     request: Request,
     session_id: str = Path(
