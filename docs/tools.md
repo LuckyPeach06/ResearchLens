@@ -21,6 +21,7 @@
 | `calc_metrics` | `app/tools/metrics.py` | 计算单只股票单期六项财务/估值指标 | 本地 DuckDB | 10 秒 |
 | `screen_stocks` | `app/tools/screener.py` | 按财务/估值条件筛选股票 | 本地 DuckDB | 10 秒 |
 | `calc_factors` / `calc_factor_panel` | `app/tools/factors.py` | 计算单股票 / 横截面动量、价值、质量因子 | 本地 DuckDB | 10 秒 |
+| `run_factor_backtest` | `app/tools/backtest.py` | 月度调仓因子回测，输出净值曲线与调仓记录 | 本地 DuckDB | 30 秒 |
 | `search_disclosures` | `app/tools/disclosures.py` | 检索带页码的公告/年报片段 | Qdrant、BM25、DashScope Embedding/Rerank | 30 秒 |
 | `export_excel` | `app/tools/export.py` | 把筛选/财务/指标结果导出为 `.xlsx` | openpyxl、本地文件系统 | 30 秒 |
 
@@ -388,7 +389,145 @@ calc_factor_panel(as_of=None, factors=None, codes=None, *, report_lag_days=0, db
 
 `calc_factor_panel` 不传 `codes` 时取 `stock` 表全部代码按 `code` 升序；传入时去重保序，不存在的代码保留空因子条目；返回 `{"as_of", "trade_date", "factors", "report_lag_days", "items"}`，所有股票共用同一基准日。
 
-边界：当前数据没有公告披露日期，`report_lag_days` 只是近似；因子尚未接入 Agent planner/act，回测（RL-072/073）仍在后续任务中实现。
+边界：当前数据没有公告披露日期，`report_lag_days` 只是近似；因子尚未接入 Agent planner/act，回测与绩效指标工具见 3.7。
+
+### 3.7 `run_factor_backtest`（简单向量化因子回测与绩效指标）
+
+`app/tools/backtest.py` 基于 `stock`、`price_daily`、`index_daily` 与 `calc_factor_panel` 按月度调仓做多因子回测，输出净值曲线、调仓记录、策略绩效指标以及沪深300基准对比。
+
+接口：
+
+```python
+run_factor_backtest(
+    factor="momentum",
+    top_n=3,
+    start_date=None,
+    end_date=None,
+    *,
+    codes=None,
+    transaction_cost=0.001,
+    report_lag_days=90,
+    benchmark_index="000300",
+    risk_free_rate=0.0,
+    db_path=None,
+) -> dict
+```
+
+回测口径与假设：
+
+| 项目 | 规则 |
+|---|---|
+| 因子与方向 | `factor` 取 `momentum / value / quality`，均按数值越大越优先入选 |
+| 持仓数量 | 最多持有前 `top_n` 只有效候选，等权分配（权重 `1 / k`）；候选不足时按实际数量等权 |
+| 调仓频率 | 月度：区间内每个自然月的第一个交易日调仓；起点在月中时区间首日作为首次调仓日 |
+| 成交时点 | 调仓日收盘价成交；因子使用调仓日及之前的数据计算（简单回测理想化假设） |
+| 交易成本 | `换手率 = Σ\|目标权重 - 当前权重\|`；`成本 = 换手率 × transaction_cost`；初始建仓换手 1.0，全部换仓换手 2.0 |
+| 持仓收益 | 调仓后至下一调仓日按买入持有计算，权重随涨跌自然漂移（不是每日等权再平衡） |
+| 停牌/缺失 | 收盘价按交易日向前填充；停牌日收益为 0；调仓日没有有效正收盘价的候选跳过 |
+| 空仓处理 | 没有有效候选的调仓日当期空仓（现金收益按 0），记录到 `warnings` |
+| 财报滞后 | `report_lag_days` 默认 90 天，透传给 `calc_factor_panel`，近似模拟财报披露滞后 |
+| 初始净值 | 初始资金 `1.0`；有持仓时首日净值先扣除初始建仓成本（`1 - 初始换手率 × 成本率`） |
+| 基准指数 | `benchmark_index` 默认 `"000300"`（沪深300），传 `None` 关闭基准对比 |
+| 无风险利率 | `risk_free_rate` 默认 `0.0`（年化），按 `risk_free_rate / 252` 折算到每日 |
+
+绩效指标公式（策略与基准使用同一套函数、同一个 `risk_free_rate`）：
+
+设交易日数 `N = len(nav_curve)`，日收益率序列为：
+
+```text
+r_1 = nav_1 / initial_nav - 1
+r_t = nav_t / nav_{t-1} - 1
+```
+
+| 指标 | 字段 | 公式 | 说明 |
+|---|---|---|---|
+| 总收益率 | `total_return` | `final_nav / initial_nav - 1` | 期末相对初始资金的涨幅 |
+| 年化收益率 | `annualized_return` | `(final_nav / initial_nav) ** (252 / N) - 1` | 按 252 个交易日复利年化；增长率非正时为 `None` |
+| 年化波动率 | `annualized_volatility` | `std(r, ddof=1) * sqrt(252)` | 日收益率样本标准差年化 |
+| 最大回撤 | `max_drawdown` | `max((peak - nav) / peak)` | 正数幅度；峰值从 `initial_nav` 开始，首日建仓成本也计入回撤 |
+| Sharpe 比率 | `sharpe_ratio` | `(mean(r) - risk_free_rate / 252) / std(r) * sqrt(252)` | 日波动率为 0 时返回 `None`，不产生 Inf/NaN |
+
+基准对比口径：
+
+- 从 `index_daily` 读取 `benchmark_index` 收盘价，按回测交易日历对齐；
+- 基准净值以回测首日指数收盘价为基准归一化：`benchmark_nav_t = close_t / close_first_day`，首日为 `1.0`；
+- 区间内缺失的指数交易日按前值填充并在 `warnings` 中提示；回测起始日及之前没有可用指数行情 → `RuntimeError`；
+- 基准同样输出 `nav_curve` 与 `metrics`，不扣交易成本；
+- `excess_return = 策略 metrics.total_return - 基准 metrics.total_return`。
+
+日期与股票池：
+
+- `start_date` / `end_date` 支持 `YYYY-MM-DD` 与 `YYYYMMDD`，不传时覆盖 `price_daily` 全部交易日；非交易日自动回退到区间内首尾交易日；
+- `codes` 不传时取 `stock` 表全部代码按 `code` 升序；显式传入时校验 6 位代码并去重保序；
+- `benchmark_index` 为 6 位指数代码或 `None`；`risk_free_rate` 为非负有限数值；
+- 区间内没有交易日或只有 1 个交易日、股票池为空 → `ValueError`；参数非法 → `ValueError`；数据库/查询失败、基准指数缺少可用行情 → `RuntimeError`。
+
+返回结构（全部可 JSON 序列化）：
+
+```json
+{
+  "factor": "momentum",
+  "top_n": 3,
+  "rebalance_frequency": "monthly",
+  "transaction_cost": 0.001,
+  "report_lag_days": 90,
+  "start_date": "2023-01-03",
+  "end_date": "2026-12-11",
+  "initial_nav": 1.0,
+  "final_nav": 1.253,
+  "codes": ["000858", "..."],
+  "nav_curve": [
+    {"date": "2023-01-03", "nav": 1.0, "daily_return": 0.0}
+  ],
+  "rebalances": [
+    {
+      "date": "2023-05-04",
+      "selected": [
+        {"code": "688981", "company_name": "中芯国际", "factor_value": 0.12, "weight": 0.3333}
+      ],
+      "turnover": 1.0,
+      "cost": 0.001,
+      "nav": 0.999
+    }
+  ],
+  "warnings": ["2023-01-03 无有效 momentum 因子候选，当期空仓"],
+  "risk_free_rate": 0.0,
+  "metrics": {
+    "trading_days": 955,
+    "total_return": 0.253,
+    "annualized_return": 0.0613,
+    "annualized_volatility": 0.254,
+    "max_drawdown": 0.2757,
+    "sharpe_ratio": 0.3596
+  },
+  "benchmark": {
+    "index_code": "000300",
+    "index_name": "沪深300",
+    "initial_nav": 1.0,
+    "final_nav": 1.0262,
+    "nav_curve": [
+      {"date": "2023-01-03", "nav": 1.0, "daily_return": 0.0}
+    ],
+    "metrics": {
+      "trading_days": 955,
+      "total_return": 0.0262,
+      "annualized_return": 0.0068,
+      "annualized_volatility": 0.1742,
+      "max_drawdown": 0.248,
+      "sharpe_ratio": 0.126
+    }
+  },
+  "excess_return": 0.2268
+}
+```
+
+实现要点：
+
+- 一次性读取区间内 `price_daily` 构建 `交易日 × 股票` 收盘价矩阵，前向填充后计算日收益率矩阵；
+- 预先按调仓日调用 `calc_factor_panel` 得到选股结果，再按交易日推进：先按持仓权重计算组合收益并漂移权重，遇调仓日按换手率扣成本并切换目标权重；
+- 策略与基准共用 `_calc_performance_metrics`；基准净值从 `index_daily` 读取并按首日归一化到 `1.0`；
+- 全流程只读 DuckDB，不落物理回测结果表；
+- 当前绩效指标计算与基准对比均为基础口径，不包含分红再投资、无风险利率曲线或信息比率、Alpha/Beta 等扩展指标。
 
 ## 4. 测试与验证
 
@@ -400,6 +539,7 @@ calc_factor_panel(as_of=None, factors=None, codes=None, *, report_lag_days=0, db
 | `tests/tools/test_metrics.py` | 六项指标公式、TTM、缺失/分母异常、输入追溯 |
 | `tests/tools/test_screener.py` | SQL 口径、白名单、筛选边界、历史报告期、参数校验 |
 | `tests/tools/test_factors.py` | 动量/价值/质量口径、TTM、report_lag_days、缺失处理、面板、只读与异常 |
+| `tests/tools/test_backtest.py` | 月度调仓、因子排序选股、买入持有漂移、停牌填充、换手与成本、空仓告警、绩效指标公式、沪深300基准对比、日期范围、参数校验与只读 |
 | `tests/tools/test_search_disclosures.py` | 结果格式化、过滤参数透传、空结果、异常传播 |
 | `tests/tools/test_guard.py` | 参数绑定、超时、异常归一、审计脱敏与容错 |
 | `tests/tools/test_tools.py` | 四工具统一契约、跨工具口径一致、JSON 序列化、审计 |
@@ -431,6 +571,6 @@ python -m pytest -q
 - **MCP 适配层**：可选扩展点，当前只注册了 `get_financials` 和 `calc_metrics`；
   `screen_stocks`、`search_disclosures`、`export_excel` 已在工具层实现但尚未注册，
   注册方式与注意事项见 [mcp.md](mcp.md)；
-- **因子回测**：因子计算工具 `calc_factors` / `calc_factor_panel`（RL-071）已实现；`run_factor_backtest`（RL-072/073）仍属于后续阶段计划，尚未实现，也暂未接入 MCP 与 Agent planner；
+- **因子回测**：因子计算工具 `calc_factors` / `calc_factor_panel` 与回测工具 `run_factor_backtest`（含收益/回撤/Sharpe 与沪深300基准对比）均已实现，可在进程内直接调用；回测工具暂未接入 MCP 与 Agent planner；
 - 工具层的 `ValueError` / `RuntimeError` 在 MCP 适配层会转换为 `ToolError`，
   让客户端/模型看到可读错误信息。
