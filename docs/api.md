@@ -76,7 +76,8 @@ python -m app.main
 
 配置约定：
 
-- `.env` 是唯一密钥位置，代码、日志与接口响应不输出 API Key 等敏感配置；
+- `.env` 是唯一密钥位置，代码、日志与接口响应不输出 API Key 等敏感配置；错误文本与 SSE `error` 事件的 `message` 会经过统一脱敏（`sk-...`、Bearer、JWT、`api_key=...` 等替换为 `***`）；
+- 提交前可运行 `python scripts/check_secrets.py` 扫描工作区是否疑似包含密钥，以及 `.env` / `.env.local` 是否被 Git 误跟踪；
 - `APP_PORT` 超出 1-65535、`CHAT_*` 非正数、`API_*` 越界或
   `SESSION_TTL_SECONDS <= 0` / `SESSION_MAX_SESSIONS < 1` 时在创建 `Settings`
   阶段由 Pydantic 校验拒绝；
@@ -163,12 +164,13 @@ Content-Type: application/json
 }
 ```
 
-- `question`：去除首尾空白后必须非空，最大长度 2000 字符；
+- `question`：去除首尾空白后必须非空，最大长度 2000 字符；拒绝 NUL / DEL / C0/C1 控制字符（仅允许 `\t`、`\n`、`\r`），并拒绝零宽空格、双向覆盖控制符、BOM、私用区等不可见 Unicode 字符；正常中文、英文、标点与 emoji 允许；
 - `thread_id`：可选，最长 128 字符，只允许 `[A-Za-z0-9_-]`；不传时服务端生成
   `chat-<12位十六进制>` 并在 `start` 事件中返回。会话 ID 即 `thread_id`：
   首次使用会自动注册会话，显式传入已有 `thread_id` 时续聊同一会话（复用
   checkpointer 历史）；会话的查询、列表与删除见 4.5 节；
-- 请求体不合法（缺失、空白、超长、非法 `thread_id` 等）由 FastAPI/Pydantic
+- 请求体走字段白名单：`/chat`、`/sessions`、`/auth/*`、`/admin/users` 的请求模型均设置 `extra="forbid"`，传入未知字段直接 422；
+- 请求体不合法（缺失、空白、超长、非法 `thread_id`、不可见字符、未知字段等）由 FastAPI/Pydantic
   返回 422 JSON，不会进入工作流；Content-Type、请求体大小、限流与超时由
   4.4 节请求守卫负责。
 
@@ -283,10 +285,26 @@ data: {"status": "ok", "thread_id": "chat-ab12cd34ef56"}
     {"status": "error", "code": "request_too_large", "message": "请求体过大（上限 16384 字节）"}
     ```
 
-- **语义层**（`ChatRequest` 复用 guard 校验函数，失败由 Pydantic 返回 422）：
-  - `question`：去首尾空白后长度 1~2000；拒绝 NUL 与其他非法控制字符
-    （允许 `\t`、`\n`、`\r`）；
-  - `thread_id`：可选；长度 1~128，只允许 `[A-Za-z0-9_-]`。
+- **语义层**（`ChatRequest` 等请求模型复用 guard 校验函数，失败由 Pydantic 返回 422）：
+  - `question`：去首尾空白后长度 1~2000；拒绝 NUL / C0/C1 控制字符（允许 `\t`、`\n`、`\r`）以及零宽空格、双向覆盖控制符、BOM、私用区等不可见 Unicode 字符；
+  - `thread_id`：可选；长度 1~128，只允许 `[A-Za-z0-9_-]`；
+  - 所有 API 请求模型启用字段白名单（`extra="forbid"`），多余字段直接拒绝；
+  - 异常文本与 SSE `error.message` 走 `redact_sensitive_text` 脱敏，避免密钥出现在响应或日志中。
+
+#### 限流压测（离线可复现）
+
+使用 `scripts/load_test.py` 在进程内注入假图与临时 SQLite，对 `/chat` 发起并发请求，不调用真实 LLM/Qdrant：
+
+```bash
+python scripts/load_test.py
+python scripts/load_test.py --requests 60 --concurrency 10 --rate-limit 20 --delay-ms 10
+python scripts/load_test.py --json-output result/load_test.json
+```
+
+默认配置（30 请求、并发 5、限流 10 次/60 秒）下的预期结论：允许的 10 个请求返回
+200 SSE，其余 20 个请求返回 429 且全部带 `Retry-After`，无 5xx、无未捕获异常。
+报告输出 QPS、延迟平均值/P50/P95/P99、状态码分布与检查结果；该结论仅适用于当前
+单进程内存限流实现，多 worker/分布式限流仍需共享存储后另行压测。
 
 #### 限流
 
@@ -540,10 +558,11 @@ pytest -q
 `error(stream_error)`、心跳注释、超时 `error(timeout)`、客户端断连提前结束、
 OpenAPI 路由与真实 `build_graph` 流式集成。
 
-`tests/test_api_guard.py` 覆盖：question / thread_id 语义校验、RateLimiter
+`tests/test_api_guard.py` 覆盖：question / thread_id 语义校验（含不可见 Unicode、未知字段拒绝）、错误文本脱敏、RateLimiter
 滑动窗口与并发安全、415/413/429 中间件行为、关闭限流与假时钟窗口恢复、
 Deadline / RetryPolicy 规则、首次进度前重试与已有进度不重试、超时兜底、
-新配置字段边界。
+新配置字段边界。`tests/test_load_test.py` 覆盖离线压测的分位数、并发限流
+（200/429/Retry-After）、JSON 输出与 CLI 退出码。
 
 `tests/test_sessions.py` 覆盖：会话文本工具、`SessionStore`（创建 / 续聊 /
 分页 / 删除 / TTL 过期 / 容量淘汰 / 回调异常隔离 / 线程安全）、checkpointer

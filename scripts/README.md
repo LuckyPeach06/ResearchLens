@@ -8,6 +8,8 @@
 | `download_data.py` | 批量下载行情与财务，写 `stock` / `price_daily` / `financial_report`，并写 `logs.data_load_log` |
 | `download_index.py` | 补录/增量下载基准指数（默认沪深300 `000300`）日线，写 `index_daily` |
 | `check_data.py` | 数据质检：会计恒等式、毛利率硬区间、负毛利提示 |
+| `check_secrets.py` | 密钥扫描：检查代码/文档/测试中疑似 API Key、私钥、JWT，以及 `.env` 是否被 Git 误跟踪 |
+| `load_test.py` | 离线 API 并发压测与限流验证：进程内假图 + ASGI 并发请求，输出 QPS、延迟分位、状态码分布与 429/Retry-After 检查 |
 | `backfill_stock_info.py` | 补齐 `stock` 缺失字段：交易所上市日期、财报总股本、股票池名称/行业 |
 | `download_disclosure.py` | 下载单份公告 PDF，校验文件并写同名 JSON 元数据；支持补充公司简称、年报年度 |
 | `build_chunks.py` | 批量查询巨潮年报、下载 PDF、结构感知切块，输出 `data/chunks/*.jsonl`；失败隔离写入 `failures.json` |
@@ -21,6 +23,8 @@
 python scripts/download_data.py --skip-eastmoney
 python scripts/download_index.py --index-code 000300 --end 20261211
 python scripts/check_data.py
+python scripts/check_secrets.py
+python scripts/load_test.py
 python scripts/backfill_stock_info.py --all
 python scripts/build_chunks.py
 ```
@@ -119,6 +123,30 @@ python -m app.observe.latency summary
 ### check_data.py
 
 - `--db`：DuckDB 路径，默认 `data/research_lens.duckdb`。
+
+### load_test.py
+
+| 参数 | 说明 |
+|---|---|
+| `--requests` | 总请求数，默认 30 |
+| `--concurrency` | 最大并发请求数，默认 5 |
+| `--rate-limit` | `/chat` 单个限流窗口内允许的请求数，默认 10 |
+| `--rate-limit-window` | 限流窗口秒数，默认 60 |
+| `--delay-ms` | 假图单次模拟耗时毫秒数，默认 10 |
+| `--timeout` | 单个请求超时秒数，默认 10 |
+| `--json-output` | 可选：把结构化压测结果写入 JSON 文件 |
+
+行为：在进程内用 `create_app` + 假图与临时 SQLite 启动测试应用，通过
+`httpx.ASGITransport` 并发请求 `/chat`，不调用真实 LLM/Qdrant，不消耗 token。
+报告包含状态码分布、总耗时、QPS、延迟平均值/P50/P95/P99、429 与 `Retry-After`
+检查；退出码 `0` 全部检查通过，`1` 压测失败，`2` 参数不合法。
+
+### check_secrets.py
+
+- `--root`：扫描根目录，默认项目根目录；
+- 跳过 `.git`、虚拟环境、`data`、`result`、缓存目录、二进制/大文件以及 `.env` / `.env.local`（本地密钥存放位置）；若 Git 仓库中发现 `.env` 被跟踪会单独报出；
+- 检出 `sk-...`、PEM 私钥、AWS/GitHub token、JWT、`api_key=...` 等高置信度形态；终端只输出脱敏预览，不回显完整密钥；
+- 退出码：`0` 未发现疑似密钥，`1` 发现疑似密钥，`2` 目录或读取错误。
 
 ### backfill_stock_info.py
 
