@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     app_port: int = Field(default=8000, ge=1, le=65535)
     # 应用状态 SQLite 文件（用户、登录令牌、会话元数据与多轮上下文）
     app_db_path: str = "data/app_state.db"
+    # 可观测性 Trace：FastAPI 应用是否默认用 TracedGraph 构建图（覆盖流式
+    # /chat 入口），以及 Trace 持久化 DuckDB 路径；空路径使用默认主库
+    # data/research_lens.duckdb。build_graph() 自身默认仍为关闭，不受影响。
+    trace_enabled: bool = True
+    trace_db_path: str = ""
 
     # API / SSE 流式
     # 单次 /chat SSE 请求的最长持续时间（秒）与心跳间隔（秒）

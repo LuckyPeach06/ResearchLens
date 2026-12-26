@@ -15,37 +15,55 @@
 --------
 1. **入口显式开启**：``build_graph()`` 默认不写库；只有传入
    ``trace_enabled=True`` 或调用方显式进入 ``trace_session()`` 时才会记录。
-   普通单测、检索评测与端到端评测不会产生 Trace 数据；
-2. **trace_id 贯通**：``TracedGraph.invoke()`` 为每次调用生成 trace_id（或
-   沿用调用方传入的 ``input["trace_id"]``），写入 ``ResearchState.trace_id``
-   并通过上下文变量传给工具守卫，让节点 span 与工具 span 归属同一条链路；
+   普通单测、检索评测与端到端评测不会产生 Trace 数据；FastAPI 应用可通过
+   ``TRACE_ENABLED`` 配置显式开启，流式 ``/chat`` 请求由 ``TracedGraph.stream``
+   统一采集；
+2. **trace_id 贯通**：``TracedGraph.invoke() / stream() / astream() / ainvoke()``
+   为每次调用生成 trace_id（或沿用调用方传入的 ``input["trace_id"]``），写入
+   ``ResearchState.trace_id`` 并通过上下文变量传给工具守卫，让节点 span 与
+   工具 span 归属同一条链路；
 3. **旁路观测**：Trace 记录不能改变主流程结果。工具守卫记录 span 失败会被
    忽略；上下文退出时持久化失败只记录 warning，不覆盖业务结果或原始异常；
 4. **摘要脱敏与截断**：节点输入/输出只保存摘要，工具参数复用工具守卫已
    脱敏、截断的参数；问题、错误信息与摘要 JSON 都有长度上限；不记录 API
    Key、``db_path`` 等敏感或本地部署细节；
 5. **失败状态保留**：图执行异常时仍会持久化已产生的 span，run 状态记为
-   ``error``，并保存异常类型与截断后的错误信息。
+   ``error``，并保存异常类型与截断后的错误信息；流式消费者提前关闭迭代器
+   视为正常结束，不标记错误；
+6. **并发安全**：``TraceSession`` 内部使用可重入锁保护 span 分配、结束、
+   用量事件与收尾；同一请求的并行分支可安全共享一个会话；
+7. **保留清理**：Trace 表默认只追加；通过 ``cleanup_traces()`` 或命令行
+   ``cleanup`` 子命令按天数和保留条数显式清理，不自动删除。
 
 命令行
 ------
-查询最近的 Trace 或查看单条完整链路::
+查询最近的 Trace、查看单条完整链路或清理历史记录::
 
     python -m app.observe.trace list
     python -m app.observe.trace list --limit 10 --db data/research_lens.duckdb
     python -m app.observe.trace show <trace_id>
+    python -m app.observe.trace cleanup --older-than-days 30 --dry-run
+    python -m app.observe.trace cleanup --keep-latest 200
 """
 
 from __future__ import annotations
 
 import argparse
 import functools
+import inspect
 import json
 import logging
 import math
 import sys
+import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -97,6 +115,11 @@ _current_span_id: ContextVar[str | None] = ContextVar(
     default=None,
 )
 
+# Trace 落库串行锁：DuckDB 同一数据库文件只允许一个写事务；并发流式请求
+# 同时持久化时，建表/ALTER 与 INSERT 可能触发 write-write conflict，因此
+# 在进程内将 persist_trace 的写入阶段串行化。锁只包住落库，不包住图执行。
+_persist_lock = threading.Lock()
+
 # trace_node 包装器的泛型返回类型。
 R = TypeVar("R")
 
@@ -112,6 +135,8 @@ __all__ = [
     "TraceSession",
     "TraceSpan",
     "TracedGraph",
+    "cleanup_traces",
+    "format_cleanup_result",
     "format_trace_detail",
     "format_trace_list",
     "get_current_session",
@@ -517,8 +542,9 @@ class TraceSession:
       调用）；
     - ``start_span`` / ``end_span`` 供节点包装器与工具守卫使用；
       ``finish`` 保证幂等，并会把未正常结束的 span 标记为当前 run 状态；
-    - 对象非线程安全：当前 LangGraph 同步链路按顺序执行节点，工具守卫的
-      审计日志也在节点所在线程输出；若后续引入并发分支，需要在此扩展锁。
+    - 会话内部使用可重入锁保护 span 分配、结束、用量事件与收尾操作：并行
+      分支或工具调用线程可以共享同一个会话，``seq`` 在锁内分配以保证唯一
+      连续；``seq`` 表示 span 开始顺序，不承诺与结束顺序一致。
     """
 
     def __init__(
@@ -530,6 +556,9 @@ class TraceSession:
         db_path: str | Path | None = None,
     ) -> None:
         """初始化一次 Trace 收集会话。"""
+        # 可重入锁：保护 spans / usage_events 列表与编号分配；收尾操作
+        # 可能间接读取索引，使用 RLock 避免同线程重入死锁。
+        self._lock = threading.RLock()
         self.trace_id = trace_id
         self.thread_id = thread_id
         self.question = (
@@ -602,24 +631,29 @@ class TraceSession:
         if not isinstance(name, str) or not name.strip():
             raise ValueError("span name 必须是非空字符串")
 
-        span_id = uuid4().hex
-        wall_started = started_at if started_at is not None else datetime.now()
-        seq = len(self.spans) + 1
-        span = TraceSpan(
-            span_id=span_id,
-            trace_id=self.trace_id,
-            seq=seq,
-            kind=kind,
-            name=name,
-            status="running",
-            started_at=wall_started,
-            parent_span_id=parent_span_id,
-            input_summary=_sanitize_summary(input_summary),
-        )
-        self.spans.append(span)
-        self._span_index[span_id] = span
-        self._open_started[span_id] = (wall_started, time.perf_counter())
-        return span_id
+        # 编号分配、列表追加与索引写入必须在同一把锁内完成，保证并行
+        # 分支下 seq 唯一且连续。
+        with self._lock:
+            span_id = uuid4().hex
+            wall_started = (
+                started_at if started_at is not None else datetime.now()
+            )
+            seq = len(self.spans) + 1
+            span = TraceSpan(
+                span_id=span_id,
+                trace_id=self.trace_id,
+                seq=seq,
+                kind=kind,
+                name=name,
+                status="running",
+                started_at=wall_started,
+                parent_span_id=parent_span_id,
+                input_summary=_sanitize_summary(input_summary),
+            )
+            self.spans.append(span)
+            self._span_index[span_id] = span
+            self._open_started[span_id] = (wall_started, time.perf_counter())
+            return span_id
 
     def end_span(
         self,
@@ -650,28 +684,48 @@ class TraceSession:
         ----
         None
         """
-        span = self._span_index.get(span_id)
-        if span is None or span.finished_at is not None:
-            return
+        with self._lock:
+            span = self._span_index.get(span_id)
+            if span is None or span.finished_at is not None:
+                return
 
-        _, started_perf = self._open_started.pop(
-            span_id,
-            (span.started_at, time.perf_counter()),
-        )
-        span.finished_at = datetime.now()
-        if duration_ms is None:
-            span.duration_ms = _elapsed_ms(started_perf)
-        else:
-            span.duration_ms = round(max(float(duration_ms), 0.0), 3)
-        span.status = status
-        span.output_summary = _sanitize_summary(output_summary)
-        if error is not None:
-            span.error_type = type(error).__name__
-            error_text = str(error).strip() or span.error_type
-            span.error_message = _truncate_text(
-                error_text,
-                MAX_TRACE_TEXT_LENGTH,
+            _, started_perf = self._open_started.pop(
+                span_id,
+                (span.started_at, time.perf_counter()),
             )
+            span.finished_at = datetime.now()
+            if duration_ms is None:
+                span.duration_ms = _elapsed_ms(started_perf)
+            else:
+                span.duration_ms = round(max(float(duration_ms), 0.0), 3)
+            span.status = status
+            span.output_summary = _sanitize_summary(output_summary)
+            if error is not None:
+                span.error_type = type(error).__name__
+                error_text = str(error).strip() or span.error_type
+                span.error_message = _truncate_text(
+                    error_text,
+                    MAX_TRACE_TEXT_LENGTH,
+                )
+
+    def span_name(self, span_id: str | None) -> str | None:
+        """按 span_id 查询 span 名称，供上下文读取节点归属。
+
+        参数
+        ----
+        span_id:
+            span 唯一 ID；None 或不存在时返回 None。
+
+        返回
+        ----
+        str | None
+            span 的 ``name``（节点名或工具名）；找不到时返回 None。
+        """
+        if not isinstance(span_id, str) or not span_id:
+            return None
+        with self._lock:
+            span = self._span_index.get(span_id)
+            return span.name if span is not None else None
 
     def add_usage_event(self, event: Mapping[str, Any]) -> int:
         """追加一条 LLM 调用用量事件，返回本次请求内的调用顺序号。
@@ -691,15 +745,28 @@ class TraceSession:
         ----
         - 事件会被浅拷贝后保存，调用方后续修改原字典不会影响已收集数据；
         - trace_id 与 seq 由会话统一写入/分配，usage_id 缺失时生成兜底值；
-        - 只收集在内存中，持久化由 ``persist_trace()`` 与 run/spans 一并完成。
+        - 只收集在内存中，持久化由 ``persist_trace()`` 与 run/spans 一并完成；
+        - 编号分配与列表追加在会话锁内完成，多线程并发调用不会产生重复 seq。
         """
-        payload = dict(event)
-        payload["trace_id"] = self.trace_id
-        payload.setdefault("usage_id", uuid4().hex)
-        seq = len(self.usage_events) + 1
-        payload["seq"] = seq
-        self.usage_events.append(payload)
-        return seq
+        with self._lock:
+            payload = dict(event)
+            payload["trace_id"] = self.trace_id
+            payload.setdefault("usage_id", uuid4().hex)
+            seq = len(self.usage_events) + 1
+            payload["seq"] = seq
+            self.usage_events.append(payload)
+            return seq
+
+    def snapshot(self) -> tuple[list[TraceSpan], list[dict[str, Any]]]:
+        """返回 spans 与 usage_events 的浅拷贝快照，供持久化安全遍历。
+
+        返回
+        ----
+        tuple[list[TraceSpan], list[dict[str, Any]]]
+            ``(spans, usage_events)`` 副本；列表顺序与收集顺序一致。
+        """
+        with self._lock:
+            return list(self.spans), [dict(event) for event in self.usage_events]
 
     def record_result(self, result: Any) -> None:
         """从图执行完成后的最终状态中补充 run 级结果字段。
@@ -718,26 +785,26 @@ class TraceSession:
         """
         if not isinstance(result, Mapping):
             return
+        with self._lock:
+            intent = result.get("intent")
+            self.intent = intent if isinstance(intent, str) else None
 
-        intent = result.get("intent")
-        self.intent = intent if isinstance(intent, str) else None
+            if "verify_passed" in result:
+                self.verify_passed = bool(result.get("verify_passed"))
 
-        if "verify_passed" in result:
-            self.verify_passed = bool(result.get("verify_passed"))
+            retry_count = result.get("retry_count")
+            if isinstance(retry_count, int) and not isinstance(retry_count, bool):
+                self.retry_count = retry_count
+            else:
+                self.retry_count = None
 
-        retry_count = result.get("retry_count")
-        if isinstance(retry_count, int) and not isinstance(retry_count, bool):
-            self.retry_count = retry_count
-        else:
-            self.retry_count = None
-
-        if self.question is None:
-            raw_question = result.get("question")
-            if isinstance(raw_question, str):
-                self.question = _truncate_text(
-                    raw_question,
-                    MAX_TRACE_TEXT_LENGTH,
-                )
+            if self.question is None:
+                raw_question = result.get("question")
+                if isinstance(raw_question, str):
+                    self.question = _truncate_text(
+                        raw_question,
+                        MAX_TRACE_TEXT_LENGTH,
+                    )
 
     def mark_error(self, error: BaseException) -> None:
         """把本次 run 标记为执行失败并保存异常信息。
@@ -747,13 +814,14 @@ class TraceSession:
         error:
             导致图执行失败的异常对象；空消息时用异常类名兜底。
         """
-        self.status = STATUS_ERROR
-        self.error_type = type(error).__name__
-        error_text = str(error).strip() or self.error_type
-        self.error_message = _truncate_text(
-            error_text,
-            MAX_TRACE_TEXT_LENGTH,
-        )
+        with self._lock:
+            self.status = STATUS_ERROR
+            self.error_type = type(error).__name__
+            error_text = str(error).strip() or self.error_type
+            self.error_message = _truncate_text(
+                error_text,
+                MAX_TRACE_TEXT_LENGTH,
+            )
 
     def finish(self) -> None:
         """结束本次 run 并计算耗时；多次调用幂等。
@@ -762,28 +830,32 @@ class TraceSession:
         ----
         - 若还有未结束的 span（例如手动开始后异常退出），会一并关闭：
           run 失败时标记为 error 并带上 run 的错误信息，run 成功时标记为 ok；
-        - ``duration_ms`` 使用 ``perf_counter`` 计算，不受系统时钟调整影响。
+        - ``duration_ms`` 使用 ``perf_counter`` 计算，不受系统时钟调整影响；
+        - 收尾在会话锁内执行，多个线程并发调用也只会生效一次。
         """
-        if self.finished_at is not None:
-            return
+        with self._lock:
+            if self.finished_at is not None:
+                return
 
-        finished_wall = datetime.now()
-        for span in self.spans:
-            if span.finished_at is not None:
-                continue
-            _, started_perf = self._open_started.pop(
-                span.span_id,
-                (span.started_at, time.perf_counter()),
-            )
-            span.finished_at = finished_wall
-            span.duration_ms = _elapsed_ms(started_perf)
-            span.status = STATUS_ERROR if self.status == STATUS_ERROR else STATUS_OK
-            if self.status == STATUS_ERROR and span.error_type is None:
-                span.error_type = self.error_type
-                span.error_message = self.error_message
+            finished_wall = datetime.now()
+            for span in self.spans:
+                if span.finished_at is not None:
+                    continue
+                _, started_perf = self._open_started.pop(
+                    span.span_id,
+                    (span.started_at, time.perf_counter()),
+                )
+                span.finished_at = finished_wall
+                span.duration_ms = _elapsed_ms(started_perf)
+                span.status = (
+                    STATUS_ERROR if self.status == STATUS_ERROR else STATUS_OK
+                )
+                if self.status == STATUS_ERROR and span.error_type is None:
+                    span.error_type = self.error_type
+                    span.error_message = self.error_message
 
-        self.finished_at = finished_wall
-        self.duration_ms = _elapsed_ms(self._started_perf)
+            self.finished_at = finished_wall
+            self.duration_ms = _elapsed_ms(self._started_perf)
 
 
 # ---------------------------------------------------------------------------
@@ -815,11 +887,7 @@ def get_current_trace_context() -> TraceContext | None:
         return None
 
     span_id = _current_span_id.get()
-    node: str | None = None
-    if span_id is not None:
-        span = session._span_index.get(span_id)
-        if span is not None:
-            node = span.name
+    node: str | None = session.span_name(span_id)
     return TraceContext(trace_id=session.trace_id, span_id=span_id, node=node)
 
 
@@ -884,6 +952,13 @@ def trace_session(
     try:
         try:
             yield session
+        except GeneratorExit:
+            # 流式消费者提前关闭生成器（break/close/aclose）并不是执行失败：
+            # 按正常结束收尾并持久化已收集的链路，再把 GeneratorExit 继续
+            # 抛给生成器协议，避免被误记为 error。
+            session.finish()
+            _persist_session_safely(session)
+            raise
         except BaseException as exc:
             session.mark_error(exc)
             session.finish()
@@ -1081,128 +1156,134 @@ def persist_trace(
     - run、span 与 LLM 用量使用同一个连接顺序写入，连接在 finally 中关闭。
     """
     session.finish()
+    # 在会话锁内取 spans / usage_events 快照，避免持久化遍历期间被并行
+    # 分支的迟到写入修改列表。
+    spans, usage_events = session.snapshot()
     target = resolve_trace_db_path(
         db_path if db_path is not None else session.db_path
     )
-    conn = db_module.connect(target)
-    try:
-        db_module.ensure_trace_schema(conn)
-        conn.execute(
-            """
-            INSERT INTO logs.trace_run (
-                trace_id,
-                thread_id,
-                question,
-                status,
-                intent,
-                verify_passed,
-                retry_count,
-                duration_ms,
-                error_type,
-                error_message,
-                started_at,
-                finished_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                session.trace_id,
-                session.thread_id,
-                session.question,
-                session.status,
-                session.intent,
-                session.verify_passed,
-                session.retry_count,
-                session.duration_ms,
-                session.error_type,
-                session.error_message,
-                session.started_at,
-                session.finished_at,
-            ],
-        )
-
-        if session.spans:
-            rows = [
-                [
-                    span.span_id,
-                    span.trace_id,
-                    span.seq,
-                    span.parent_span_id,
-                    span.kind,
-                    span.name,
-                    span.status,
-                    span.started_at,
-                    span.finished_at,
-                    span.duration_ms,
-                    _summary_to_json(span.input_summary),
-                    _summary_to_json(span.output_summary),
-                    span.error_type,
-                    span.error_message,
-                ]
-                for span in session.spans
-            ]
-            conn.executemany(
+    # 进程内写锁：DuckDB 同一时刻只支持一个写事务，并发请求同时落 Trace
+    # 时串行写入，避免 write-write conflict 导致其中一条 Trace 丢失。
+    with _persist_lock:
+        conn = db_module.connect(target)
+        try:
+            db_module.ensure_trace_schema(conn)
+            conn.execute(
                 """
-                INSERT INTO logs.trace_span (
-                    span_id,
+                INSERT INTO logs.trace_run (
                     trace_id,
-                    seq,
-                    parent_span_id,
-                    kind,
-                    name,
+                    thread_id,
+                    question,
                     status,
-                    started_at,
-                    finished_at,
+                    intent,
+                    verify_passed,
+                    retry_count,
                     duration_ms,
-                    input_summary,
-                    output_summary,
                     error_type,
-                    error_message
+                    error_message,
+                    started_at,
+                    finished_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                rows,
+                [
+                    session.trace_id,
+                    session.thread_id,
+                    session.question,
+                    session.status,
+                    session.intent,
+                    session.verify_passed,
+                    session.retry_count,
+                    session.duration_ms,
+                    session.error_type,
+                    session.error_message,
+                    session.started_at,
+                    session.finished_at,
+                ],
             )
 
-        if session.usage_events:
-            db_module.ensure_usage_schema(conn)
-            usage_rows = [
-                [
-                    event.get("usage_id"),
-                    event.get("trace_id", session.trace_id),
-                    event.get("seq"),
-                    event.get("span_id"),
-                    event.get("node"),
-                    event.get("model", "unknown"),
-                    event.get("prompt_tokens", 0),
-                    event.get("completion_tokens", 0),
-                    event.get("total_tokens", 0),
-                    event.get("cost", 0.0),
-                    event.get("latency_ms"),
+            if spans:
+                rows = [
+                    [
+                        span.span_id,
+                        span.trace_id,
+                        span.seq,
+                        span.parent_span_id,
+                        span.kind,
+                        span.name,
+                        span.status,
+                        span.started_at,
+                        span.finished_at,
+                        span.duration_ms,
+                        _summary_to_json(span.input_summary),
+                        _summary_to_json(span.output_summary),
+                        span.error_type,
+                        span.error_message,
+                    ]
+                    for span in spans
                 ]
-                for event in session.usage_events
-            ]
-            conn.executemany(
-                """
-                INSERT INTO logs.llm_usage (
-                    usage_id,
-                    trace_id,
-                    seq,
-                    span_id,
-                    node,
-                    model,
-                    prompt_tokens,
-                    completion_tokens,
-                    total_tokens,
-                    cost,
-                    latency_ms
+                conn.executemany(
+                    """
+                    INSERT INTO logs.trace_span (
+                        span_id,
+                        trace_id,
+                        seq,
+                        parent_span_id,
+                        kind,
+                        name,
+                        status,
+                        started_at,
+                        finished_at,
+                        duration_ms,
+                        input_summary,
+                        output_summary,
+                        error_type,
+                        error_message
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    rows,
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                usage_rows,
-            )
-    finally:
-        conn.close()
+
+            if usage_events:
+                db_module.ensure_usage_schema(conn)
+                usage_rows = [
+                    [
+                        event.get("usage_id"),
+                        event.get("trace_id", session.trace_id),
+                        event.get("seq"),
+                        event.get("span_id"),
+                        event.get("node"),
+                        event.get("model", "unknown"),
+                        event.get("prompt_tokens", 0),
+                        event.get("completion_tokens", 0),
+                        event.get("total_tokens", 0),
+                        event.get("cost", 0.0),
+                        event.get("latency_ms"),
+                    ]
+                    for event in usage_events
+                ]
+                conn.executemany(
+                    """
+                    INSERT INTO logs.llm_usage (
+                        usage_id,
+                        trace_id,
+                        seq,
+                        span_id,
+                        node,
+                        model,
+                        prompt_tokens,
+                        completion_tokens,
+                        total_tokens,
+                        cost,
+                        latency_ms
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    usage_rows,
+                )
+        finally:
+            conn.close()
 
 
 def _connect_existing_trace_db(
@@ -1424,6 +1505,253 @@ def list_recent_traces(
         conn.close()
 
 
+def _has_llm_usage_table(conn: Any) -> bool:
+    """判断当前连接是否已有 logs.llm_usage 表。"""
+    count = conn.execute(
+        """
+        SELECT count(*)
+        FROM information_schema.tables
+        WHERE table_schema = 'logs' AND table_name = 'llm_usage'
+        """
+    ).fetchone()[0]
+    return bool(count)
+
+
+def _count_rows_by_trace_ids(
+    conn: Any,
+    table: str,
+    trace_ids: Sequence[str],
+) -> int:
+    """统计指定表中属于给定 trace_id 集合的行数。
+
+    参数
+    ----
+    conn:
+        已打开的 DuckDB 连接。
+    table:
+        全限定表名，仅由内部常量传入（如 ``logs.trace_span``）。
+    trace_ids:
+        trace_id 序列；为空时直接返回 0。
+
+    返回
+    ----
+    int
+        匹配行数。
+    """
+    if not trace_ids:
+        return 0
+    placeholders = ", ".join("?" for _ in trace_ids)
+    row = conn.execute(
+        f"SELECT count(*) FROM {table} WHERE trace_id IN ({placeholders})",
+        list(trace_ids),
+    ).fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+def cleanup_traces(
+    *,
+    older_than_days: int | None = None,
+    keep_latest: int | None = None,
+    dry_run: bool = False,
+    db_path: str | Path | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """按保留天数或保留最新条数清理历史 Trace，并联动删除 span / LLM 用量。
+
+    参数
+    ----
+    older_than_days:
+        删除 ``started_at`` 早于 ``now - older_than_days`` 天的运行记录；
+        必须是正整数。与 ``keep_latest`` 必须且只能指定一个。
+    keep_latest:
+        按 ``started_at DESC, trace_id DESC`` 排序保留最新 N 条运行记录，
+        删除其余记录；必须是正整数。与 ``older_than_days`` 互斥。
+    dry_run:
+        为 True 时只统计命中数量，不执行删除。
+    db_path:
+        可选的 DuckDB 路径；None 时使用默认主库。文件或 Trace 表不存在时
+        直接返回全 0 结果，不创建新数据库文件。
+    now:
+        可选当前时间，默认 ``datetime.now()``；便于测试时间边界。
+
+    返回
+    ----
+    dict[str, Any]
+        清理结果字典，字段包括：``dry_run``、``older_than_days``、
+        ``keep_latest``、``matched_runs``、``matched_spans``、
+        ``matched_usage``、``deleted_runs``、``deleted_spans``、
+        ``deleted_usage``。dry-run 时三个 ``deleted_*`` 均为 0。
+
+    异常
+    ----
+    ValueError
+        两个条件同时指定或都未指定、数值不是正整数、``now`` 不是
+        ``datetime`` 时抛出。
+    duckdb.Error / OSError
+        数据库查询或删除失败时抛出；删除过程中出现异常会回滚事务。
+
+    说明
+    ----
+    - 删除在单个事务内完成，顺序为 span → llm_usage → trace_run，避免产生
+      被删 run 的孤儿明细；
+    - 旧库缺少 ``trace_span`` / ``llm_usage`` 表时跳过对应删除；
+    - 只做显式清理，不自动执行、不删除其他日志表或表结构。
+    """
+    has_older = older_than_days is not None
+    has_keep = keep_latest is not None
+    if has_older == has_keep:
+        raise ValueError("older_than_days 与 keep_latest 必须且只能指定一个")
+    if has_older and (
+        isinstance(older_than_days, bool)
+        or not isinstance(older_than_days, int)
+        or older_than_days <= 0
+    ):
+        raise ValueError("older_than_days 必须是正整数")
+    if has_keep and (
+        isinstance(keep_latest, bool)
+        or not isinstance(keep_latest, int)
+        or keep_latest <= 0
+    ):
+        raise ValueError("keep_latest 必须是正整数")
+    if now is not None and not isinstance(now, datetime):
+        raise ValueError("now 必须是 datetime")
+
+    current_time = now if now is not None else datetime.now()
+    result: dict[str, Any] = {
+        "dry_run": bool(dry_run),
+        "older_than_days": older_than_days,
+        "keep_latest": keep_latest,
+        "matched_runs": 0,
+        "matched_spans": 0,
+        "matched_usage": 0,
+        "deleted_runs": 0,
+        "deleted_spans": 0,
+        "deleted_usage": 0,
+    }
+
+    conn = _connect_existing_trace_db(db_path)
+    if conn is None:
+        return result
+    try:
+        if older_than_days is not None:
+            cutoff = current_time - timedelta(days=older_than_days)
+            rows = conn.execute(
+                """
+                SELECT trace_id
+                FROM logs.trace_run
+                WHERE started_at < ?
+                """,
+                [cutoff],
+            ).fetchall()
+            matched_ids = [
+                str(row[0])
+                for row in rows
+                if row and row[0] is not None
+            ]
+        else:
+            rows = conn.execute(
+                """
+                SELECT trace_id
+                FROM logs.trace_run
+                ORDER BY started_at DESC, trace_id DESC
+                """
+            ).fetchall()
+            ordered_ids = [
+                str(row[0])
+                for row in rows
+                if row and row[0] is not None
+            ]
+            matched_ids = ordered_ids[keep_latest:]
+
+        # 去重并保持稳定顺序，避免脏数据导致占位符重复。
+        matched_ids = list(dict.fromkeys(matched_ids))
+        span_count = (
+            _count_rows_by_trace_ids(conn, "logs.trace_span", matched_ids)
+            if _has_trace_span_table(conn)
+            else 0
+        )
+        usage_count = (
+            _count_rows_by_trace_ids(conn, "logs.llm_usage", matched_ids)
+            if _has_llm_usage_table(conn)
+            else 0
+        )
+        result["matched_runs"] = len(matched_ids)
+        result["matched_spans"] = span_count
+        result["matched_usage"] = usage_count
+
+        if dry_run or not matched_ids:
+            return result
+
+        placeholders = ", ".join("?" for _ in matched_ids)
+        has_span_table = _has_trace_span_table(conn)
+        has_usage_table = _has_llm_usage_table(conn)
+        try:
+            conn.execute("BEGIN TRANSACTION")
+            if span_count and has_span_table:
+                conn.execute(
+                    f"DELETE FROM logs.trace_span "
+                    f"WHERE trace_id IN ({placeholders})",
+                    matched_ids,
+                )
+            if usage_count and has_usage_table:
+                conn.execute(
+                    f"DELETE FROM logs.llm_usage "
+                    f"WHERE trace_id IN ({placeholders})",
+                    matched_ids,
+                )
+            conn.execute(
+                f"DELETE FROM logs.trace_run WHERE trace_id IN ({placeholders})",
+                matched_ids,
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:  # noqa: BLE001 - 回滚失败不覆盖原始异常
+                pass
+            raise
+
+        result["deleted_runs"] = len(matched_ids)
+        result["deleted_spans"] = span_count
+        result["deleted_usage"] = usage_count
+        return result
+    finally:
+        conn.close()
+
+
+def format_cleanup_result(result: Mapping[str, Any]) -> str:
+    """把 ``cleanup_traces`` 返回结果格式化为中文摘要文本。
+
+    参数
+    ----
+    result:
+        ``cleanup_traces`` 返回的字典。
+
+    返回
+    ----
+    str
+        单条中文摘要；无匹配记录时返回 ``"没有匹配的 Trace 记录。"``。
+    """
+    matched_runs = int(result.get("matched_runs") or 0)
+    matched_spans = int(result.get("matched_spans") or 0)
+    matched_usage = int(result.get("matched_usage") or 0)
+    if matched_runs == 0:
+        return "没有匹配的 Trace 记录。"
+
+    if bool(result.get("dry_run")):
+        return (
+            f"清理演练（dry-run，未删除）：匹配 Trace {matched_runs} 条，"
+            f"span {matched_spans} 条，LLM 用量 {matched_usage} 条。"
+        )
+    deleted_runs = int(result.get("deleted_runs") or 0)
+    deleted_spans = int(result.get("deleted_spans") or 0)
+    deleted_usage = int(result.get("deleted_usage") or 0)
+    return (
+        f"清理完成：删除 Trace {deleted_runs} 条，"
+        f"span {deleted_spans} 条，LLM 用量 {deleted_usage} 条。"
+    )
+
+
 # ---------------------------------------------------------------------------
 # 图代理
 # ---------------------------------------------------------------------------
@@ -1469,6 +1797,79 @@ def _prepare_traced_input(input: Any) -> tuple[Any, str, str | None]:
     return input, new_trace_id(), None
 
 
+def _snapshot_values(snapshot: Any) -> Any:
+    """从 LangGraph 状态快照或测试假快照中提取状态值。
+
+    参数
+    ----
+    snapshot:
+        ``graph.get_state`` / ``aget_state`` 的返回值；真实 LangGraph 返回
+        带 ``.values`` 属性的 StateSnapshot，测试可能返回 ``{"values": {...}}``
+        形式的字典。
+
+    返回
+    ----
+    Any
+        提取出的状态映射；无法识别时原样返回。
+    """
+    if isinstance(snapshot, Mapping) and "values" in snapshot:
+        return snapshot.get("values")
+    return getattr(snapshot, "values", snapshot)
+
+
+def _read_final_state(graph: Any, config: Any) -> Any:
+    """尽力读取流式调用结束后的最终图状态，失败返回 None。
+
+    参数
+    ----
+    graph:
+        底层图对象；通常提供 ``get_state(config)``。
+    config:
+        LangGraph 调用配置。
+
+    返回
+    ----
+    Any
+        ``get_state`` 返回快照中的 ``values``（或返回值本身）；方法缺失、
+        调用失败时返回 None，避免观测逻辑影响流式主流程。
+    """
+    get_state = getattr(graph, "get_state", None)
+    if not callable(get_state):
+        return None
+    try:
+        snapshot = get_state(config)
+    except Exception:  # noqa: BLE001 - 读取最终状态失败不影响流式结果
+        return None
+    return _snapshot_values(snapshot)
+
+
+async def _aread_final_state(graph: Any, config: Any) -> Any:
+    """异步版本：优先 ``aget_state``，不可用时回退 ``get_state``。
+
+    参数
+    ----
+    graph:
+        底层图对象。
+    config:
+        LangGraph 调用配置。
+
+    返回
+    ----
+    Any
+        最终状态 ``values``；读取失败时返回 None。
+    """
+    aget_state = getattr(graph, "aget_state", None)
+    if callable(aget_state):
+        try:
+            snapshot = aget_state(config)
+            if inspect.isawaitable(snapshot):
+                snapshot = await snapshot
+            return _snapshot_values(snapshot)
+        except Exception:  # noqa: BLE001 - 失败时回退同步读取
+            pass
+    return _read_final_state(graph, config)
+
+
 class TracedGraph:
     """带 Trace 能力的图代理。
 
@@ -1481,12 +1882,18 @@ class TracedGraph:
 
     说明
     ----
-    - ``invoke()`` 会为每次调用创建 Trace 会话：注入 trace_id、按
-      ``config`` 提取 thread_id、执行底层图、记录 run 结果并在退出时持久化；
+    - ``invoke()`` / ``stream()`` / ``astream()`` / ``ainvoke()`` 都会为每次
+      调用创建独立 Trace 会话：注入或沿用 trace_id、按 ``config`` 提取
+      thread_id、记录 run 结果并在退出时持久化；
+    - ``stream()`` / ``astream()`` 原样透传底层 chunk，不改变 ``stream_mode``
+      语义；流自然结束后从 ``get_state`` / ``aget_state`` 读取最终状态补充
+      ``intent / verify_passed / retry_count``；
+    - 流式消费者提前关闭迭代器（break/close/aclose）时，``trace_session``
+      按正常结束持久化已收集的 span，不标记错误；
     - 其他属性 / 方法（如 ``get_state``、``checkpointer``）通过
       ``__getattr__`` 透传到底层图对象；
-    - 只拦截同步 ``invoke()``；当前项目暂无 ``stream()`` / 异步调用入口。
-      未来接入流式输出时，应在对应入口复用同一套 ``trace_session`` 逻辑。
+    - 代理自身不保存请求级状态，每次调用独立 TraceSession，支持并发流式
+      请求互不串数据。
     """
 
     def __init__(
@@ -1546,6 +1953,170 @@ class TracedGraph:
                 result = self._graph.invoke(payload, config=config, **kwargs)
             except BaseException as exc:
                 # 记录失败原因后继续抛出，由 trace_session 统一落库。
+                session.mark_error(exc)
+                raise
+            session.record_result(result)
+            return result
+
+    def stream(
+        self,
+        input: Any,
+        config: Mapping[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> Iterator[Any]:
+        """执行同步流式图调用，并在迭代结束后持久化一条 Trace。
+
+        参数
+        ----
+        input:
+            图输入；通常包含 ``question``，可选携带 ``trace_id``。
+        config:
+            LangGraph 调用配置；从中读取 ``configurable.thread_id``。
+        kwargs:
+            透传给底层 ``CompiledStateGraph.stream`` 的额外参数，例如
+            ``stream_mode="updates"``。
+
+        生成
+        ----
+        Any
+            底层流返回的每个 chunk，原样透传不做修改。
+
+        异常
+        ----
+        BaseException
+            底层流抛出的异常原样向上抛出，已收集的 span 与 run 错误信息
+            仍会被持久化；消费者提前关闭迭代器（``GeneratorExit``）按正常
+            结束处理。
+
+        说明
+        ----
+        - 只有在开始迭代生成器时才进入 Trace 会话并调用底层 ``stream``；
+        - 流自然结束或异常退出时，``finally`` 尽力关闭底层迭代器；
+        - 自然结束后尝试从最终状态补充 intent / verify_passed / retry_count。
+        """
+        payload, trace_id, question = _prepare_traced_input(input)
+        thread_id = _extract_thread_id(config)
+
+        with trace_session(
+            trace_id=trace_id,
+            thread_id=thread_id,
+            question=question,
+            db_path=self.trace_db_path,
+        ) as session:
+            iterator = self._graph.stream(payload, config=config, **kwargs)
+            try:
+                for chunk in iterator:
+                    yield chunk
+            finally:
+                close = getattr(iterator, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:  # noqa: BLE001 - 关闭底层迭代器失败可忽略
+                        pass
+
+            # 仅在自然迭代结束后执行；提前关闭会在此前抛出 GeneratorExit。
+            state = _read_final_state(self._graph, config)
+            if state is not None:
+                session.record_result(state)
+
+    async def astream(
+        self,
+        input: Any,
+        config: Mapping[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[Any]:
+        """执行异步流式图调用，并在迭代结束后持久化一条 Trace。
+
+        参数
+        ----
+        input:
+            图输入；通常包含 ``question``，可选携带 ``trace_id``。
+        config:
+            LangGraph 调用配置；从中读取 ``configurable.thread_id``。
+        kwargs:
+            透传给底层 ``CompiledStateGraph.astream`` 的额外参数。
+
+        生成
+        ----
+        Any
+            底层异步流返回的每个 chunk，原样透传。
+
+        异常
+        ----
+        BaseException
+            底层异步流抛出的异常原样向上抛出，异常前已收集的 span 仍会
+            落库；提前 ``aclose()`` 按正常结束处理。
+        """
+        payload, trace_id, question = _prepare_traced_input(input)
+        thread_id = _extract_thread_id(config)
+
+        with trace_session(
+            trace_id=trace_id,
+            thread_id=thread_id,
+            question=question,
+            db_path=self.trace_db_path,
+        ) as session:
+            iterator = self._graph.astream(payload, config=config, **kwargs)
+            try:
+                async for chunk in iterator:
+                    yield chunk
+            finally:
+                aclose = getattr(iterator, "aclose", None)
+                if callable(aclose):
+                    try:
+                        await aclose()
+                    except Exception:  # noqa: BLE001 - 关闭异步迭代器失败可忽略
+                        pass
+
+            state = await _aread_final_state(self._graph, config)
+            if state is not None:
+                session.record_result(state)
+
+    async def ainvoke(
+        self,
+        input: Any,
+        config: Mapping[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """执行异步图调用并记录一条完整 Trace。
+
+        参数
+        ----
+        input:
+            图输入；通常包含 ``question``，可选携带 ``trace_id``。
+        config:
+            LangGraph 调用配置；从中读取 ``configurable.thread_id``。
+        kwargs:
+            透传给底层 ``CompiledStateGraph.ainvoke`` 的额外参数。
+
+        返回
+        ----
+        Any
+            底层图返回的最终状态；开启 Trace 时状态中会包含本次 trace_id。
+
+        异常
+        ----
+        BaseException
+            底层图抛出的异常原样向上抛出，已收集的 span 与 run 错误信息
+            仍会被持久化。
+        """
+        payload, trace_id, question = _prepare_traced_input(input)
+        thread_id = _extract_thread_id(config)
+
+        with trace_session(
+            trace_id=trace_id,
+            thread_id=thread_id,
+            question=question,
+            db_path=self.trace_db_path,
+        ) as session:
+            try:
+                result = await self._graph.ainvoke(
+                    payload,
+                    config=config,
+                    **kwargs,
+                )
+            except BaseException as exc:
                 session.mark_error(exc)
                 raise
             session.record_result(result)
@@ -1716,12 +2287,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     返回
     ----
     argparse.Namespace
-        包含 ``command``、``db``，以及 ``list`` 的 ``limit`` 或 ``show``
-        的 ``trace_id`` 字段。
+        包含 ``command``、``db``，以及 ``list`` 的 ``limit``、``show`` 的
+        ``trace_id`` 或 ``cleanup`` 的 ``older_than_days / keep_latest /
+        dry_run`` 字段。
     """
     parser = argparse.ArgumentParser(
         prog="python -m app.observe.trace",
-        description="ResearchLens Trace 查询工具：查看最近请求与单条完整链路",
+        description="ResearchLens Trace 工具：查看最近请求、单条链路与清理历史记录",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -1751,6 +2323,34 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help="DuckDB 路径，默认 data/research_lens.duckdb",
     )
+
+    cleanup_parser = subparsers.add_parser(
+        "cleanup",
+        help="按保留天数或保留最新条数清理历史 Trace、span 与 LLM 用量",
+    )
+    cleanup_group = cleanup_parser.add_mutually_exclusive_group(required=True)
+    cleanup_group.add_argument(
+        "--older-than-days",
+        type=int,
+        default=None,
+        help="删除早于 N 天前的 Trace 记录（正整数）",
+    )
+    cleanup_group.add_argument(
+        "--keep-latest",
+        type=int,
+        default=None,
+        help="只保留最新 N 条 Trace 记录（正整数）",
+    )
+    cleanup_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="只统计将要清理的数量，不执行删除",
+    )
+    cleanup_parser.add_argument(
+        "--db",
+        default=None,
+        help="DuckDB 路径，默认 data/research_lens.duckdb",
+    )
     return parser.parse_args(argv)
 
 
@@ -1766,7 +2366,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ----
     int
         - ``list``：正常返回 0（即使没有记录也返回 0）；参数错误返回 2；
-        - ``show``：找到并打印返回 0，未找到或查询失败返回 1。
+        - ``show``：找到并打印返回 0，未找到或查询失败返回 1；
+        - ``cleanup``：成功返回 0；参数错误返回 2；执行失败返回 1。
     """
     args = parse_args(argv)
 
@@ -1783,6 +2384,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 1
         print(format_trace_list(traces))
+        return 0
+
+    if args.command == "cleanup":
+        try:
+            result = cleanup_traces(
+                older_than_days=args.older_than_days,
+                keep_latest=args.keep_latest,
+                dry_run=args.dry_run,
+                db_path=args.db,
+            )
+        except ValueError as exc:
+            print(f"参数错误：{exc}", file=sys.stderr)
+            return 2
+        except Exception as exc:  # noqa: BLE001 - CLI 统一转换为退出码
+            print(
+                f"清理 Trace 失败：{type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
+            return 1
+        print(format_cleanup_result(result))
         return 0
 
     if args.command == "show":

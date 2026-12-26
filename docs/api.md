@@ -73,6 +73,8 @@ python -m app.main
 | `app_db_path` | `APP_DB_PATH` | `data/app_state.db` | 应用状态 SQLite 文件路径（用户 / 登录令牌 / 会话 / 消息状态） |
 | `auth_token_ttl_seconds` | `AUTH_TOKEN_TTL_SECONDS` | `604800` | 登录 Cookie 令牌有效期（秒，> 0，默认 7 天） |
 | `network_prefer_ipv4` | `NETWORK_PREFER_IPV4` | `false` | 本机 IPv6 出口异常时设为 `true`，项目内 Embedding / Rerank / LLM 的 HTTP 请求优先走 IPv4 |
+| `trace_enabled` | `TRACE_ENABLED` | `true` | FastAPI 应用是否用 `TracedGraph` 构建图（覆盖流式 `/chat` 的 Trace 与 LLM 用量记录） |
+| `trace_db_path` | `TRACE_DB_PATH` | 空 | Trace 持久化 DuckDB 路径；为空时使用默认主库 `data/research_lens.duckdb` |
 | `query_transform_enabled` | `QUERY_TRANSFORM_ENABLED` | `true` | 是否启用检索前查询改写（规则改写） |
 | `query_transform_llm_enabled` | `QUERY_TRANSFORM_LLM_ENABLED` | `false` | 是否对模糊/复合问题启用 LLM 改写（失败自动回退规则） |
 | `query_transform_cache_size` | `QUERY_TRANSFORM_CACHE_SIZE` | `256` | 查询改写进程内缓存容量（条目数，>= 1） |
@@ -85,8 +87,8 @@ python -m app.main
 - `APP_PORT` 超出 1-65535、`CHAT_*` 非正数、`API_*` 越界或
   `SESSION_TTL_SECONDS <= 0` / `SESSION_MAX_SESSIONS < 1` 时在创建 `Settings`
   阶段由 Pydantic 校验拒绝；
-- `.env.example` 已补充 `APP_*`、`CHAT_*`、`API_*` 与 `SESSION_*` 示例值，
-  可按需复制到 `.env` 修改；
+- `.env.example` 已补充 `APP_*`、`CHAT_*`、`API_*`、`SESSION_*`、`TRACE_*` 与
+  `QUERY_TRANSFORM_*` 示例值，可按需复制到 `.env` 修改；
 - 若本机存在“DNS 返回 AAAA 记录但 IPv6 出口不通”（外部调用每次先等 IPv6
   超时再回退 IPv4，导致检索/LLM 很慢），可在 `.env` 设置
   `NETWORK_PREFER_IPV4=true`：只让本项目创建的 httpx 客户端绑定本地 IPv4
@@ -265,8 +267,10 @@ data: {"status": "ok", "thread_id": "chat-ab12cd34ef56"}
   关闭流；图执行异常时发送 `error`（`code="stream_error"`），错误信息截断到
   500 字符且不返回 traceback；
 - **当前边界**：本接口暂不提供逐字 Token 流式（未来 `delta` 事件，已记录为
-  扩展任务）；流式入口暂不开启 Trace / 用量记录（`TracedGraph` 目前只拦截
-  同步 `invoke`，流式 Trace 接入已记录为后续扩展任务）。
+  扩展任务）；默认 `TRACE_ENABLED=true` 时 `create_app()` 使用 `TracedGraph`，
+  流式 `graph.stream` 调用会记录节点 / 工具 span 与 LLM 用量，`answer` 事件会
+  附带 `trace_id`，可用 `python -m app.observe.trace show <trace_id>` 查看；
+  设置 `TRACE_ENABLED=false` 可关闭。
 
 ### 4.4 请求守卫（校验 / 限流 / 超时 / 重试）
 
@@ -488,7 +492,7 @@ curl -N -X POST http://127.0.0.1:8000/chat \
 | 侧栏收起顶栏 | 桌面端点击侧栏收起按钮（或窄屏抽屉关闭）后，主区域顶部显示 logo 图标 + 胶囊三按钮（展开侧栏 / 搜索 / 新对话）+ 当前会话标题，与 DeepSeek 折叠侧栏样式一致；搜索弹窗与新建对话行为不变 |
 | 多轮对话 | 同一会话后续问题自动携带 `thread_id`，复用 checkpointer 历史（如省略公司名的追问）；历史会话通过 `GET /sessions/{id}` 的 `messages` 还原用户 / 助手文本 |
 | 研究过程卡片 | 消费 `/chat` 的 `progress` 事件，按节点展示中文步骤：准备对话、理解问题（意图标签）、规划步骤（工具中文名）、解析参数（股票代码 / 年份 / 报告期）、检索公告（片段数 / 引用数）、查询数据（工具名与成功 / 失败）、生成回答（字数）、校验答案（通过 / 错误数 / 重试目标）、调整重试（重试次数）；流式时展开，完成后折叠为摘要，可点击展开 |
-| 答案展示 | `answer` 事件的正文（`pre-wrap` 纯文本，不做 Markdown 渲染）、意图标签、校验徽标（“已通过数字与引用校验”或“校验未通过” + 重试次数）、参考引用（`company_name` / `report_year` / `page` / `doc_id`）、`notices` 提示、复制按钮；状态中存在 `trace_id` 时才显示 Trace 标签（当前流式入口未开启 Trace）；范围/合规固定回复（`direct_reply=true`：寒暄 / 非投研问题 / 合规限制）只展示意图标签与固定文案，不显示校验徽标与引用区 |
+| 答案展示 | `answer` 事件的正文（`pre-wrap` 纯文本，不做 Markdown 渲染）、意图标签、校验徽标（“已通过数字与引用校验”或“校验未通过” + 重试次数）、参考引用（`company_name` / `report_year` / `page` / `doc_id`）、`notices` 提示、复制按钮；开启 Trace 时状态中存在 `trace_id`，前端显示 Trace 标签；范围/合规固定回复（`direct_reply=true`：寒暄 / 非投研问题 / 合规限制）只展示意图标签与固定文案，不显示校验徽标与引用区 |
 | 请求守卫错误 | HTTP 错误体 `{status, code, message}` 映射为可读提示：429 展示 `Retry-After` 秒数，413 / 422 / 5xx 对应中文说明；SSE `error` 事件（`timeout` / `stream_error`）在消息内显示错误卡片并提供“重试”按钮 |
 | 发送控制 | 输入框自动增高、2000 字计数、`Enter` 发送 / `Shift+Enter` 换行；发送中可点“停止”通过 `AbortController` 断开请求；请求进行中禁止重复发送 |
 
@@ -610,6 +614,6 @@ curl -N -X POST http://127.0.0.1:8000/chat \
   `python -m` 启动；
 - 后续服务化任务：部署/启动脚本（RL-070）；
 - 后续扩展任务：逐字 Token 流式（SSE `delta` 事件，涉及 `app/llm.py` 与
-  `app/agent/nodes/compose.py`）、流式入口 Trace / 用量记录、网页版可观测看板；
-  会话元数据持久化 / 多用户鉴权隔离 / 分布式共享会话；多进程/分布式限流
-  （Redis 等）与并发压测留待部署/压测阶段。
+  `app/agent/nodes/compose.py`）、网页版可观测看板；会话元数据持久化 / 多用户
+  鉴权隔离 / 分布式共享会话；多进程/分布式限流（Redis 等）与并发压测留待部署/
+  压测阶段。

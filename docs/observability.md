@@ -30,8 +30,10 @@ Trace 解决的问题：一次请求经过了哪些节点、每个节点和工�
 
 1. **入口显式开启**：`build_graph()` 默认关闭 Trace，不写库、不向状态注入
    `trace_id`；只有显式传入 `trace_enabled=True`，或调用方主动进入
-   `trace_session()` 上下文时才会记录。普通单测、检索评测与端到端评测不会
-   产生 Trace 与 LLM 用量数据。
+   `trace_session()` 上下文时才会记录。FastAPI 应用通过 `TRACE_ENABLED`
+   （默认 `true`）在 `create_app()` 中构建 `TracedGraph`，因此线上 `/chat`
+   流式请求默认记录 Trace；如需关闭可设置 `TRACE_ENABLED=false`。普通单测、
+   检索评测与端到端评测不会产生 Trace 与 LLM 用量数据。
 2. **主库 `logs` schema 存储**：Trace / 用量表与 `logs.data_load_log` 放在同一个
    `data/research_lens.duckdb` 的 `logs` schema 中；`reset_schema()` 只重建
    `main` 下的四张业务表，不删除 `logs` 下的日志、Trace 与用量记录。
@@ -43,6 +45,10 @@ Trace 解决的问题：一次请求经过了哪些节点、每个节点和工�
 5. **Token/成本随 Trace 采集**：每次成功返回的 LLM 调用在 Trace 会话内记录一条
    `logs.llm_usage`；未开启 Trace 的调用不写库（端到端评测仍使用结果中的
    `usage` 字段与评测 metrics 统计）。
+6. **并发与保留**：`TraceSession` 内部使用可重入锁，并行分支 / 多线程工具调用
+   可共享同一会话；`persist_trace()` 在进程内串行写入，避免多个并发流式请求
+   同时写 DuckDB 触发 write-write conflict。历史 Trace 默认只追加，通过
+   `cleanup` 命令显式清理，不自动删除。
 
 ## 2. 开启方式
 
@@ -57,19 +63,32 @@ result = graph.invoke(
     config={"configurable": {"thread_id": "demo-thread"}},
 )
 print(result["trace_id"])
+
+# 同步流式调用：chunk 原样透传，迭代结束后同样落 Trace
+for chunk in graph.stream(
+    {"question": "中国神华 2025 年营业收入是多少？"},
+    config={"configurable": {"thread_id": "demo-thread"}},
+    stream_mode="updates",
+):
+    print(chunk)
 ```
 
 - 开启后 `build_graph()` 返回 `TracedGraph` 代理：
-  - 每次 `invoke()` 生成（或沿用输入中的）`trace_id`，写入
-    `ResearchState.trace_id`；
+  - 每次 `invoke()` / `stream()` / `astream()` / `ainvoke()` 生成（或沿用输入
+    中的）`trace_id`，写入 `ResearchState.trace_id`；
   - 节点被 `trace_node()` 包装，记录 `kind=node` 的 span；
   - `config` 中的 `thread_id` 写入 `logs.trace_run.thread_id`；
-  - 调用结束时自动持久化 run 与 spans；
+  - 调用结束或流迭代结束后自动持久化 run 与 spans；流式调用会尝试从最终
+    状态补充 `intent / verify_passed / retry_count`；
+  - 流式消费者提前关闭迭代器（`break` / `close()` / `aclose()`）按正常结束
+    处理，不标记 `error`，已收集的 span 仍会落库；
   - `get_state` / `checkpointer` 等其他属性透传到底层 `CompiledStateGraph`。
 - 可选 `trace_db_path` 指定其他 DuckDB 文件；默认使用主库
   `data/research_lens.duckdb`（测试中可传 `tmp_path` 下的临时库）。
 - 也可以显式传入 `trace_id`：`graph.invoke({"question": "...", "trace_id": "my-trace-1"}, ...)`，
   适合与外部请求 ID 关联。
+- 并发安全：`TraceSession` 的 span / usage 收集加锁，`persist_trace()` 的落库
+  阶段进程内串行；多个并发流式请求各自独立 Trace，不共享请求级状态。
 
 ### 2.2 手动开启 Trace 会话
 
@@ -92,6 +111,21 @@ with trace_session(trace_id="manual-1", question="手动链路") as session:
 `scripts/demo/demo_chat.py` 与 `scripts/smoke/smoke_graph.py` 显式调用
 `build_graph(trace_enabled=True)`，因此运行演示后会直接在主库留下 Trace，
 可立即用命令行查看；`scripts/smoke/smoke_graph.py` 还会打印本次 `trace_id`。
+
+### 2.4 FastAPI / `/chat` 入口（默认开启）
+
+`app/main.py` 的 `create_app()` 在未注入 `graph_factory` 时按配置构建图：
+
+- `TRACE_ENABLED`（环境变量 `TRACE_ENABLED`，默认 `true`）：是否启用
+  `TracedGraph`；关闭时使用普通 `build_graph()`；
+- `TRACE_DB_PATH`（环境变量 `TRACE_DB_PATH`，默认空字符串）：Trace 数据库
+  路径；为空时使用默认主库 `data/research_lens.duckdb`。
+
+因此本地启动服务后的真实 `/chat` 请求（后台线程消费 `graph.stream(...,
+stream_mode="updates")`）会自动记录 run、节点 span、工具 span 与 LLM 用量；
+SSE `answer` 事件中的 `trace_id` 可直接用于
+`python -m app.observe.trace show <trace_id>` 查看完整链路。测试或调用方显式
+传入 `graph_factory` 时按注入图原样使用，不受这两个配置影响。
 
 ## 3. 存储表结构
 
@@ -215,7 +249,11 @@ Prompt 或模型回复正文。
   返回值或原始异常保持不变；
 - LLM 用量记录失败：`record_llm_usage()` 内部吞掉异常并写 warning，不影响
   `invoke_llm()` 返回值；单价配置非法时费用按 0 记录，token 仍正常落库；
-- 图节点异常 / 底层图异常：记录到 span 与 run 后原样抛出。
+- 图节点异常 / 底层图异常：记录到 span 与 run 后原样抛出；
+- 流式消费者提前关闭：`GeneratorExit` 视为正常结束，不写 `error_type`，已收集
+  的 span 由 `finish()` 收尾为 `ok`；
+- 并发 Trace 落库：`persist_trace()` 在进程内加锁串行写入；若持久化仍失败（如
+  磁盘异常），只记录 warning，流式输出与业务结果不受影响。
 
 ## 7. 查询与排查
 
@@ -230,6 +268,13 @@ python -m app.observe.trace list --limit 10 --db data/research_lens.duckdb
 
 # 查看某次请求的 run 与全部 span（含输入/输出摘要、错误）
 python -m app.observe.trace show <trace_id>
+
+# 清理历史 Trace：先演练再删除（删除早于 N 天前的 run / span / LLM 用量）
+python -m app.observe.trace cleanup --older-than-days 30 --dry-run
+python -m app.observe.trace cleanup --older-than-days 30
+
+# 只保留最新 200 条 Trace
+python -m app.observe.trace cleanup --keep-latest 200
 ```
 
 ### 7.2 Python API
@@ -270,6 +315,31 @@ WHERE kind = 'tool'
 GROUP BY name, status
 ORDER BY cnt DESC;
 ```
+
+### 7.4 清理历史 Trace（保留策略）
+
+Trace / span / LLM 用量表默认只追加，不自动清理；需要控制数据库体积时显式调用：
+
+```python
+from app.observe.trace import cleanup_traces
+
+result = cleanup_traces(older_than_days=30, dry_run=True)   # 先统计命中数量
+result = cleanup_traces(older_than_days=30)                 # 真正删除
+result = cleanup_traces(keep_latest=200)                    # 只保留最新 200 条
+```
+
+- `older_than_days` 与 `keep_latest` 必须且只能指定一个，均为正整数；
+- 时间条件：删除 `started_at < now - older_than_days 天` 的记录；
+- 条数条件：按 `started_at DESC, trace_id DESC` 排序，保留最新 N 条，其余删除；
+- 删除在单个事务内按 `trace_span → llm_usage → trace_run` 顺序执行，清理后
+  不留下被删 run 的孤儿 span / usage；异常时回滚；
+- `dry_run=True` 只返回 `matched_runs / matched_spans / matched_usage`，三个
+  `deleted_*` 为 0；
+- 数据库文件或 `trace_run` 表不存在时返回全 0 结果，不创建新数据库文件；
+- 清理只影响 `logs.trace_run` / `logs.trace_span` / `logs.llm_usage`，不影响
+  `logs.data_load_log`、业务表与表结构；
+- 命令行：`python -m app.observe.trace cleanup --older-than-days 30 [--dry-run]`
+  或 `cleanup --keep-latest 200 [--dry-run]`（可用 `--db` 指定数据库）。
 
 ## 8. Token / 成本统计
 
@@ -471,7 +541,7 @@ p95 = percentile([100, 200, 300, 400], 95)  # 385.0
 ## 11. 测试与验证
 
 ```bash
-pytest tests/observe/test_trace.py tests/observe/test_usage.py tests/observe/test_latency.py -q
+pytest tests/observe/test_trace.py tests/observe/test_trace_stream.py tests/observe/test_trace_cleanup.py tests/observe/test_usage.py tests/observe/test_latency.py -q
 pytest tests/tools/test_guard.py tests/agent/test_llm.py tests/agent/test_graph.py -q
 pytest -q
 ```
@@ -480,6 +550,16 @@ pytest -q
 生成 trace_id/异常状态/文本截断、`trace_node` 摘要与错误、工具守卫四种状态 span
 与父子关系、`TracedGraph` 注入/透传/异常/持久化失败隔离、图完整链路与重试链路、
 查询 API 与 CLI。
+
+`tests/observe/test_trace_stream.py` 覆盖：`TraceSession` 并发 span/用量 seq 与
+父子关系；`TracedGraph.stream / astream / ainvoke` 注入 trace_id、chunk 透传、
+结果字段记录、异常、提前关闭、持久化失败隔离；真实 `build_graph` 的
+`stream(updates)` 全节点与工具 span；并发流式 Trace 隔离；`TRACE_ENABLED` /
+`TRACE_DB_PATH` 配置、`create_app` 接入与真实 `TracedGraph + /chat` SSE 落库。
+
+`tests/observe/test_trace_cleanup.py` 覆盖：按天数与保留最新条数清理（含时间边界
+与 trace_id 并列排序）、span/usage 联动删除、dry-run、缺库/缺表不创建文件、
+参数校验与事务回滚、CLI cleanup 与参数解析。
 
 `tests/observe/test_usage.py` 覆盖：`logs.llm_usage` 建表与 `reset_schema` 保留、
 单价 env 配置与费用公式/精度/非法值、`record_llm_usage` 归属与旁路容错、
@@ -492,12 +572,12 @@ pytest -q
 
 ## 12. 后续计划
 
-- **RL-064 看板/日志汇总**：展示最近请求与核心指标；
+- **RL-064 看板/日志汇总**：展示最近请求与核心指标（EXT-007）；
 - **工具 / LLM 调用级延迟**：`logs.llm_usage.latency_ms` 已落库，后续需要时
   可扩展调用级 P95 统计；
 - **按模型差异化定价**：当前所有模型共用一组 env 单价，模型名已落库，后续可
   扩展为按模型配置单价表或从配置读取映射；
-- **流式入口**：后续 FastAPI/SSE 接入时，在流式调用入口复用同一套
-  `trace_session` / `trace_node` 逻辑；当前 `TracedGraph` 只拦截同步 `invoke()`；
-- **保留策略**：Trace / 用量表目前只追加不自动清理；数据量增大后再设计按天数/
-  条数的归档与清理方案。
+- **批量 / 异步 Trace 写入**：当前 `persist_trace()` 在进程内加锁串行写 DuckDB；
+  并发量进一步增大时可评估批量缓冲或独立写线程；
+- **多进程共享**：当前 Trace 落本地 DuckDB，多 worker 场景需另行设计共享存储
+  或按 worker 分库。

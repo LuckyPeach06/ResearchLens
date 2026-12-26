@@ -84,7 +84,10 @@ def create_app(
     ----
     - 不在导入或创建应用时访问 LLM / Qdrant / DuckDB 等外部依赖，保证
       ``uvicorn app.main:app`` 在离线环境也能正常启动并响应 ``/health``；
-      默认 ``build_graph()`` 只构建本地图结构与 checkpointer；
+      默认使用 ``build_graph(trace_enabled=config.trace_enabled,
+      trace_db_path=config.trace_db_path or None)`` 构建图：Trace 开启时返回
+      ``TracedGraph``，真实 ``/chat`` 的流式调用也会记录 Trace（显式传入
+      ``graph_factory`` 时按原样使用，不受影响）；
     - 图实例先于会话存储创建：会话存储的移除回调需要访问图实例的
       checkpointer，用于在会话删除 / 过期 / 淘汰时清理对应 thread 状态；
       认证安装先于会话存储，负责创建 SQLite 状态库表并设置应用状态库路径；
@@ -100,9 +103,15 @@ def create_app(
     # 保存当前生效配置，后续路由 / 依赖注入可直接从 app.state.settings 读取。
     application.state.settings = current_settings
     # 图实例按应用生命周期复用（checkpointer 在进程内跨请求保留）。
-    application.state.graph = (
-        graph_factory() if graph_factory is not None else build_graph()
-    )
+    # 未注入 graph_factory 时按配置构建图：trace_enabled 为 True 时返回
+    # TracedGraph 代理，让 /chat 的 graph.stream 调用也能记录 Trace。
+    if graph_factory is not None:
+        application.state.graph = graph_factory()
+    else:
+        application.state.graph = build_graph(
+            trace_enabled=current_settings.trace_enabled,
+            trace_db_path=current_settings.trace_db_path or None,
+        )
     # 安装认证：初始化 SQLite 应用状态库（用户/令牌/会话）并挂载 /auth 路由。
     install_auth(application, current_settings)
     # 安装会话存储：SQLite 会话注册表，并绑定 checkpointer thread 清理回调。

@@ -17,7 +17,7 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [x] 多轮对话演示脚本（`scripts/demo/demo_chat.py`）
 - [x] 因子与回测（动量/价值/质量因子计算、月度调仓向量化回测、收益/回撤/Sharpe 与沪深300基准对比；Agent 支持回测与因子问答）
 - [x] 端到端评测（23 题金标集：诊股/选股/公告/对比各 5 题 + 回测 3 题；LLM Judge、质量/延迟/Token/幻觉率指标与报告）
-- [x] Trace 记录与工具审计持久化（W9，显式开启；demo/smoke 入口已接入）
+- [x] Trace 记录与工具审计持久化（W9；支持 invoke / stream / astream / ainvoke 入口、并发安全、FastAPI `/chat` 默认开启与 `cleanup` 保留清理；demo/smoke 入口已接入）
 - [x] LLM Token/成本统计（W9，按请求/节点；单价由环境变量配置）
 - [x] P95 延迟统计（W9，端到端与节点级 P50/P95）
 - [ ] 看板（W9，延后到 W10 页面阶段）

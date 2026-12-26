@@ -37,8 +37,10 @@ SSE 协议（线格式统一为 ``event: <name>\\ndata: <json>\\n\\n``）
    使用 guard ``Deadline``，首次进度前失败按 ``RetryPolicy`` 自动重试；
    进入路由后调用会话存储 ``ensure`` 注册或续聊会话（``thread_id`` 即
    ``session_id``），SSE 事件格式保持不变；
-5. **当前边界**：不实现逐字 token 流式（delta 事件），也不在流式入口开启
-   Trace；两者已分别记录为后续扩展任务。
+5. **当前边界**：不实现逐字 token 流式（delta 事件）。开启 Trace 时，
+   FastAPI 应用使用 ``TracedGraph``，``/chat`` 的 ``graph.stream`` 由
+   ``TracedGraph.stream()`` 统一记录节点、工具与 LLM 用量 Trace；``/chat``
+   本身不直接读写 Trace 表。
 """
 
 from __future__ import annotations
