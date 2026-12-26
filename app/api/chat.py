@@ -31,8 +31,10 @@ SSE 协议（线格式统一为 ``event: <name>\\ndata: <json>\\n\\n``）
 3. **答案只在最终状态发送**：``answer`` 节点可能在 verify 失败后重试，
    进度事件只报告 ``answer_length``，最终答案统一从图结束后的
    ``graph.get_state(config).values`` 读取，避免把未校验草稿当最终答案；
-4. **基础校验**：请求 JSON 由 Pydantic 校验 question / thread_id；更严格的
-   参数白名单、限流、超时守卫由后续接口守卫任务负责；
+4. **基础校验与请求守卫**：``POST /chat`` 的 ``Content-Type`` / 请求体大小与
+   按客户端 IP 限流由 ``app.api.guard`` 中间件处理（415 / 413 / 429）；
+   question / thread_id 语义校验复用 guard 规则（422）；流式总超时使用 guard
+   ``Deadline``，首次进度前失败按 ``RetryPolicy`` 自动重试；
 5. **当前边界**：本任务不实现逐字 token 流式（delta 事件），也不在流式入口
    开启 Trace；两者已分别记录为后续扩展任务。
 """
@@ -43,7 +45,6 @@ import asyncio
 import json
 import logging
 import threading
-import time
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
 from uuid import uuid4
@@ -52,13 +53,17 @@ from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
+from app.api.guard import (
+    MAX_QUESTION_LENGTH,
+    MAX_THREAD_ID_LENGTH,
+    Deadline,
+    RetryPolicy,
+    validate_question_text,
+    validate_thread_id_text,
+)
 from app.config import Settings, settings
 
 logger = logging.getLogger(__name__)
-
-# 问题与 thread_id 的基础长度限制；更严格规则由后续接口守卫任务统一处理。
-MAX_QUESTION_LENGTH = 2000
-MAX_THREAD_ID_LENGTH = 128
 
 # SSE 响应头：禁用缓存与代理缓冲，保持长连接。
 SSE_MEDIA_TYPE = "text/event-stream"
@@ -119,22 +124,14 @@ class ChatRequest(BaseModel):
     @field_validator("question")
     @classmethod
     def _validate_question(cls, value: str) -> str:
-        """去除问题首尾空白并拒绝纯空白问题。"""
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("question 不能为空")
-        return stripped
+        """复用请求守卫的问题校验规则（去空白、长度、控制字符）。"""
+        return validate_question_text(value)
 
     @field_validator("thread_id")
     @classmethod
     def _validate_thread_id(cls, value: str | None) -> str | None:
-        """去除 thread_id 首尾空白并拒绝纯空白；None 保持 None。"""
-        if value is None:
-            return None
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("thread_id 不能为空字符串")
-        return stripped
+        """复用请求守卫的 thread_id 白名单校验规则。"""
+        return validate_thread_id_text(value)
 
 
 def generate_thread_id() -> str:
@@ -495,6 +492,7 @@ async def _stream_chat_events(
     thread_id: str,
     timeout_seconds: float,
     heartbeat_seconds: float,
+    retry_policy: RetryPolicy | None = None,
 ) -> AsyncIterator[str]:
     """执行工作流并异步产出 SSE 文本块。
 
@@ -512,6 +510,9 @@ async def _stream_chat_events(
         本次流式请求的最长持续时间（秒）。
     heartbeat_seconds:
         无事件时输出心跳注释的间隔（秒）。
+    retry_policy:
+        可选的流式失败重试策略；None 时默认不重试。只会在尚未输出任何
+        ``progress`` 事件前按策略重试。
 
     生成
     ----
@@ -525,12 +526,14 @@ async def _stream_chat_events(
       每个节点更新格式化为 ``progress`` 事件放入 asyncio 队列；
     - 图正常结束后读取 ``graph.get_state(config)`` 的最终状态，发送一次
       ``answer`` 与 ``done``；
-    - 图执行异常发送 ``error``（``code="stream_error"``）并结束；
+    - 图执行异常且尚未输出任何进度时，按 ``retry_policy`` 尝试重试；
+      已有进度或重试耗尽后发送 ``error``（``code="stream_error"``）并结束；
     - 客户端断连或超过 ``timeout_seconds`` 时设置 ``stop_event`` 并结束生成器；
       超时会先发送 ``error``（``code="timeout"``）；
     - 后台线程无法被强制终止，超时/断连后它在当前节点结束后自行退出，
       期间不再向队列写入任何内容。
     """
+    policy = retry_policy if retry_policy is not None else RetryPolicy()
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[str | None] = asyncio.Queue()
     stop_event = threading.Event()
@@ -545,9 +548,17 @@ async def _stream_chat_events(
             # 事件循环已关闭（例如客户端已断开）：忽略后台线程的迟到写入。
             return
 
+    def close_iterator(iterator: Any) -> None:
+        """尽力关闭 graph.stream 迭代器，避免资源泄漏。"""
+        close = getattr(iterator, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # noqa: BLE001 - 关闭生成器失败不影响清理
+                pass
+
     def worker() -> None:
-        """后台线程入口：消费 graph.stream 并逐条转换为 SSE 事件。"""
-        stream_iterator: Any = None
+        """后台线程入口：消费 graph.stream；首次进度前失败时按策略重试。"""
         try:
             enqueue(
                 format_sse_event(
@@ -559,71 +570,105 @@ async def _stream_chat_events(
                 return
 
             config = {"configurable": {"thread_id": thread_id}}
-            stream_iterator = graph.stream(
-                {"question": question},
-                config=config,
-                stream_mode="updates",
-            )
-            for chunk in stream_iterator:
-                if stop_event.is_set():
-                    break
-                if not isinstance(chunk, Mapping):
-                    continue
-                for node_name, update in chunk.items():
+            attempt = 1
+            progress_emitted = False
+
+            while True:
+                stream_iterator: Any = None
+                try:
+                    stream_iterator = graph.stream(
+                        {"question": question},
+                        config=config,
+                        stream_mode="updates",
+                    )
+                    for chunk in stream_iterator:
+                        if stop_event.is_set():
+                            break
+                        if not isinstance(chunk, Mapping):
+                            continue
+                        # 收到任意节点 chunk 后即视为已开始输出，后续失败不再重试。
+                        progress_emitted = True
+                        for node_name, update in chunk.items():
+                            if stop_event.is_set():
+                                break
+                            node = str(node_name)
+                            enqueue(
+                                format_sse_event(
+                                    "progress",
+                                    {
+                                        "node": node,
+                                        "status": "ok",
+                                        "summary": summarize_node_update(
+                                            node,
+                                            update,
+                                        ),
+                                    },
+                                )
+                            )
+
                     if stop_event.is_set():
-                        break
-                    node = str(node_name)
+                        return
+
+                    snapshot = graph.get_state(config)
+                    state = getattr(snapshot, "values", snapshot)
+                    if not isinstance(state, Mapping):
+                        state = {}
                     enqueue(
                         format_sse_event(
-                            "progress",
-                            {
-                                "node": node,
-                                "status": "ok",
-                                "summary": summarize_node_update(
-                                    node,
-                                    update,
-                                ),
-                            },
+                            "answer",
+                            build_answer_payload(state, thread_id=thread_id),
                         )
                     )
-            if not stop_event.is_set():
-                snapshot = graph.get_state(config)
-                state = getattr(snapshot, "values", snapshot)
-                if not isinstance(state, Mapping):
-                    state = {}
-                enqueue(
-                    format_sse_event(
-                        "answer",
-                        build_answer_payload(state, thread_id=thread_id),
+                    enqueue(
+                        format_sse_event(
+                            "done",
+                            {"status": "ok", "thread_id": thread_id},
+                        )
                     )
-                )
-                enqueue(
-                    format_sse_event(
-                        "done",
-                        {"status": "ok", "thread_id": thread_id},
+                    return
+                except BaseException as exc:  # noqa: BLE001 - 后台线程异常需转成事件
+                    if stop_event.is_set():
+                        return
+
+                    if policy.should_retry(
+                        failed_attempt=attempt,
+                        emitted_output=progress_emitted,
+                    ):
+                        logger.warning(
+                            "Chat 流式执行失败，准备重试"
+                            "（thread_id=%s, attempt=%s/%s）：%s: %s",
+                            thread_id,
+                            attempt,
+                            policy.max_retries,
+                            type(exc).__name__,
+                            _format_payload_exception(exc),
+                        )
+                        close_iterator(stream_iterator)
+                        stream_iterator = None
+                        if stop_event.wait(policy.delay_seconds):
+                            return
+                        attempt += 1
+                        continue
+
+                    logger.warning(
+                        "Chat 流式执行失败（thread_id=%s）：%s: %s",
+                        thread_id,
+                        type(exc).__name__,
+                        _format_payload_exception(exc),
                     )
-                )
-        except BaseException as exc:  # noqa: BLE001 - 后台线程异常需转成 SSE 错误事件
-            if not stop_event.is_set():
-                logger.warning(
-                    "Chat 流式执行失败（thread_id=%s）：%s: %s",
-                    thread_id,
-                    type(exc).__name__,
-                    _format_payload_exception(exc),
-                )
-                enqueue(
-                    format_sse_event(
-                        "error",
-                        build_error_payload("stream_error", error=exc),
+                    enqueue(
+                        format_sse_event(
+                            "error",
+                            build_error_payload(
+                                "stream_error",
+                                error=exc,
+                            ),
+                        )
                     )
-                )
+                    return
+                finally:
+                    close_iterator(stream_iterator)
         finally:
-            close = getattr(stream_iterator, "close", None)
-            if callable(close):
-                try:
-                    close()
-                except Exception:  # noqa: BLE001 - 关闭生成器失败不影响清理
-                    pass
             enqueue(None)
 
     worker_thread = threading.Thread(
@@ -633,15 +678,15 @@ async def _stream_chat_events(
     )
     worker_thread.start()
 
-    deadline = time.monotonic() + timeout_seconds
+    deadline = Deadline(timeout_seconds)
     try:
         while True:
             if await request.is_disconnected():
                 stop_event.set()
                 break
 
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            remaining = deadline.remaining()
+            if deadline.expired() or remaining <= 0:
                 stop_event.set()
                 yield format_sse_event(
                     "error",
@@ -664,7 +709,7 @@ async def _stream_chat_events(
                 if await request.is_disconnected():
                     stop_event.set()
                     break
-                if time.monotonic() >= deadline:
+                if deadline.expired() or deadline.remaining() <= 0:
                     stop_event.set()
                     yield format_sse_event(
                         "error",
@@ -720,6 +765,14 @@ async def chat_stream(
     chat_settings = _get_chat_settings(request)
     graph = get_graph(request)
     thread_id = payload.thread_id or generate_thread_id()
+    retry_policy = RetryPolicy(
+        max_retries=getattr(chat_settings, "api_max_retries", 0),
+        backoff_seconds=getattr(
+            chat_settings,
+            "api_retry_backoff_seconds",
+            0.0,
+        ),
+    )
 
     return StreamingResponse(
         _stream_chat_events(
@@ -729,6 +782,7 @@ async def chat_stream(
             thread_id=thread_id,
             timeout_seconds=chat_settings.chat_timeout_seconds,
             heartbeat_seconds=chat_settings.chat_heartbeat_seconds,
+            retry_policy=retry_policy,
         ),
         media_type=SSE_MEDIA_TYPE,
         headers=dict(SSE_HEADERS),

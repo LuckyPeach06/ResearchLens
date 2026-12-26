@@ -33,6 +33,9 @@ python -m app.main
 curl -N -X POST http://127.0.0.1:8000/chat \
   -H "Content-Type: application/json" \
   -d '{"question": "贵州茅台 2024 年 ROE 是多少？"}'
+
+# 请求守卫：默认按客户端 IP 30 次/60 秒限流；超限返回 429 + Retry-After
+# 可通过 API_RATE_LIMIT_REQUESTS / API_RATE_LIMIT_WINDOW_SECONDS 等环境变量调整
 ```
 
 ## 演示脚本

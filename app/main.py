@@ -30,6 +30,7 @@ from fastapi import FastAPI
 
 from app.agent.graph import build_graph
 from app.api.chat import router as chat_router
+from app.api.guard import install_guard
 from app.config import Settings, settings
 
 __all__ = ["app", "create_app", "main"]
@@ -76,6 +77,8 @@ def create_app(
     )
     # 保存当前生效配置，后续路由 / 依赖注入可直接从 app.state.settings 读取。
     application.state.settings = current_settings
+    # 安装请求守卫：/chat 的 Content-Type/请求体大小校验、按 IP 限流与异常处理。
+    install_guard(application, current_settings)
     # 图实例按应用生命周期复用（checkpointer 在进程内跨请求保留）。
     application.state.graph = (
         graph_factory() if graph_factory is not None else build_graph()

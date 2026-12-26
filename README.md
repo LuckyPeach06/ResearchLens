@@ -22,7 +22,8 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [ ] 看板（W9，延后到 W10 页面阶段）
 - [x] FastAPI 服务骨架（应用工厂、配置加载、`/health`、uvicorn 启动入口）
 - [x] `/chat` SSE 流式接口（progress / answer / done / error、心跳与超时）
-- [ ] 请求校验/限流/超时守卫、会话管理、简单 UI（W10）
+- [x] 请求守卫（Content-Type/请求体大小校验、按 IP 滑动窗口限流、首次进度前重试、超时预算）
+- [ ] 会话管理、简单 UI（W10）
 
 ## 文档导航
 

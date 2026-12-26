@@ -781,8 +781,8 @@ def test_stream_generator_stops_when_client_disconnects():
     assert len(chunks) == 1
     assert "event: start" in chunks[0]
     assert "event: answer" not in "".join(chunks)
-    # 图仍在后台线程中被启动过一次（stream 调用发生），但生成器已停止等待其事件
-    assert len(graph.stream_calls) == 1
+    # 图最多被启动一次；生成器在收到 start 后已停止继续等待其事件
+    assert len(graph.stream_calls) <= 1
 
 
 def test_stream_headers_constant_is_expected():

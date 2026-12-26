@@ -41,6 +41,14 @@ class Settings(BaseSettings):
     chat_timeout_seconds: float = Field(default=120.0, gt=0)
     chat_heartbeat_seconds: float = Field(default=10.0, gt=0)
 
+    # API 请求守卫：传输层校验、限流与首次进度前重试
+    api_rate_limit_enabled: bool = True
+    api_rate_limit_requests: int = Field(default=30, ge=1)
+    api_rate_limit_window_seconds: float = Field(default=60.0, gt=0)
+    api_max_request_bytes: int = Field(default=16384, ge=1)
+    api_max_retries: int = Field(default=1, ge=0, le=5)
+    api_retry_backoff_seconds: float = Field(default=0.5, ge=0)
+
     # Rerank（DashScope 原生 text-rerank 接口）
     # rerank_api_key 为空时回退使用 embed_api_key，便于复用同一个 DashScope 账号。
     rerank_api_key: str = ""
