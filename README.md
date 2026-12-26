@@ -23,8 +23,11 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [x] FastAPI 服务骨架（应用工厂、配置加载、`/health`、uvicorn 启动入口）
 - [x] `/chat` SSE 流式接口（progress / answer / done / error、心跳与超时）
 - [x] 请求守卫（Content-Type/请求体大小校验、按 IP 滑动窗口限流、首次进度前重试、超时预算）
-- [x] 会话管理（`/sessions` 创建/列表/详情/删除、24h 闲置过期与 1000 上限淘汰、删除联动清理 checkpointer）
-- [x] 简单 UI（`/ui` 纯文本聊天页：首页态 + 工作台态、会话列表、研究过程、引用与校验展示）
+- [x] 范围/合规前置判定与固定回复（寒暄 / 非投研 / 买卖建议拦截；拼音/低信号输入拦截与低相关检索分数过滤）
+- [x] 用户管理与持久化（账号密码注册/登录/退出，首个注册用户为管理员，管理员用户增删改查，用户间会话隔离；SQLite `data/app_state.db` 保存用户、令牌、会话与多轮上下文，重启后恢复）
+- [x] 会话管理（`/sessions` 创建/列表/详情/删除，默认 30 天空闲过期、每用户最多 1000 个；删除/淘汰联动清理 checkpointer；历史消息保存引用元信息）
+- [x] 简单 UI（`/ui`：首页态 + 工作台态、右侧用户气泡、安全 Markdown 渲染、侧栏会话日期、会话列表/搜索、研究过程、引用与校验展示）
+- [x] 参考文献与原文（按公司分组的引用卡片、正文 `[n]` 角标、原页图片 / 提取文本悬浮弹窗、PDF 预览与下载）
 
 ## 文档导航
 
@@ -62,7 +65,8 @@ ResearchLens/
 │   ├── data/           # AkShare/巨潮数据接入与 DuckDB
 │   ├── eval/           # 评测：retrieval/ 检索评测与 reports/；e2e/ 端到端金标、runner、Judge、指标与报告
 │   ├── observe/        # 可观测性：Trace、工具审计、Token/成本与 P95 延迟统计（W9）
-│   ├── api/            # FastAPI 路由与守卫：/chat SSE、/sessions 会话管理、/ui 聊天页面、请求守卫（guard）
+│   ├── api/            # FastAPI 路由与守卫：/chat SSE、/sessions 会话、/auth 登录、/admin 用户管理、/reports 原文与下载、/ui 聊天页面、请求守卫（guard）
+│   ├── storage/        # SQLite 应用状态库（用户 / 登录令牌 / 会话元数据与多轮上下文快照）
 │   ├── common/         # 公共参数校验与错误文案
 │   ├── llm.py          # LLM 统一调用封装
 │   ├── mcp_server.py   # 可选 MCP 适配层
@@ -76,53 +80,99 @@ ResearchLens/
 
 ## 快速开始
 
-依赖统一维护在 `requirements.txt`；`pyproject.toml` 不重复声明依赖。
+依赖统一维护在 `requirements.txt`；`pyproject.toml` 不重复声明依赖。运行本项目需要 **Python ≥ 3.12**。
+
+### 1. 安装依赖
+
+推荐用启动脚本一键创建虚拟环境并安装依赖（Git Bash / WSL / Linux / macOS）：
 
 ```bash
-# 1. 创建虚拟环境（Windows）
+bash scripts/run.sh --setup
+```
+
+Windows PowerShell / CMD 也可手动执行：
+
+```powershell
 python -m venv .venv
 .venv\Scripts\activate
-
-# 2. 安装依赖
 pip install -r requirements.txt
+```
 
-# 3. 配置环境变量
-copy .env.example .env
-# 填写 LLM_API_KEY / QDRANT_* / EMBED_* 等
+依赖包括 FastAPI / Uvicorn、LangGraph / langchain-openai、DuckDB / pandas、pdfplumber、Qdrant 客户端、pytest 等；MCP 适配层是可选扩展，不需要安装 `requirements-mcp.txt` 也不影响主项目启动（见 [docs/mcp.md](docs/mcp.md)）。
 
-# 4. 离线测试（不访问真实 LLM/Qdrant/外部网络）
+### 2. 配置 `.env`
+
+`.env` 是唯一的密钥位置（不提交 git）。首次运行可直接从示例复制：
+
+```bash
+cp .env.example .env
+```
+
+必须了解的环境变量（其余字段及默认值见 `.env.example` 与 [docs/api.md](docs/api.md#2-配置加载)）：
+
+| 分类 | 变量 | 说明 |
+|---|---|---|
+| 必填（使用 `/chat`） | `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL_ID` | DeepSeek OpenAI 兼容端点与模型 |
+| 必填（使用 `/chat`） | `EMBED_API_KEY`、`EMBED_BASE_URL`、`EMBED_MODEL` | 阿里云 DashScope Embedding |
+| 必填（使用 `/chat`） | `QDRANT_URL`、`QDRANT_API_KEY`、`QDRANT_COLLECTION` | Qdrant 向量库 |
+| 可选 | `RERANK_API_KEY`、`RERANK_BASE_URL`、`RERANK_MODEL` | Rerank 重排，Key 为空时回退 `EMBED_API_KEY` |
+| 服务 | `APP_HOST`、`APP_PORT`、`APP_DB_PATH` | 监听地址/端口（默认 `127.0.0.1:8000`）、SQLite 状态库（默认 `data/app_state.db`） |
+| 可选 | `NETWORK_PREFER_IPV4` | 本机 IPv6 出口不通导致外部调用很慢时设为 `true`，只让本项目 HTTP 客户端优先走 IPv4 |
+| 可选 | `LLM_INPUT_PRICE_PER_1M`、`LLM_OUTPUT_PRICE_PER_1M` | Token 成本统计单价（元/百万 token） |
+
+> `.env` 全部留空也可以启动服务：应用创建不访问 LLM / Qdrant / DuckDB，`/health`、`/ui` 离线可用；只有调用 `/chat`、查看年报原文/下载时才需要对应的外部服务与本地数据（`data/`）。
+
+### 3. 检查环境并启动服务
+
+```bash
+# 仅检查环境（Python 版本、依赖、.env、data 目录），不启动服务
+bash scripts/run.sh --check
+
+# 启动服务（默认读取 .env 的 APP_HOST / APP_PORT，未配置为 127.0.0.1:8000）
+bash scripts/run.sh
+
+# 开发热重载 / 指定端口
+bash scripts/run.sh --reload
+bash scripts/run.sh --host 127.0.0.1 --port 8080
+```
+
+Windows PowerShell 等价命令（不经过 `run.sh`）：
+
+```powershell
+.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+# 健康检查：Invoke-RestMethod http://127.0.0.1:8000/health
+```
+
+启动成功后：
+
+- 聊天页面：<http://127.0.0.1:8000/ui>（首次打开显示登录页，点「立即注册」创建账号；**第一个注册的账号自动成为管理员**，可在 `/docs` 调用 `/admin/users` 增删改查用户）
+- 接口文档：<http://127.0.0.1:8000/docs>
+- 健康检查：<http://127.0.0.1:8000/health>
+- 本地状态库：默认 `data/app_state.db`（保存用户、登录令牌、会话与消息历史，重启不丢）
+
+### 4. 离线测试与演示脚本
+
+```bash
+# 离线测试（不访问真实 LLM/Qdrant/外部网络）
 python -m pytest -q
 python -m pytest tests/test_graph_e2e.py -q
 
-# 5. 多轮对话演示（需要 .env、DuckDB、Qdrant/Embedding 与 LLM 可用）
+# 冒烟脚本（需要对应外部服务与 .env）
+python scripts/smoke/smoke_llm.py     # LLM 连通性
+python scripts/smoke/smoke_graph.py   # 真实图流程
+
+# 多轮对话演示（需要 .env、DuckDB、Qdrant/Embedding 与 LLM）
 python scripts/demo/demo_chat.py --verbose
 python scripts/demo/demo_chat.py --interactive
-
-# 6. 冒烟脚本
-python scripts/smoke/smoke_graph.py   # 真实图流程：检索与 LLM 由 .env 决定，需要对应外部服务
-python scripts/smoke/smoke_llm.py     # LLM 连通性测试，需要 LLM Key
-
-# 7. 启动 FastAPI 服务骨架（离线可启动，不依赖外部服务）
-uvicorn app.main:app --host 127.0.0.1 --port 8000
-# 或：python -m app.main（读取 APP_HOST / APP_PORT）
-# 健康检查：curl http://127.0.0.1:8000/health
-
-# 8. /chat SSE 流式问答（真实调用 LLM / 检索 / DuckDB，需要外部服务可用）
-curl -N -X POST http://127.0.0.1:8000/chat \
-  -H "Content-Type: application/json" \
-  -d '{"question": "贵州茅台 2024 年 ROE 是多少？"}'
-
-# 9. 会话管理（会话 ID 即 /chat 的 thread_id；/chat 自动注册的会话同样可查）
-curl -X POST http://127.0.0.1:8000/sessions \
-  -H "Content-Type: application/json" \
-  -d '{"title": "贵州茅台跟踪"}'
-curl http://127.0.0.1:8000/sessions
-
-# 10. 浏览器打开聊天页面（纯文本聊天：首页态 + 工作台态）
-#   http://127.0.0.1:8000/ui
 ```
 
-> MCP 是可选扩展点：普通运行不需要启动 MCP，也不需要安装 `requirements-mcp.txt`；需要让外部 MCP 客户端调用工具时再安装，见 [docs/mcp.md](docs/mcp.md)。
+### 常见问题
+
+- **提示未找到 `.venv` 或缺少依赖**：运行 `bash scripts/run.sh --setup`；Windows PowerShell 按第 1 步手动创建虚拟环境并 `pip install -r requirements.txt`。
+- **首次启动没有 `.env`**：`run.sh` 会自动从 `.env.example` 复制一份并提示；`/health` 与 `/ui` 可离线使用，`/chat` 需填好 LLM / Embedding / Qdrant。
+- **端口被占用**：用 `bash scripts/run.sh --port 8080` 换端口，或用 `APP_PORT=8080`。
+- **`/chat` 很慢或外部调用超时**：若本机 IPv6 出口不通，在 `.env` 设置 `NETWORK_PREFER_IPV4=true`。
+- **想看诊断信息**：运行 `bash scripts/run.sh --check`。
 
 ## 设计原则
 

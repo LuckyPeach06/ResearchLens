@@ -4,6 +4,7 @@
 
 | 脚本 | 用途 |
 |---|---|
+| `run.sh` | 一键启动脚本（Git Bash / Linux / macOS）：`--setup` 创建 `.venv` 并安装依赖、`--check` 检查环境、`--reload` 热重载、`--host/--port` 指定监听地址；默认启动 FastAPI 服务并自动从 `.env.example` 复制缺失的 `.env` |
 | `download_data.py` | 批量下载行情与财务，写 `stock` / `price_daily` / `financial_report`，并写 `logs.data_load_log` |
 | `check_data.py` | 数据质检：会计恒等式、毛利率硬区间、负毛利提示 |
 | `backfill_stock_info.py` | 补齐 `stock` 缺失字段：交易所上市日期、财报总股本、股票池名称/行业 |
@@ -25,27 +26,35 @@ python scripts/build_chunks.py
 ## API 服务
 
 ```bash
-# 启动 FastAPI 服务（/health、/chat SSE、/sessions 会话管理、/ui 聊天页面、请求守卫）；配置见 docs/api.md
+# 推荐：一键启动脚本（首次先 --setup 安装依赖；--check 可只检查环境）
+bash scripts/run.sh --setup
+bash scripts/run.sh --check
+bash scripts/run.sh
+bash scripts/run.sh --reload --port 8080
+
+# 也可以直接启动 FastAPI 服务（/health、/chat SSE、/sessions 会话管理、/ui 聊天页面、请求守卫）；配置见 docs/api.md
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 python -m app.main
-# 浏览器打开聊天页面：http://127.0.0.1:8000/ui（纯文本聊天，首页态 + 工作台态）
+# 浏览器打开 http://127.0.0.1:8000/ui（首次先注册/登录，首个注册用户为管理员）
 
-# SSE 流式问答（需要真实 LLM / 检索 / DuckDB 可用）
-curl -N -X POST http://127.0.0.1:8000/chat \
+# SSE 流式问答（需要真实 LLM / 检索 / DuckDB 可用，且需要登录 Cookie）
+curl -N -c cookies.txt -X POST http://127.0.0.1:8000/auth/login \
+  -H "Content-Type: application/json" -d '{"username": "admin", "password": "你的密码"}'
+curl -N -b cookies.txt -X POST http://127.0.0.1:8000/chat \
   -H "Content-Type: application/json" \
   -d '{"question": "贵州茅台 2024 年 ROE 是多少？"}'
 
-# 会话管理：创建 / 列表 / 详情 / 删除（会话 ID 即 /chat 的 thread_id）
-curl -X POST http://127.0.0.1:8000/sessions \
+# 会话管理：创建 / 列表 / 详情 / 删除（需登录 Cookie；会话 ID 即 /chat 的 thread_id）
+curl -b cookies.txt -X POST http://127.0.0.1:8000/sessions \
   -H "Content-Type: application/json" \
   -d '{"title": "贵州茅台跟踪"}'
-curl http://127.0.0.1:8000/sessions
-curl http://127.0.0.1:8000/sessions/chat-ab12cd34ef56
-curl -X DELETE http://127.0.0.1:8000/sessions/chat-ab12cd34ef56
+curl -b cookies.txt http://127.0.0.1:8000/sessions
+curl -b cookies.txt http://127.0.0.1:8000/sessions/chat-ab12cd34ef56
+curl -b cookies.txt -X DELETE http://127.0.0.1:8000/sessions/chat-ab12cd34ef56
 
 # 请求守卫：默认按客户端 IP 30 次/60 秒限流；超限返回 429 + Retry-After
 # 可通过 API_RATE_LIMIT_REQUESTS / API_RATE_LIMIT_WINDOW_SECONDS 等环境变量调整
-# 会话生命周期：默认空闲 86400 秒过期、最多 1000 个（SESSION_TTL_SECONDS / SESSION_MAX_SESSIONS）
+# 会话生命周期：默认空闲 2592000 秒（30 天）过期、每用户最多 1000 个（SESSION_TTL_SECONDS / SESSION_MAX_SESSIONS）
 ```
 
 ## 演示脚本
