@@ -14,8 +14,8 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [x] 工具层（财务查询 / 指标计算 / 条件筛选 / 公告检索 / 统一守卫 / Excel 导出）
 - [x] LangGraph 编排层（checkpointer 短期记忆、router/planner/parse_params/retrieve/act/compose/verify、范围/合规前置判定与固定回复、重试闭环、Prompt 模板版本化、会话内记忆压缩）
 - [x] 多轮对话演示脚本（`scripts/demo/demo_chat.py`）
-- [ ] 因子回测工具（后续阶段）
-- [x] 端到端评测（20 题金标集、LLM Judge、质量/延迟/Token/幻觉率指标与报告）
+- [x] 因子与回测（动量/价值/质量因子计算、月度调仓向量化回测、收益/回撤/Sharpe 与沪深300基准对比；Agent 支持回测与因子问答）
+- [x] 端到端评测（23 题金标集：诊股/选股/公告/对比各 5 题 + 回测 3 题；LLM Judge、质量/延迟/Token/幻觉率指标与报告）
 - [x] Trace 记录与工具审计持久化（W9，显式开启；demo/smoke 入口已接入）
 - [x] LLM Token/成本统计（W9，按请求/节点；单价由环境变量配置）
 - [x] P95 延迟统计（W9，端到端与节点级 P50/P95）

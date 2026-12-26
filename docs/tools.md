@@ -389,7 +389,7 @@ calc_factor_panel(as_of=None, factors=None, codes=None, *, report_lag_days=0, db
 
 `calc_factor_panel` 不传 `codes` 时取 `stock` 表全部代码按 `code` 升序；传入时去重保序，不存在的代码保留空因子条目；返回 `{"as_of", "trade_date", "factors", "report_lag_days", "items"}`，所有股票共用同一基准日。
 
-边界：当前数据没有公告披露日期，`report_lag_days` 只是近似；因子尚未接入 Agent planner/act，回测与绩效指标工具见 3.7。
+边界：当前数据没有公告披露日期，`report_lag_days` 只是近似；因子与回测工具已接入 Agent planner/act，支持聊天中的因子查询与回测问答，回测口径与绩效指标见 3.7。
 
 ### 3.7 `run_factor_backtest`（简单向量化因子回测与绩效指标）
 
@@ -571,6 +571,6 @@ python -m pytest -q
 - **MCP 适配层**：可选扩展点，当前只注册了 `get_financials` 和 `calc_metrics`；
   `screen_stocks`、`search_disclosures`、`export_excel` 已在工具层实现但尚未注册，
   注册方式与注意事项见 [mcp.md](mcp.md)；
-- **因子回测**：因子计算工具 `calc_factors` / `calc_factor_panel` 与回测工具 `run_factor_backtest`（含收益/回撤/Sharpe 与沪深300基准对比）均已实现，可在进程内直接调用；回测工具暂未接入 MCP 与 Agent planner；
+- **因子回测**：因子计算工具 `calc_factors` / `calc_factor_panel` 与回测工具 `run_factor_backtest`（含收益/回撤/Sharpe 与沪深300基准对比）均已实现，并已接入 Agent planner/act（回测问题跳过公告检索，compose 读取精简摘要）；MCP 适配层暂未注册新工具；
 - 工具层的 `ValueError` / `RuntimeError` 在 MCP 适配层会转换为 `ToolError`，
   让客户端/模型看到可读错误信息。

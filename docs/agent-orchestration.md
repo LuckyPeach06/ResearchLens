@@ -21,13 +21,15 @@ router ── 范围/合规 + 投研意图判定（规则优先 + LLM 兜底）
   │
   └─ fact / compare / analyze / screen / backtest（投研链路）
         ▼
-plan ── 意图 → 静态工具计划
+plan ── 意图 → 工具计划（backtest 意图按问题动态选因子/回测工具）
   ▼
-parse_params ── 解析公司/时间/指标/筛选并补齐 plan.args
+parse_params ── 解析公司/时间/指标/筛选/因子/回测日期并补齐 plan.args
   ▼
-retrieve ── search_disclosures 检索公告/年报片段与引用
+route_after_parse_params ── 计划包含 retrieve 步骤？
+  ├─ 是 → retrieve ── search_disclosures 检索公告/年报片段与引用
+  └─ 否（回测/因子计划）→ 直接进入 act
   ▼
-act ── 执行计划中的工具步骤，记录 tool_results
+act ── 执行计划中的工具步骤（含 calc_factors / calc_factor_panel / run_factor_backtest），记录 tool_results
   ▼
 compose ── Prompt 渲染 + LLM 正文 + 代码拼装答案结构
   ▼
@@ -128,24 +130,37 @@ verify ── 数字回查 + 引用校验
 
 ### 3.3 `planner`
 
-- 当前采用确定性“意图 → 固定计划”映射，不调用 LLM；
-- 计划只引用真实存在的工具：`search_disclosures / get_financials / calc_metrics / screen_stocks`；
-- `backtest` 意图当前只生成 compose 步骤，用于说明能力边界与替代建议（因子回测工具尚未接入）；
-- `_clone_plan` 每次返回全新列表，保留可选 `args` 字段供后续动态 planner 扩展。
+- 采用确定性“意图 → 计划”映射，不调用 LLM；其他意图使用固定计划，`backtest` 意图按问题动态选择工具：
+  - 问题为空或包含回测执行词（回测 / 夏普 / 最大回撤 / 净值 / 调仓 / 策略 / 超额收益 / 基准）→ `run_factor_backtest`；
+  - 否则点名股票池单家公司（股票代码或公司名称）→ `calc_factors`；
+  - 否则（泛因子查询或多公司因子查询）→ `calc_factor_panel`；
+- 计划只引用真实存在的工具：`search_disclosures / get_financials / calc_metrics / screen_stocks /
+  calc_factors / calc_factor_panel / run_factor_backtest`；
+- 回测/因子计划只有 `act → compose` 两步，不含 `retrieve`，执行时会跳过公告检索；
+- `_clone_plan` 每次返回全新列表，保留可选 `args` 字段供参数解析节点补齐。
 
 ### 3.4 `parse_params`
 
 - 确定性规则解析，不调用 LLM、不访问 LLM/检索，只读 DuckDB 必要时查询最新年报期；
 - 公司：6 位股票代码或股票池公司名称；问题未出现公司时沿用已有 `code`（支持追问）；
 - 时间：显式年份/报告期 → `mode="explicit"`；非 screen 意图未指定时间 → 查 DuckDB 最新年报期，
-  `mode="latest_annual"` 并写 `assumption`；screen 未指定时间不设默认；
+  `mode="latest_annual"` 并写 `assumption`；screen 未指定时间不设默认；backtest 执行回测计划时不设默认年报口径；
 - 指标：别名映射到 `roe / gross_margin / revenue_yoy / profit_yoy / pe / pb`，未提到指标时
   `calc_metrics` 默认使用全部支持指标；
+- 因子：中文/英文别名映射到 `momentum / value / quality`；`run_factor_backtest` 使用第一个提到的因子，
+  未提到时使用工具默认 `momentum`；因子工具传入提到的因子列表；
+- 回测日期：支持显式日期区间（`2024-01-01 到 2025-12-31`）、年份区间（`2023年到2025年` / `2023-2025年`）、
+  单一年份（`2025年`）与 `近 N 年` / `过去 N 年`（从当前日期往前推 N 年，只填 `start_date`）；
+  持仓数量复用 `前 N 只` / `top N` / `limit=N` → `top_n`；
+- 因子工具 `as_of`：只在问题显式提到年份/报告期时填写（如 `2025年` → `2025-12-31`），否则使用工具默认最新交易日；
 - 筛选：解析中缀/后缀比较条件、数值与百分号、`limit`/`top N` 等；
-- 把解析结果填入 `plan` 中 `get_financials / calc_metrics / screen_stocks` 步骤的 `args`；
+- 把解析结果填入 `plan` 中 `get_financials / calc_metrics / screen_stocks / calc_factors /
+  calc_factor_panel / run_factor_backtest` 步骤的 `args`；
 - 多公司问题：按公司顺序把 `get_financials / calc_metrics` 的 act 步骤展开为每公司
   一个独立步骤，各自填入 `args.code`；state 仍写 `codes`，不写单一 `code`；
-- **当前边界**：不解析中文数字，多年度区间/“近 N 年”不展开（交由后续多年度扩展）。
+  三个因子/回测工具不按公司展开，`calc_factor_panel` 在点名多家公司时传 `codes`；
+- **当前边界**：不解析中文数字，多年度区间/“近 N 年”不展开（交由后续多年度扩展）；
+  `transaction_cost`、`report_lag_days`、`benchmark_index`、`risk_free_rate` 暂不解析自然语言，使用工具默认值。
 
 ### 3.5 `retrieve`
 
@@ -161,7 +176,8 @@ verify ── 数字回查 + 引用校验
 
 ### 3.6 `act`
 
-- 只执行 `plan` 中 `step == "act"` 且工具名非空的步骤，按顺序通过工具注册表分发；
+- 只执行 `plan` 中 `step == "act"` 且工具名非空的步骤，按顺序通过工具注册表分发
+  （支持 `get_financials / calc_metrics / screen_stocks / calc_factors / calc_factor_panel / run_factor_backtest`）；
 - 每次调用生成一条 `ToolResult`：`tool / code / period / args / result / status / error / duration_ms`；
 - 单个步骤失败（参数错误、运行期异常、超时、未知工具）记录为 `status="error"`、`result=None`
   并继续后续独立步骤；多公司展开后的 per-company 工具步骤也按该策略互不阻塞；
@@ -171,8 +187,11 @@ verify ── 数字回查 + 引用校验
 
 ### 3.7 `compose`
 
-- 通过注册表渲染默认 `compose:v4` 模板，变量为：
+- 通过注册表渲染默认 `compose:v7` 模板，变量为：
   `question / assumption / memory_context / docs_context / tool_results / notices`；
+- 给 Prompt 的工具结果做体积控制：`run_factor_backtest` 只输出摘要（指标、基准对比、超额收益、告警、
+  最近调仓与调仓次数，不含逐日 `nav_curve` 与完整调仓明细）；`calc_factors` / `calc_factor_panel`
+  去掉 `inputs` 深层明细，完整结果仍保留在 `state.tool_results` 供 verify 数字回查；
 - `memory_context` 由 `memory_summary` + 更早轮次消息组成（`previous_turn_messages` 排除当前问题与
   重试草稿）；Prompt 明确约束“历史对话仅用于理解指代、用户偏好和时间口径，不得作为本轮数字或事实依据”；
 - `compose:v3` 在 v2 基础上约束展示精度：百分比类保留 2 位小数，倍数类至少保留 4 位有效数字
@@ -180,6 +199,11 @@ verify ── 数字回查 + 引用校验
   verify 额外保留按答案书写精度的舍入半步容差（如 `0.18` 对应 `[0.175, 0.185)`）；
 - `compose:v4` 在 v3 基础上增加对比类问题要求：先列出各对象数值与口径，明确谁更高/更低，
   同口径可相减时给出差值（如“高约 5.27 个百分点”），比较以工具同口径数据为准；
+- `compose:v5` 在 v4 基础上增加回测/因子解读规则：要求报告策略与基准指标、交易成本口径与 warnings，
+  因子回答按 value / formula / reason 解释，无公告片段不输出 `[n]`，并提示历史回测不代表未来表现；
+- `compose:v6` 在 v5 基础上增加因子展示精度规则：无量纲因子值统一保留 4 位有效数字或 4 位小数，
+  可换算为百分数（2 位小数），`reason` 为空时省略原因说明；
+- `compose:v7` 在 v6 基础上强制因子查询同时列出数值与公式（即使只问数值），避免只报数不报公式；
 - LLM 只生成结论正文；答案结构由代码按固定顺序拼装：
   `正文 → 口径说明（有 assumption 时）→ 提示（有 notices 时）→ 参考引用 → 免责声明`；
 - 引用编号严格等于 `citations` 下标 + 1，与 `docs_context` 标注、verify 引用校验一致；
@@ -192,11 +216,14 @@ verify ── 数字回查 + 引用校验
 
 确定性校验，不访问数据库、检索、网络或 LLM：
 
-1. **非财务数字屏蔽**：提取前把引用编号 `[1]`/`[1][2]`/`[1,2]`、日期、年份、页码、6 位股票代码、
-   行首列表序号、量词计数（含 `个百分点` 边界）和 `doc_id: ...` 元数据替换为等长空格；
+1. **非财务数字屏蔽**：提取前把引用编号 `[1]`/`[1][2]`/`[1,2]`、日期、年份、月份（如“2023 年 1 月至 4 月”）、
+   页码、6 位股票代码、常见指数名称中的数字（如沪深300、中证A500、上证50）、行首列表序号、
+   量词计数（含 `个百分点` 边界）和 `doc_id: ...` 元数据替换为等长空格；
 2. **数字回查**：提取带符号、千分位、小数、单位和百分号/百分点/倍的候选数字，按单位归一
    （金额到元、数量到基础单位、比率到小数、倍不变），无显式符号时结合“下降/增长”等方向词推断符号；
-3. **允许来源**：成功工具结果的 `result` 递归数值 ∪ 本次 `docs[*].text` 中的数字 ∪ 用户问题中的数字；
+3. **允许来源**：成功工具结果的 `result` 递归数值 ∪ 工具结果 `formula` 字段中的公式常量 ∪
+   回测结果 `rebalances` / `warnings` 列表长度派生计数（如调仓次数、告警次数） ∪
+   本次 `docs[*].text` 中的数字 ∪ 用户问题中的数字；
 4. **容差匹配**：`|a - s| <= max(1e-4, 0.01 * |s|)`；拒绝 NaN/Inf；错误按归一值去重；
 5. **引用校验**：`[n]` 编号须在 `1..len(citations)` 内，citation 元数据须包含有效 `doc_id`/`page`，
    且 `(doc_id, page)` 必须出现在本次 `docs` 中；只校验答案中出现的引用，不强制答案必须带引用；
@@ -219,7 +246,7 @@ verify ── 数字回查 + 引用校验
 | `template.py` | `PromptTemplate`（frozen dataclass）：元数据校验、自动解析 `{变量名}`、严格校验缺失/多余变量、渲染 |
 | `registry.py` | `PromptRegistry`：多版本注册、默认版本（首版自动默认，新版本不自动切换）、`set_default`、`render`、`diff` |
 | `router.py` | `ROUTER_V1` / `ROUTER_V2`（name=`router`；v2 增加范围/合规标签与 `{context}`，当前默认版本） |
-| `compose.py` | `COMPOSE_V1` / `COMPOSE_V2` / `COMPOSE_V3` / `COMPOSE_V4`（v2 增加 `{memory_context}` 与历史使用约束；v3 增加展示精度规则；v4 增加对比差值规则，当前默认版本） |
+| `compose.py` | `COMPOSE_V1` / `COMPOSE_V2` / `COMPOSE_V3` / `COMPOSE_V4` / `COMPOSE_V5` / `COMPOSE_V6` / `COMPOSE_V7`（v2 增加 `{memory_context}` 与历史使用约束；v3 增加展示精度规则；v4 增加对比差值规则；v5 增加回测/因子解读规则；v6 增加因子展示精度规则；v7 强制因子查询同时列出公式，当前默认版本） |
 | `memory.py` | `MEMORY_SUMMARY_V1`（name=`memory_summary`，version=`v1`） |
 | `__init__.py` | `default_registry` 装配、`render_prompt / get_template / diff_prompt / list_prompt_*` 便捷函数 |
 | `__main__.py` | 命令行：`python -m app.agent.prompts list / show / diff` |
@@ -283,8 +310,8 @@ verify ── 数字回查 + 引用校验
 |---|---|
 | `tests/agent/test_router.py` | 规则优先、LLM 兜底、非法标签/异常回退、范围/合规规则与上下文保护 |
 | `tests/agent/test_direct_reply.py` | 固定回复模板、路由分支、跳过检索链路、续聊合规拦截与追问恢复 |
-| `tests/agent/test_planner.py` | 意图 → 静态计划、工具白名单、不可变复制 |
-| `tests/agent/test_params.py` | 公司/时间/指标/筛选解析与 plan.args 填充 |
+| `tests/agent/test_planner.py` | 意图 → 计划、backtest 动态选工具、工具白名单、不可变复制 |
+| `tests/agent/test_params.py` | 公司/时间/指标/筛选/因子/回测日期解析与 plan.args 填充 |
 | `tests/agent/test_retrieve.py` | 年份下推、docs 透传、citations 去重与空结果提示 |
 | `tests/agent/test_act.py` | 步骤分发、失败隔离、降级提示、ToolResult |
 | `tests/agent/test_compose.py` | 引用/工具/公告格式化、Prompt、答案结构、草稿替换 |
@@ -293,6 +320,7 @@ verify ── 数字回查 + 引用校验
 | `tests/agent/test_memory.py` | token 估算、格式化和混合压缩、兜底 |
 | `tests/agent/test_graph.py`、`test_graph_retry.py`、`test_graph_memory.py` | checkpointer 多轮、重试闭环、历史压缩接入 |
 | `tests/test_graph_e2e.py`、`tests/test_demo_chat.py` | 离线端到端、3 轮连续追问、演示脚本 |
+| `tests/test_backtest_graph_e2e.py` | 回测/因子 Agent 离线端到端：跳过检索、真实工具、摘要 Prompt、verify 通过 |
 | `tests/observe/test_trace.py` | Trace 表、会话、节点/工具 span、图链路与重试链路、CLI |
 | `tests/observe/test_usage.py` | LLM 用量表、费用计算、调用记录、按请求/节点聚合与 CLI |
 | `tests/observe/test_latency.py` | 端到端与节点级 P50/P95 聚合、统计窗口、异常耗时过滤与 CLI |
@@ -313,14 +341,15 @@ W7 结束时全量测试 1111 项通过；端到端与演示测试使用临时 D
   TTL 过期与容量淘汰联动清理 checkpointer，以及首页态 + 工作台态的纯文本聊天页，
   见 `docs/api.md`）；逐字 Token 流式、流式 Trace 接入与会话元数据持久化 /
   多用户隔离 / 分布式共享已记录为后续扩展任务；
-- **评测**：检索评测与端到端评测均已实现；端到端包含 20 题金标集、runner、LLM Judge、
+- **评测**：检索评测与端到端评测均已实现；端到端包含 23 题金标集（诊股/选股/公告/对比各 5 题 + 回测/因子 3 题）、runner、LLM Judge、
   质量/延迟/Token/幻觉率指标与报告（见 `app/eval/e2e/README.md` 与 `app/eval/e2e/reports/report.md`）；
 - **可观测**：Tool 审计日志走 `researchlens.tool_audit` logger；Trace 记录与工具审计
   持久化（RL-061）、Token/成本统计（RL-062，`logs.llm_usage`，单价由
   `LLM_INPUT_PRICE_PER_1M` / `LLM_OUTPUT_PRICE_PER_1M` 配置）以及 P95 延迟统计
   （RL-063，`app/observe/latency.py`，端到端与节点级 P50/P95）均已实现，见
   [observability.md](observability.md)；看板在后续 RL-064 实现；
-- **工具与检索**：因子回测、工具步骤依赖级联跳过、多年度趋势展开尚未实现；多公司对比已支持
+- **工具与检索**：因子计算、月度调仓因子回测（含收益/回撤/Sharpe 与沪深300基准）及 Agent 回测/因子问答已实现；
+  工具步骤依赖级联跳过、多年度趋势展开尚未实现；多公司对比已支持
   （参数解析按公司展开财务/指标步骤、检索按公司循环合并）；
 - **记忆**：会话内滚动摘要已实现；跨会话长期记忆（用户偏好/历史分析持久化）暂缓；
 - **安全**：`.env` 是唯一密钥位置，代码/文档/日志/测试不写入密钥。
