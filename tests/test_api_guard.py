@@ -29,7 +29,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app.api.chat import ChatRequest
+from app.api.admin import AdminCreateUserRequest, AdminUpdateUserRequest
+from app.api.auth import LoginRequest, RegisterRequest
+from app.api.chat import (
+    ChatRequest,
+    _format_payload_exception,
+    build_error_payload,
+)
 from app.api.guard import (
     Deadline,
     GuardError,
@@ -39,9 +45,11 @@ from app.api.guard import (
     RetryPolicy,
     guard_error_response,
     install_guard,
+    redact_sensitive_text,
     validate_question_text,
     validate_thread_id_text,
 )
+from app.api.sessions import SessionCreateRequest
 from app.config import Settings
 from app.main import create_app
 
@@ -239,6 +247,7 @@ def test_validate_question_text_rules():
     assert validate_question_text("第一行\n第二行\t列\r结束") == (
         "第一行\n第二行\t列\r结束"
     )
+    assert validate_question_text("营收 📈 分析") == "营收 📈 分析"
     assert validate_question_text("问" * MAX_QUESTION_LENGTH) == (
         "问" * MAX_QUESTION_LENGTH
     )
@@ -252,9 +261,68 @@ def test_validate_question_text_rules():
         "含\x00空字节",
         "含\x01控制符",
         "含\x7f DEL",
+        "含\u200b零宽空格",
+        "含\u202e双向覆盖",
+        "含\ufeffBOM",
+        "含\ue000私用区字符",
+        "含\u0085C1 控制符",
     ]:
         with pytest.raises(ValueError):
             validate_question_text(bad)
+
+
+def test_request_models_reject_unknown_fields():
+    """所有请求模型走字段白名单：未知字段在 Pydantic 校验阶段被拒绝。"""
+    with pytest.raises(ValidationError):
+        ChatRequest(question="问题", unexpected="x")
+    with pytest.raises(ValidationError):
+        SessionCreateRequest(title="会话", owner="admin")
+    with pytest.raises(ValidationError):
+        RegisterRequest(username="alice", password="secret1", is_admin=True)
+    with pytest.raises(ValidationError):
+        LoginRequest(username="alice", password="secret1", remember=True)
+    with pytest.raises(ValidationError):
+        AdminCreateUserRequest(
+            username="bob", password="secret1", role="superuser"
+        )
+    with pytest.raises(ValidationError):
+        AdminUpdateUserRequest(username="bob", is_admin=True)
+
+
+def test_redact_sensitive_text_masks_common_secret_forms():
+    """错误文本中的 sk 密钥、Bearer、api_key 赋值、JWT 等被脱敏。"""
+    fake_sk = "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+    fake_jwt = (
+        "eyJhbGciOiJIUzI1NiJ9."
+        + "eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+        + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    )
+    raw = (
+        f"上游失败：key={fake_sk}，Authorization: Bearer {fake_sk}，"
+        f"jwt={fake_jwt}，api_key={fake_sk}"
+    )
+
+    redacted = redact_sensitive_text(raw)
+
+    assert fake_sk not in redacted
+    assert fake_jwt not in redacted
+    assert "***" in redacted
+    assert redact_sensitive_text("正常错误：超时 10 秒") == "正常错误：超时 10 秒"
+    assert redact_sensitive_text(None) == ""  # type: ignore[arg-type]
+
+
+def test_error_payload_and_log_text_redact_secrets():
+    """SSE error payload 与日志错误格式化都不输出疑似密钥。"""
+    fake_sk = "sk-" + "Z9y8X7w6V5u4T3s2R1q0P9o8"
+    error = RuntimeError(f"LLM 调用失败 api_key={fake_sk}")
+
+    payload = build_error_payload("stream_error", error=error)
+    formatted = _format_payload_exception(error)
+
+    assert fake_sk not in payload["message"]
+    assert fake_sk not in formatted
+    assert "***" in payload["message"]
+    assert "***" in formatted
 
 
 def test_validate_thread_id_text_rules():
@@ -310,6 +378,18 @@ def test_chat_api_rejects_invalid_semantic_payload():
         json={"question": "含\x00空字节", "thread_id": "th-1"},
     )
     assert response_control.status_code == 422
+
+    response_invisible = client.post(
+        "/chat",
+        json={"question": "含\u200b零宽空格", "thread_id": "th-1"},
+    )
+    assert response_invisible.status_code == 422
+
+    response_extra = client.post(
+        "/chat",
+        json={"question": "合法问题", "thread_id": "th-1", "is_admin": True},
+    )
+    assert response_extra.status_code == 422
     assert graph.stream_calls == []
 
 

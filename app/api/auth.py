@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.guard import GuardError
 from app.storage.app_db import (
@@ -76,6 +76,7 @@ class RegisterRequest(BaseModel):
 
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128)
+    model_config = ConfigDict(extra="forbid")
 
 
 class LoginRequest(BaseModel):
@@ -83,6 +84,7 @@ class LoginRequest(BaseModel):
 
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128)
+    model_config = ConfigDict(extra="forbid")
 
     @field_validator("username")
     @classmethod

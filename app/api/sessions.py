@@ -37,7 +37,7 @@ from langchain_core.messages import (
     SystemMessage,
     ToolMessage,
 )
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.auth import UserResponse, get_current_user
 from app.api.guard import (
@@ -277,6 +277,7 @@ class SessionCreateRequest(BaseModel):
     """
 
     title: str | None = None
+    model_config = ConfigDict(extra="forbid")
 
     @field_validator("title")
     @classmethod

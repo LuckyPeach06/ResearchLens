@@ -52,7 +52,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.api.auth import UserResponse, get_current_user
 from app.api.guard import (
@@ -61,6 +61,7 @@ from app.api.guard import (
     MAX_THREAD_ID_LENGTH,
     Deadline,
     RetryPolicy,
+    redact_sensitive_text,
     validate_question_text,
     validate_thread_id_text,
 )
@@ -136,6 +137,7 @@ class ChatRequest(BaseModel):
         min_length=1,
         max_length=MAX_THREAD_ID_LENGTH,
     )
+    model_config = ConfigDict(extra="forbid")
 
     @field_validator("question")
     @classmethod
@@ -451,6 +453,7 @@ def build_error_payload(
             text = ""
     else:
         text = str(message).strip()
+    text = redact_sensitive_text(text)
     return {
         "status": "error",
         "code": code,
@@ -492,8 +495,9 @@ def _get_chat_settings(request: Request) -> Settings:
 
 
 def _format_payload_exception(exc: BaseException) -> str:
-    """把图执行异常转换为单行错误文本（不含 traceback，截断长度）。"""
+    """把图执行异常转换为单行错误文本（不含 traceback，截断并脱敏）。"""
     text = str(exc).strip() or type(exc).__name__
+    text = redact_sensitive_text(text)
     return _truncate_text(text, MAX_ERROR_MESSAGE_LENGTH)
 
 

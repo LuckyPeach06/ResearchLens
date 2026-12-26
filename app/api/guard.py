@@ -31,6 +31,7 @@ import math
 import re
 import threading
 import time
+import unicodedata
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -53,12 +54,65 @@ THREAD_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 # 允许出现在问题里的空白控制字符；NUL 与其他 C0 控制字符会被拒绝。
 _ALLOWED_CONTROL_CHARS = frozenset({"\t", "\n", "\r"})
 
+# 禁止出现在用户问题里的不可见 Unicode 字符类别：
+# - Cf：格式字符（零宽空格、BOM、双向覆盖控制符等，可能用于隐藏注入内容）；
+# - Cs：代理项；Co：私用区字符。这些字符对正常投研问题没有意义。
+FORBIDDEN_UNICODE_CATEGORIES = frozenset({"Cf", "Cs", "Co"})
+
+# 错误信息/日志脱敏使用的密钥形态正则；只保留高置信度模式，
+# 避免误伤普通错误文本。替换时统一用 *** 掩盖，不保留完整密钥。
+_REDACT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "private_key",
+        re.compile(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?"
+            r"-----END [A-Z ]*PRIVATE KEY-----",
+            re.DOTALL,
+        ),
+    ),
+    (
+        "bearer",
+        re.compile(
+            r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"
+        ),
+    ),
+    (
+        "sk_key",
+        re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}"),
+    ),
+    (
+        "jwt",
+        re.compile(
+            r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}"
+            r"\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+        ),
+    ),
+    (
+        "aws_key",
+        re.compile(r"(?<![A-Z0-9])AKIA[0-9A-Z]{16}(?![A-Z0-9])"),
+    ),
+    (
+        "github_token",
+        re.compile(r"(?<![A-Za-z0-9])ghp_[A-Za-z0-9]{20,}"),
+    ),
+    (
+        "key_value",
+        re.compile(
+            r"(?i)\b(api[_-]?key|token|secret|password|passwd)"
+            r"\s*[:=]\s*[\"']?"
+            r"([A-Za-z0-9._~+/=-]{6,})"
+            r"[\"']?"
+        ),
+    ),
+)
+
 # 限流按 key 维护滑动窗口；每处理这么多次检查才顺带清理一次空 key，降低开销。
 _CLEANUP_INTERVAL = 256
 
 __all__ = [
     "ChatGuardMiddleware",
     "Deadline",
+    "FORBIDDEN_UNICODE_CATEGORIES",
     "GuardError",
     "MAX_QUESTION_LENGTH",
     "MAX_THREAD_ID_LENGTH",
@@ -69,6 +123,7 @@ __all__ = [
     "guard_error_response",
     "guard_exception_handler",
     "install_guard",
+    "redact_sensitive_text",
     "validate_question_text",
     "validate_thread_id_text",
 ]
@@ -96,7 +151,8 @@ def validate_question_text(value: object) -> str:
     ----
     ValueError
         不是字符串、去除空白后为空、超过 ``MAX_QUESTION_LENGTH`` 字符，
-        或包含 NUL / 非法控制字符（允许 ``\\t``、``\\n``、``\\r``）时抛出。
+        包含非法控制字符（允许 ``\\t``、``\\n``、``\\r``），或包含零宽空格、
+        双向控制符等不可见 Unicode 格式字符时抛出。
     """
     if not isinstance(value, str):
         raise ValueError("question 必须是字符串")
@@ -108,13 +164,13 @@ def validate_question_text(value: object) -> str:
             f"question 长度不能超过 {MAX_QUESTION_LENGTH} 字符"
         )
     for char in stripped:
-        code = ord(char)
-        if (
-            code == 0
-            or code == 127
-            or (code < 32 and char not in _ALLOWED_CONTROL_CHARS)
-        ):
+        if char in _ALLOWED_CONTROL_CHARS:
+            continue
+        category = unicodedata.category(char)
+        if category == "Cc":
             raise ValueError("question 包含非法控制字符")
+        if category in FORBIDDEN_UNICODE_CATEGORIES:
+            raise ValueError("question 包含非法不可见字符")
     return stripped
 
 
@@ -151,6 +207,41 @@ def validate_thread_id_text(value: object) -> str | None:
     if not THREAD_ID_PATTERN.fullmatch(stripped):
         raise ValueError("thread_id 只能包含字母、数字、下划线和连字符")
     return stripped
+
+
+def redact_sensitive_text(text: str) -> str:
+    """脱敏文本中的疑似密钥/令牌，避免出现在日志或错误响应中。
+
+    参数
+    ----
+    text:
+        任意文本；非字符串时返回空字符串。
+
+    返回
+    ----
+    str
+        将常见密钥形态替换为 ``***`` 后的文本；普通文本保持不变。
+
+    说明
+    ----
+    覆盖 PEM 私钥块、Bearer token、``sk-...``、JWT、AWS Access Key、
+    GitHub token 以及 ``api_key=...`` / ``token=...`` / ``password=...``
+    这类键值赋值。该函数是防御性兜底，不依赖已知配置密钥，也不回显
+    原始密钥内容。
+    """
+    if not isinstance(text, str) or not text:
+        return text if isinstance(text, str) else ""
+
+    redacted = text
+    for kind, pattern in _REDACT_PATTERNS:
+        if kind == "key_value":
+            redacted = pattern.sub(
+                lambda match: f"{match.group(1)}=***",
+                redacted,
+            )
+        else:
+            redacted = pattern.sub("***", redacted)
+    return redacted
 
 
 # ---------------------------------------------------------------------------

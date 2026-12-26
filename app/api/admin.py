@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.auth import UserResponse, get_app_db_path, get_current_user
 from app.api.guard import GuardError
@@ -43,6 +43,7 @@ class AdminCreateUserRequest(BaseModel):
 
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128)
+    model_config = ConfigDict(extra="forbid")
 
 
 class AdminUpdateUserRequest(BaseModel):
@@ -50,6 +51,7 @@ class AdminUpdateUserRequest(BaseModel):
 
     username: str | None = Field(default=None, max_length=64)
     password: str | None = Field(default=None, max_length=128)
+    model_config = ConfigDict(extra="forbid")
 
 
 def get_current_admin(
