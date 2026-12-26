@@ -5,9 +5,11 @@
 1. **范围与合规前置判定**：
    - ``restricted``：索要买卖建议、目标价、涨跌预测、荐股、内幕消息等
      合规红线，任何轮次（首轮 / 续聊）都最高优先级拦截；
-   - ``chitchat``：短问候、感谢、告别、能力询问，直接固定欢迎语；
+   - ``chitchat``：短问候、感谢、告别、能力询问（含拼音/英文问候），
+     直接固定欢迎语；
    - ``out_of_scope``：明确与 A 股投研无关的请求（天气、写代码、写诗、
-     翻译等），直接固定非投研提示；
+     翻译等），以及无投研信号的纯字母/数字短输入（如拼音乱码、测试串），
+     直接固定非投研提示；
    - 命中以上任一规则时直接返回标签，不进入检索 / 工具 / 生成 / 校验；
 2. **投研意图分类**：
    - 规则命中时输出 ``fact / compare / analyze / screen / backtest`` 之一；
@@ -170,6 +172,20 @@ _CHITCHAT_WORDS = frozenset(
         "hi",
         "hello",
         "hey",
+        "nihao",
+        "ninhao",
+        "haode",
+        "zaoshanghao",
+        "shangwuhao",
+        "zhongwuhao",
+        "xiawuhao",
+        "wanshanghao",
+        "wanan",
+        "xiexie",
+        "ganxie",
+        "duoxie",
+        "zaijian",
+        "baibai",
         "你好",
         "您好",
         "嗨",
@@ -197,13 +213,20 @@ _CHITCHAT_WORDS = frozenset(
     }
 )
 
-# 常见问候/客套词 + 语气词后缀，例如“你好呀”“谢谢啦”。
+# 常见问候/客套词 + 语气词后缀，例如“你好呀”“nihao ya”“谢谢啦”。
 _CHITCHAT_PATTERN = re.compile(
-    r"^(hi|hello|hey|你好|您好|嗨|哈喽|早上好|上午好|中午好|下午好|晚上好|"
+    r"^(hi|hello|hey|nihao|ninhao|haode|zaoshanghao|shangwuhao|zhongwuhao|"
+    r"xiawuhao|wanshanghao|wanan|xiexie|ganxie|duoxie|zaijian|baibai|"
+    r"你好|您好|嗨|哈喽|早上好|上午好|中午好|下午好|晚上好|"
     r"在吗|在不在|谢谢|谢谢你|感谢|多谢|好的|好|嗯|嗯嗯|ok|okay|bye|拜拜|再见)"
-    r"(呀|啊|哦|呢|吗|哈|啦)?$",
+    r"(呀|啊|哦|呢|吗|哈|啦|ya|a|ne|ma|ha|la)?$",
     re.IGNORECASE,
 )
+
+# 无投研信号的纯字母/数字短输入：如拼音乱码、键盘测试串、hello123。
+# 仅由字母与数字组成且去掉标点后长度不超过 20，不含 6 位股票代码或投研关键词。
+_LOW_SIGNAL_SHORT_INPUT_PATTERN = re.compile(r"^[a-z0-9]+$")
+_LOW_SIGNAL_SHORT_INPUT_MAX_LENGTH = 20
 
 # 能力询问短语：短句内包含即可判定为寒暄类。
 _CHITCHAT_ABILITY_PHRASES = (
@@ -374,6 +397,21 @@ def _is_off_topic(question: str) -> bool:
     return any(keyword in lowered for keyword in _OFF_TOPIC_KEYWORDS)
 
 
+def _is_low_signal_short_input(question: str) -> bool:
+    """是否属于无投研信号的纯字母/数字短输入（如 nihao、asdfgh、hello123）。
+
+    去掉标点与空白后只包含 ASCII 字母/数字且长度不超过 20，同时不含
+    6 位股票代码或任一投研关键词时判定为 True，作为 out_of_scope 拦截，
+    避免无意义输入进入投研检索链路并产生假参考文献。
+    """
+    cleaned = _strip_for_match(question)
+    if not cleaned or len(cleaned) > _LOW_SIGNAL_SHORT_INPUT_MAX_LENGTH:
+        return False
+    if _has_research_signal(question):
+        return False
+    return bool(_LOW_SIGNAL_SHORT_INPUT_PATTERN.fullmatch(cleaned))
+
+
 def _by_rule(question: str) -> str | None:
     """使用确定性规则判断问题范围/意图。
 
@@ -392,8 +430,8 @@ def _by_rule(question: str) -> str | None:
     规则优先级：
 
     1. ``restricted``（合规红线，任何轮次最高优先）；
-    2. ``chitchat``（短寒暄/客套/能力询问）；
-    3. ``out_of_scope``（高置信度非投研关键词）；
+    2. ``chitchat``（短寒暄/客套/能力询问，含拼音问候）；
+    3. ``out_of_scope``（高置信度非投研关键词，或无投研信号的纯字母/数字短输入）；
     4. 投研规则：``backtest → compare → screen → analyze → fact``；
     5. 未命中返回 None，由 LLM 结合上下文兜底分类。
     """
@@ -403,7 +441,7 @@ def _by_rule(question: str) -> str | None:
     if _is_chitchat(question):
         return "chitchat"
 
-    if _is_off_topic(question):
+    if _is_off_topic(question) or _is_low_signal_short_input(question):
         return "out_of_scope"
 
     lowered = question.lower()

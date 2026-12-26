@@ -8,10 +8,11 @@ dense + BM25 召回、RRF 融合与 Rerank 重排），并把结果整理为下�
 2. 仅在 ``time_scope.years`` 为单一明确年份时，将该年份下推为检索过滤条件；
 3. 多公司问题（``codes`` 含多个代码）时按公司循环调用检索并按片段去重合并；
    单公司或无 ``codes`` 时维持原有单次检索；
-4. 检索非空时，``docs`` 原样透传工具返回的片段，``citations`` 按
-   ``(doc_id, page)`` 去重并保留首次出现顺序，只保留引用定位字段；
-5. 问题缺失/空白或检索为空时，不伪造占位文档，而是返回空的
-   ``docs / citations`` 并在 ``notices`` 中写入提示。
+4. 检索非空时，``docs`` 保留工具返回的片段（过滤 Rerank 分数低于
+   ``MIN_RERANK_SCORE`` 的低相关片段），``citations`` 按 ``(doc_id, page)``
+   去重并保留首次出现顺序，只保留引用定位字段；
+5. 问题缺失/空白、检索为空或全部片段低于相关性阈值时，不伪造占位文档，
+   而是返回空的 ``docs / citations`` 并在 ``notices`` 中写入提示。
 
 本节点只返回增量状态，不修改传入的 state，也不执行工具调用以外的
 数据处理；工具层抛出的异常原样向上传递，由后续重试/降级机制处理。
@@ -28,6 +29,11 @@ from app.tools.disclosures import search_disclosures
 # 单次检索返回的片段数量，与 search_disclosures 的默认值保持一致。
 DEFAULT_TOP_K = 5
 
+# 最终 Rerank 分数最低阈值：低于该分数的片段视为低相关并丢弃，避免
+# 无意义输入（乱码/寒暄等）也拿到 top-k 片段并生成假参考文献。
+# 正常投研问题实测分数在 0.16 以上，乱码类问题低于 0.05。
+MIN_RERANK_SCORE = 0.10
+
 # 问题缺失、非字符串或全空白时的提示文案。
 MISSING_QUESTION_NOTICE = "缺少有效的用户问题，未执行公告/年报检索。"
 
@@ -40,6 +46,7 @@ EMPTY_RESULTS_NOTICE = (
 __all__ = [
     "DEFAULT_TOP_K",
     "EMPTY_RESULTS_NOTICE",
+    "MIN_RERANK_SCORE",
     "MISSING_QUESTION_NOTICE",
     "retrieve",
 ]
@@ -186,6 +193,38 @@ def _merge_multi_code_results(
     return merged
 
 
+def _filter_relevant_results(
+    results: list[dict[str, Any]],
+    min_score: float = MIN_RERANK_SCORE,
+) -> list[dict[str, Any]]:
+    """过滤 Rerank 分数低于阈值的片段。
+
+    参数
+    ----
+    results:
+        ``search_disclosures`` 返回的片段列表。
+    min_score:
+        最低 Rerank 分数阈值；缺失或非数值的 score 无法判断相关性时保留
+        （兼容旧数据与测试桩）。
+
+    返回
+    ----
+    list[dict[str, Any]]
+        保留分数 >= 阈值的片段，顺序不变。
+    """
+    filtered: list[dict[str, Any]] = []
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        score = item.get("score")
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            filtered.append(item)
+            continue
+        if float(score) >= min_score:
+            filtered.append(item)
+    return filtered
+
+
 def retrieve(state: ResearchState) -> dict[str, Any]:
     """执行公告/年报混合检索并写入 docs、citations 或提示。
 
@@ -266,7 +305,9 @@ def retrieve(state: ResearchState) -> dict[str, Any]:
             top_k=DEFAULT_TOP_K,
         )
 
-    # 4. 检索为空：返回空列表和提示，不写入伪造文档。
+    # 4. 过滤低相关片段；检索为空或全部低于阈值：返回空列表和提示，
+    #    不写入伪造文档，避免无意义问题生成假参考文献。
+    results = _filter_relevant_results(results)
     if not results:
         return {
             "docs": [],
@@ -274,7 +315,7 @@ def retrieve(state: ResearchState) -> dict[str, Any]:
             "notices": [EMPTY_RESULTS_NOTICE],
         }
 
-    # 5. 检索成功：docs 原样透传，citations 去重后只保留引用定位字段。
+    # 5. 检索成功：docs 保留过滤后的片段，citations 去重后只保留引用定位字段。
     return {
         "docs": results,
         "citations": _build_citations(results),

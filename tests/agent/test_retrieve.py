@@ -413,6 +413,63 @@ def test_retrieve_node_writes_state_readable_by_downstream_node(monkeypatch):
     assert result["answer"] == "下游节点已读取检索结果"
 
 
+def test_retrieve_filters_low_score_results(monkeypatch):
+    """低于 Rerank 阈值的片段被丢弃，仅保留相关片段生成 citations。"""
+    docs = [
+        _make_doc("doc-high", 1, score=0.35),
+        _make_doc("doc-low", 2, score=0.05),
+        _make_doc("doc-edge", 3, score=0.10),
+    ]
+    monkeypatch.setattr(
+        retrieve_module,
+        "search_disclosures",
+        lambda **kwargs: docs,
+    )
+
+    result = retrieve({"question": "中国神华 ROE 多少？"})
+
+    assert [doc["doc_id"] for doc in result["docs"]] == ["doc-high", "doc-edge"]
+    assert [item["doc_id"] for item in result["citations"]] == [
+        "doc-high",
+        "doc-edge",
+    ]
+    assert "notices" not in result
+
+
+def test_retrieve_all_low_score_returns_empty_and_notice(monkeypatch):
+    """全部片段低于阈值时视为无有效证据：docs/citations 为空并给出提示。"""
+    docs = [_make_doc("doc-low-1", 1, score=0.01), _make_doc("doc-low-2", 2, score=0.0)]
+    monkeypatch.setattr(
+        retrieve_module,
+        "search_disclosures",
+        lambda **kwargs: docs,
+    )
+
+    result = retrieve({"question": "阿巴阿巴"})
+
+    assert result == {
+        "docs": [],
+        "citations": [],
+        "notices": [EMPTY_RESULTS_NOTICE],
+    }
+
+
+def test_retrieve_keeps_docs_without_score(monkeypatch):
+    """缺少数值 score 的片段无法判断相关性时保留（兼容旧数据/测试桩）。"""
+    doc = _make_doc("doc-legacy", 6)
+    doc.pop("score")
+    monkeypatch.setattr(
+        retrieve_module,
+        "search_disclosures",
+        lambda **kwargs: [doc],
+    )
+
+    result = retrieve({"question": "中国神华 2025 年营收多少？"})
+
+    assert result["docs"] == [doc]
+    assert len(result["citations"]) == 1
+
+
 def test_retrieve_node_merges_empty_notice_into_graph_state(monkeypatch):
     """检索为空时 notices 会合并进共享状态并被下游节点读取。"""
     monkeypatch.setattr(

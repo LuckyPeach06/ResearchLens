@@ -199,6 +199,45 @@ def test_router_chitchat_rule_returns_chitchat(monkeypatch, question):
 
 @pytest.mark.parametrize(
     "question",
+    ["nihao", "NiHao!", "nihaoya", "xiexie", "zaijian", "wanan", "ninhao"],
+)
+def test_router_pinyin_greetings_are_chitchat(monkeypatch, question):
+    """拼音问候/客套命中 chitchat，不进入投研检索链路。"""
+    _block_llm(monkeypatch)
+
+    assert router({"question": question}) == {"intent": "chitchat"}
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["asdfgh", "qwerty", "hello123", "what is this", "abc", "2025"],
+)
+def test_router_low_signal_short_input_is_out_of_scope(monkeypatch, question):
+    """无投研信号的纯字母/数字短输入按非投研拦截，不调用 LLM。"""
+    _block_llm(monkeypatch)
+
+    assert router({"question": question}) == {"intent": "out_of_scope"}
+
+
+@pytest.mark.parametrize(
+    ("question", "label"),
+    [("maotai ROE", "analyze"), ("600519", "fact"), ("ROE 是什么", "fact")],
+)
+def test_router_does_not_block_inputs_with_research_signal(
+    monkeypatch, question, label
+):
+    """含投研关键词或 6 位代码的输入不会被低信号规则误拦，仍走 LLM 兜底。"""
+    monkeypatch.setattr(
+        router_module,
+        "invoke_llm",
+        lambda prompt: _response(label),
+    )
+
+    assert router({"question": question}) == {"intent": label}
+
+
+@pytest.mark.parametrize(
+    "question",
     ["今天天气怎么样", "帮我写一段 Python 代码", "帮我写一首诗", "翻译一下这段英文", "讲个笑话"],
 )
 def test_router_off_topic_rule_returns_out_of_scope(monkeypatch, question):
