@@ -257,3 +257,72 @@ def test_graph_followup_llm_misclassification_does_not_reject(monkeypatch):
     assert second["direct_reply"] is False
     assert second["answer"] == "这是研究回答"
     assert counts["retrieve"] == 2
+
+
+# ---------------------------------------------------------------------------
+# 长期记忆显式指令分支
+# ---------------------------------------------------------------------------
+
+def test_route_after_prepare_turn_and_memory_command_direct_reply():
+    """有记忆指令回复时直接走 direct_reply，并清空标记避免下轮误走。"""
+    from app.agent.graph import route_after_prepare_turn
+
+    assert route_after_prepare_turn({}) == "router"
+    assert route_after_prepare_turn({"memory_command_reply": "  "}) == "router"
+    assert route_after_prepare_turn({"memory_command_reply": 123}) == "router"
+    assert (
+        route_after_prepare_turn({"memory_command_reply": "已记住偏好（输出格式）：回答简洁。"})
+        == "direct_reply"
+    )
+
+    result = direct_reply(
+        {
+            "intent": "fact",
+            "memory_command_reply": "  已记住偏好（输出格式）：回答简洁。  ",
+        }
+    )
+    assert result["answer"] == "已记住偏好（输出格式）：回答简洁。"
+    assert result["direct_reply"] is True
+    assert result["memory_command_reply"] == ""
+    messages = result["messages"]
+    assert len(messages) == 1
+    assert isinstance(messages[0], AIMessage)
+    assert messages[0].content == result["answer"]
+
+
+def test_graph_memory_command_skips_router_and_research_nodes(monkeypatch):
+    """memory_command_reply 非空时图只经过 prepare_turn → direct_reply → END。"""
+    from app.agent.graph import route_after_prepare_turn  # noqa: F401
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise AssertionError("长期记忆指令不应执行投研节点或调用 LLM")
+
+    for name in (
+        "router",
+        "plan_node",
+        "parse_params",
+        "retrieve_node",
+        "act_node",
+        "answer_node",
+        "verify_node",
+    ):
+        monkeypatch.setattr(graph_module, name, fail)
+
+    graph = build_graph()
+    config = {"configurable": {"thread_id": "memory-command"}}
+    result = graph.invoke(
+        {
+            "question": "记住：回答简洁",
+            "memory_command_reply": "已记住偏好（输出格式）：回答简洁。",
+        },
+        config=config,
+    )
+
+    assert result["answer"] == "已记住偏好（输出格式）：回答简洁。"
+    assert result["direct_reply"] is True
+    assert result["memory_command_reply"] == ""
+    contents = [getattr(message, "content", "") for message in result["messages"]]
+    assert "记住：回答简洁" in contents
+    assert "已记住偏好（输出格式）：回答简洁。" in contents
+    assert result["docs"] == []
+    assert result["tool_results"] == []

@@ -68,6 +68,11 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.agent.long_term_memory import (
+    execute_memory_command,
+    extract_analysis_memory,
+    format_long_term_memory,
+)
 from app.agent.streaming import (
     STREAM_EVENT_DELTA,
     STREAM_EVENT_RESET,
@@ -514,6 +519,114 @@ def _get_chat_settings(request: Request) -> Settings:
 # ---------------------------------------------------------------------------
 
 
+def load_long_term_memory_context(
+    memory_store: Any | None,
+    user_id: str | None,
+) -> str:
+    """尽力加载当前用户的长期记忆上下文文本。
+
+    参数
+    ----
+    memory_store:
+        ``SqliteMemoryStore`` 或具备 ``list_memories`` 方法的存储对象；
+        为 None 时直接返回空字符串。
+    user_id:
+        当前登录用户 ID；缺失或空白时返回空字符串。
+
+    返回
+    ----
+    str
+        由偏好与历史分析摘要格式化得到的上下文；没有记忆时为空字符串。
+
+    说明
+    ----
+    长期记忆是旁路能力：读取/格式化异常只记录 warning 并返回空字符串，
+    不能阻断本轮问答。
+    """
+    if memory_store is None or not isinstance(user_id, str) or not user_id.strip():
+        return ""
+    try:
+        preferences = memory_store.list_memories(
+            user_id,
+            kind="preference",
+        )
+        analysis = memory_store.list_memories(
+            user_id,
+            kind="analysis",
+        )
+        return format_long_term_memory(preferences, analysis)
+    except Exception as exc:  # noqa: BLE001 - 记忆读取失败不阻断问答
+        logger.warning(
+            "读取长期记忆上下文失败（user_id=%s）：%s: %s",
+            user_id,
+            type(exc).__name__,
+            exc,
+        )
+        return ""
+
+
+def save_analysis_memory_best_effort(
+    memory_store: Any | None,
+    user_id: str | None,
+    session_id: str,
+    state: Mapping[str, Any] | None,
+) -> bool:
+    """尽力把本轮成功分析摘要写入长期记忆。
+
+    参数
+    ----
+    memory_store:
+        长期记忆存储对象；为 None 时直接返回 False。
+    user_id:
+        当前登录用户 ID。
+    session_id:
+        来源会话 ID（thread_id）。
+    state:
+        图最终状态；由 ``extract_analysis_memory`` 判断是否满足保存条件
+        （verify 通过、非固定回复、结论正文非空）。
+
+    返回
+    ----
+    bool
+        实际写入成功返回 True；不满足条件、未启用或异常时返回 False。
+
+    说明
+    ----
+    写入失败只记录 warning，不影响已经生成的答案与 SSE 事件流程。
+    """
+    if (
+        memory_store is None
+        or not isinstance(user_id, str)
+        or not user_id.strip()
+        or not isinstance(state, Mapping)
+    ):
+        return False
+    try:
+        memory = extract_analysis_memory(state)
+        if memory is None:
+            return False
+        memory_store.save_analysis(
+            user_id,
+            code=memory.get("code"),
+            company_name=memory.get("company_name"),
+            period=memory.get("period"),
+            question=memory.get("question"),
+            conclusion=memory.get("conclusion"),
+            citations=memory.get("citations") or [],
+            trace_id=memory.get("trace_id"),
+            session_id=session_id,
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001 - 记忆写入失败不阻断回答
+        logger.warning(
+            "保存长期分析记忆失败（user_id=%s）：%s: %s",
+            user_id,
+            type(exc).__name__,
+            exc,
+        )
+        return False
+
+
 def _format_payload_exception(exc: BaseException) -> str:
     """把图执行异常转换为单行错误文本（不含 traceback，截断并脱敏）。"""
     text = str(exc).strip() or type(exc).__name__
@@ -531,6 +644,9 @@ async def _stream_chat_events(
     heartbeat_seconds: float,
     retry_policy: RetryPolicy | None = None,
     session_store: SessionStore | None = None,
+    user_id: str | None = None,
+    memory_store: Any | None = None,
+    memory_command_reply: str = "",
 ) -> AsyncIterator[str]:
     """执行工作流并异步产出 SSE 文本块。
 
@@ -557,6 +673,13 @@ async def _stream_chat_events(
         - 续聊首轮若 checkpointer 无历史，从 ``state_json`` 恢复跨轮上下文
           （进程重启后仍可接着聊）；
         - 每轮结束/异常/停止时把最终状态快照写回 ``state_json``。
+    user_id:
+        当前登录用户 ID；用于按用户加载长期记忆上下文与保存分析摘要。
+    memory_store:
+        可选长期记忆存储；为 None 时不加载/不保存长期记忆。
+    memory_command_reply:
+        显式长期记忆指令的执行回复；非空时作为图输入
+        ``memory_command_reply``，图会跳过 router 直接返回固定回复。
 
     生成
     ----
@@ -650,8 +773,18 @@ async def _stream_chat_events(
                     )
 
             def build_stream_input() -> dict[str, Any]:
-                """构造 graph.stream 输入：必要时从 SQLite 快照恢复上下文。"""
-                payload: dict[str, Any] = {"question": question}
+                """构造 graph.stream 输入：长期记忆上下文、指令回复与历史恢复。"""
+                # 长期记忆上下文每轮重新读取（含本轮显式指令写入后的最新偏好）；
+                # memory_store 为 None（未启用）时写入空字符串，避免同线程上一轮
+                # 的长期记忆残留在状态中。
+                payload: dict[str, Any] = {
+                    "question": question,
+                    "long_term_memory": load_long_term_memory_context(
+                        memory_store,
+                        user_id,
+                    ),
+                    "memory_command_reply": memory_command_reply or "",
+                }
                 if session_store is None:
                     return payload
                 persisted = session_store.load_state(thread_id)
@@ -756,6 +889,13 @@ async def _stream_chat_events(
                         state = {}
                     # 先把最终状态落盘，再发送 answer/done，保证立即刷新或重启可见。
                     persist_state(state)
+                    # 本轮成功且通过校验时保存分析摘要到长期记忆（旁路，失败不影响回答）。
+                    save_analysis_memory_best_effort(
+                        memory_store,
+                        user_id,
+                        thread_id,
+                        state,
+                    )
                     enqueue(
                         format_sse_event(
                             "answer",
@@ -919,7 +1059,11 @@ async def chat_stream(
     - 流式 worker 在续聊首轮自动从 SQLite 快照恢复跨轮上下文，并在每轮
       结束/异常/停止时保存最新状态，重启后历史仍然保留；
     - 会话存储未安装（独立使用路由的测试场景）时跳过会话记录与持久化，
-      其余流程保持不变。
+      其余流程保持不变；
+    - 启用长期记忆时，在进入流式响应对显式“记住/忘记/清空记忆”指令执行
+      记忆操作：指令结果文案作为 ``memory_command_reply`` 传入图输入，由
+      ``route_after_prepare_turn`` 直接送到 ``direct_reply`` 返回并记入会话；
+      记忆操作异常只记录 warning 并返回失败提示，不影响其他请求流程。
     """
     chat_settings = _get_chat_settings(request)
     graph = get_graph(request)
@@ -938,6 +1082,33 @@ async def chat_stream(
                 "session_not_found",
                 "会话不存在或已过期",
             ) from exc
+
+    # 长期记忆显式指令：命中时执行存储操作并把固定回复送入图，图内直接
+    # 返回 direct_reply 并写入会话历史/checkpointer；非指令问题返回 None。
+    memory_store: Any | None = None
+    memory_command_reply = ""
+    if getattr(chat_settings, "memory_enabled", True):
+        candidate_store = getattr(request.app.state, "memory_store", None)
+        if candidate_store is not None:
+            memory_store = candidate_store
+            try:
+                command_result = execute_memory_command(
+                    memory_store,
+                    user.user_id,
+                    payload.question,
+                )
+            except Exception as exc:  # noqa: BLE001 - 记忆失败不阻断接口
+                logger.warning(
+                    "执行长期记忆指令失败（user_id=%s）：%s: %s",
+                    user.user_id,
+                    type(exc).__name__,
+                    exc,
+                )
+                memory_command_reply = "长期记忆操作失败，请稍后重试。"
+            else:
+                if command_result is not None and command_result.handled:
+                    memory_command_reply = command_result.reply
+
     retry_policy = RetryPolicy(
         max_retries=getattr(chat_settings, "api_max_retries", 0),
         backoff_seconds=getattr(
@@ -957,6 +1128,9 @@ async def chat_stream(
             heartbeat_seconds=chat_settings.chat_heartbeat_seconds,
             retry_policy=retry_policy,
             session_store=session_store,
+            user_id=user.user_id,
+            memory_store=memory_store,
+            memory_command_reply=memory_command_reply,
         ),
         media_type=SSE_MEDIA_TYPE,
         headers=dict(SSE_HEADERS),

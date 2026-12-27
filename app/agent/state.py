@@ -220,6 +220,18 @@ class ResearchState(TypedDict, total=False):
     # 命中规则、是否使用 LLM 与是否缓存命中；每轮由 prepare_turn 重置。
     query_rewrite: dict[str, Any]
 
+    # 写：/chat worker 每轮从长期记忆库加载后写入图输入
+    # 读：compose（渲染 Prompt 的 long_term_memory 变量）
+    # 跨会话长期记忆上下文（用户偏好 + 历史分析摘要）；仅作偏好与上下文，
+    # 不得作为本轮数字/事实/引用证据。无记忆或未启用时为空字符串。
+    long_term_memory: str
+
+    # 写：/chat 路由执行显式记忆指令后写入图输入
+    # 读：route_after_prepare_turn、direct_reply、API payload
+    # 显式“记住/忘记/清空记忆”指令的固定回复文案；非空时图跳过 router
+    # 直接进入 direct_reply，处理完成后由 direct_reply 清空。
+    memory_command_reply: str
+
     # 写：router
     # 读：planner、graph 条件路由、direct_reply、API/前端
     # 范围/意图分类结果：投研意图 fact / compare / analyze / screen / backtest，

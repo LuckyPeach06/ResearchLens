@@ -1,9 +1,11 @@
 """LangGraph 工作流图：真实节点链路、checkpointer 短期记忆与重试闭环。
 
-当前流程：prepare_turn → router →（范围/合规判定分支）
-- 投研意图：router → plan → parse_params →（按计划条件：包含 retrieve 步骤
-  时进入 retrieve，回测/因子计划跳过检索直接进入 act）→ act →
-  answer（compose）→ verify（数字回查 + 引用校验）；
+当前流程：prepare_turn →（显式长期记忆指令分支）
+- 长期记忆指令（``memory_command_reply`` 非空）：prepare_turn → direct_reply
+  （固定回复，写入会话历史）→ END，不进入 router / 检索 / 工具 / 校验；
+- 投研意图：prepare_turn → router → plan → parse_params →（按计划条件：
+  包含 retrieve 步骤时进入 retrieve，回测/因子计划跳过检索直接进入 act）→
+  act → answer（compose）→ verify（数字回查 + 引用校验）；
 - 范围/合规意图（chitchat / out_of_scope / restricted）：
   router → direct_reply（固定回复）→ END，不检索、不调工具、不校验。
 
@@ -94,6 +96,7 @@ __all__ = [
     "prepare_turn",
     "retrieve_node",
     "route_after_parse_params",
+    "route_after_prepare_turn",
     "route_after_router",
     "route_after_verify",
     "route_retry_target",
@@ -224,6 +227,30 @@ def prepare_retry(state: ResearchState) -> dict[str, Any]:
     else:
         update["tool_results"] = Overwrite([])
     return update
+
+
+def route_after_prepare_turn(state: ResearchState) -> str:
+    """prepare_turn 之后的条件路由函数（纯函数，只读状态）。
+
+    参数
+    ----
+    state:
+        工作流共享状态，读取 ``memory_command_reply``。
+
+    返回
+    ----
+    str
+        路由 key：
+
+        - ``"direct_reply"``：``memory_command_reply`` 为非空字符串，说明
+          ``/chat`` 路由已执行显式“记住/忘记/清空长期记忆”指令，本轮直接
+          走固定回复并结束，不再进入 router / 检索 / 工具 / 校验；
+        - ``"router"``：正常投研/范围分类流程，节点顺序与改造前保持一致。
+    """
+    reply = state.get("memory_command_reply")
+    if isinstance(reply, str) and reply.strip():
+        return "direct_reply"
+    return "router"
 
 
 def route_after_router(state: ResearchState) -> str:
@@ -398,7 +425,14 @@ def build_graph(
             graph.add_node(node_name, node_function)
 
     graph.add_edge(START, "prepare_turn")
-    graph.add_edge("prepare_turn", "router")
+    graph.add_conditional_edges(
+        "prepare_turn",
+        route_after_prepare_turn,
+        {
+            "direct_reply": "direct_reply",
+            "router": "router",
+        },
+    )
     graph.add_conditional_edges(
         "router",
         route_after_router,

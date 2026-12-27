@@ -1,4 +1,4 @@
-"""范围/合规类问题的固定回复节点。
+"""范围/合规类问题与显式长期记忆指令的固定回复节点。
 
 当 ``router`` 判定问题属于以下三类之一时，图不会进入
 ``plan → parse_params → retrieve → act → answer → verify`` 链路，而是
@@ -7,6 +7,10 @@
 - ``chitchat``：问候、感谢、告别、能力询问；
 - ``out_of_scope``：与 A 股投研无关的请求；
 - ``restricted``：索要买卖建议、目标价、涨跌预测、荐股等合规红线。
+
+此外，``/chat`` 路由识别到显式“记住/忘记/清空长期记忆”指令时会执行
+记忆操作，并把结果文案写入 ``memory_command_reply``；``prepare_turn`` 后的
+条件边会直接把本轮送到本节点，此时优先返回该文案并清空字段。
 
 本节点不调用 LLM、不检索、不执行工具、不做数字/引用校验，只写入
 ``answer``、一条 ``AIMessage`` 与 ``direct_reply=True`` 标记；固定回复同样
@@ -65,17 +69,30 @@ def direct_reply(state: ResearchState) -> dict[str, Any]:
     dict[str, Any]
         增量状态字典：
 
-        - ``answer``：固定回复文案；未知意图时退回非投研提示；
+        - ``answer``：固定回复文案（长期记忆指令优先使用
+          ``memory_command_reply``）；未知意图时退回非投研提示；
         - ``messages``：追加一条包含相同文案的 ``AIMessage``，保持会话历史
           完整（下一轮可继续投研对话）；
         - ``direct_reply``：固定为 True，供 API payload 与前端识别
-          “固定回复”，隐藏校验徽标与引用区。
+          “固定回复”，隐藏校验徽标与引用区；
+        - ``memory_command_reply``：仅处理显式记忆指令时返回空字符串，
+          清空输入标记避免下一轮误再次进入固定回复分支。
 
     说明
     ----
     本节点不访问 LLM、检索、工具或外部服务；``prepare_turn`` 已在本轮
     开始时重置 docs / citations / tool_results / notices 等字段。
     """
+    raw_memory_reply = state.get("memory_command_reply")
+    if isinstance(raw_memory_reply, str) and raw_memory_reply.strip():
+        reply = raw_memory_reply.strip()
+        return {
+            "answer": reply,
+            "messages": [AIMessage(content=reply)],
+            "direct_reply": True,
+            "memory_command_reply": "",
+        }
+
     intent = state.get("intent")
     template = DIRECT_REPLY_TEMPLATES.get(
         intent if isinstance(intent, str) else "",

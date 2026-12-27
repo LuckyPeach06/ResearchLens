@@ -580,7 +580,11 @@ def test_chat_stream_success_events_and_headers():
     # 图调用参数：问题已去空白、thread_id 与 stream_mode 正确
     assert len(graph.stream_calls) == 1
     call = graph.stream_calls[0]
-    assert call["payload"] == {"question": "贵州茅台 2024 年 ROE"}
+    assert call["payload"] == {
+        "question": "贵州茅台 2024 年 ROE",
+        "long_term_memory": "",
+        "memory_command_reply": "",
+    }
     assert call["config"] == {
         "configurable": {"thread_id": start_data["thread_id"]}
     }
@@ -1261,3 +1265,338 @@ def test_chat_stream_real_graph_with_streaming_compose(monkeypatch):
     assert "免责声明：" in answer_text
     assert answer_event["data"]["verify_passed"] is True
     assert events[-1]["event"] == "done"
+
+
+# ---------------------------------------------------------------------------
+# 跨会话长期记忆接入
+# ---------------------------------------------------------------------------
+
+def _user_id_for(application: Any, username: str = "tester") -> str:
+    """从应用状态库查询测试用户 ID。"""
+    from app.storage.app_db import get_user_by_username
+
+    user = get_user_by_username(
+        application.state.settings.app_db_path,
+        username,
+    )
+    assert user is not None
+    return user["user_id"]
+
+
+def test_chat_memory_command_executes_store_and_passes_reply(monkeypatch):
+    """显式记忆指令在路由层执行，回复通过 memory_command_reply 送入图。"""
+    graph = _FakeGraph(
+        updates=[],
+        final_state={
+            "answer": "已记住偏好（输出格式）：回答先给结论，保持简洁。",
+            "citations": [],
+            "notices": [],
+            "verify_passed": False,
+            "retry_count": 0,
+            "intent": "",
+            "direct_reply": True,
+        },
+    )
+    client, application = _make_client(graph)
+    user_id = _user_id_for(application)
+
+    response = client.post(
+        "/chat",
+        json={"question": "记住：回答先给结论，保持简洁"},
+    )
+
+    assert response.status_code == 200
+    payload = graph.stream_calls[0]["payload"]
+    assert payload["memory_command_reply"] == (
+        "已记住偏好（输出格式）：回答先给结论，保持简洁。"
+    )
+    # 指令写入后本轮加载到的长期记忆已包含新偏好。
+    assert "回答先给结论，保持简洁" in payload["long_term_memory"]
+    records = application.state.memory_store.list_memories(
+        user_id,
+        kind="preference",
+    )
+    assert len(records) == 1
+    assert records[0]["key"] == "output_format"
+    assert records[0]["content"] == "回答先给结论，保持简洁"
+    # 指令回复本身不写入历史分析记忆。
+    assert application.state.memory_store.list_memories(
+        user_id,
+        kind="analysis",
+    ) == []
+
+
+def test_chat_loads_long_term_memory_and_saves_analysis(monkeypatch):
+    """普通问答：payload 注入长期记忆上下文，成功回答后自动保存分析摘要。"""
+    final_state = {
+        "question": "中国神华 2025 年 ROE 是多少？",
+        "code": "601088",
+        "time_scope": {
+            "mode": "explicit",
+            "years": [2025],
+            "periods": ["2025-12-31"],
+            "assumption": "",
+        },
+        "answer": (
+            "中国神华 2025 年 ROE 为 10.32%。\n\n"
+            "**参考引用**\n[1] 中国神华《2025年年度报告》第 9 页（doc_id: doc-1）"
+        ),
+        "citations": [
+            {
+                "doc_id": "doc-1",
+                "company_name": "中国神华",
+                "report_year": 2025,
+                "page": 9,
+                "text": "公告原文",
+            }
+        ],
+        "notices": [],
+        "verify_passed": True,
+        "retry_count": 0,
+        "intent": "fact",
+        "trace_id": "trace-memory-1",
+    }
+    graph = _FakeGraph(updates=_default_updates(), final_state=final_state)
+    client, application = _make_client(graph)
+    user_id = _user_id_for(application)
+    store = application.state.memory_store
+    store.upsert_preference(user_id, "output_format", "回答先给结论，保持简洁")
+    store.save_analysis(
+        user_id,
+        code="600519",
+        company_name="贵州茅台",
+        period="2025-12-31",
+        question="贵州茅台营业收入是多少？",
+        conclusion="营业收入约 1,700 亿元。",
+    )
+
+    response = client.post(
+        "/chat",
+        json={"question": "中国神华 2025 年 ROE 是多少？"},
+    )
+
+    assert response.status_code == 200
+    call = graph.stream_calls[0]
+    memory_context = call["payload"]["long_term_memory"]
+    assert "用户偏好：" in memory_context
+    assert "输出格式：回答先给结论，保持简洁" in memory_context
+    assert "历史分析摘要：" in memory_context
+    assert "贵州茅台(600519) 2025-12-31" in memory_context
+    assert call["payload"]["memory_command_reply"] == ""
+
+    analysis_records = store.list_memories(user_id, kind="analysis")
+    assert len(analysis_records) == 2
+    saved = next(
+        item
+        for item in analysis_records
+        if item["code"] == "601088"
+    )
+    assert saved["question"] == "中国神华 2025 年 ROE 是多少？"
+    assert saved["company_name"] == "中国神华"
+    assert saved["period"] == "2025-12-31"
+    assert saved["content"] == "中国神华 2025 年 ROE 为 10.32%。"
+    assert saved["trace_id"] == "trace-memory-1"
+    assert saved["session_id"] == call["config"]["configurable"]["thread_id"]
+    assert saved["citations"] == [
+        {
+            "doc_id": "doc-1",
+            "company_name": "中国神华",
+            "report_year": 2025,
+            "page": 9,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"verify_passed": False},
+        {"direct_reply": True},
+        {"answer": ""},
+    ],
+    ids=["verify-failed", "direct-reply", "empty-answer"],
+)
+def test_chat_does_not_save_analysis_for_ineligible_answers(
+    monkeypatch,
+    overrides,
+):
+    """未通过校验、固定回复或空答案不会写入历史分析记忆。"""
+    final_state = {
+        "question": "测试问题",
+        "code": "601088",
+        "answer": "示例结论。",
+        "citations": [],
+        "notices": [],
+        "verify_passed": True,
+        "retry_count": 0,
+        "intent": "fact",
+    }
+    final_state.update(overrides)
+    graph = _FakeGraph(updates=[], final_state=final_state)
+    client, application = _make_client(graph)
+    user_id = _user_id_for(application)
+
+    response = client.post("/chat", json={"question": "测试问题"})
+
+    assert response.status_code == 200
+    assert application.state.memory_store.list_memories(user_id) == []
+
+
+def test_chat_memory_disabled_does_not_load_save_or_execute():
+    """关闭长期记忆时：不加载上下文、不执行指令、不保存分析摘要。"""
+    final_state = {
+        "question": "中国神华 2025 年 ROE 是多少？",
+        "code": "601088",
+        "answer": "ROE 为 10.32%。",
+        "citations": [],
+        "notices": [],
+        "verify_passed": True,
+        "retry_count": 0,
+        "intent": "fact",
+    }
+    graph = _FakeGraph(updates=[], final_state=final_state)
+    client, application = _make_client(graph, memory_enabled=False)
+    user_id = _user_id_for(application)
+    application.state.memory_store.upsert_preference(
+        user_id,
+        "output_format",
+        "回答简洁",
+    )
+
+    response = client.post(
+        "/chat",
+        json={"question": "记住：关注 ROE 和毛利率"},
+    )
+
+    assert response.status_code == 200
+    payload = graph.stream_calls[0]["payload"]
+    assert payload["long_term_memory"] == ""
+    assert payload["memory_command_reply"] == ""
+    # 指令未执行；也没有自动保存分析摘要（verify 通过但入口未开启记忆存储）。
+    records = application.state.memory_store.list_memories(user_id)
+    assert [item["content"] for item in records] == ["回答简洁"]
+
+
+def test_chat_memory_command_store_failure_returns_fallback_reply(monkeypatch):
+    """记忆指令执行异常时返回固定失败回复并继续走图，不产生 500。"""
+
+    def fail_execute(*args, **kwargs):
+        raise RuntimeError("数据库锁定")
+
+    monkeypatch.setattr(chat_module, "execute_memory_command", fail_execute)
+    graph = _FakeGraph(updates=[])
+    client, _ = _make_client(graph)
+
+    response = client.post("/chat", json={"question": "记住：回答简洁"})
+
+    assert response.status_code == 200
+    payload = graph.stream_calls[0]["payload"]
+    assert payload["memory_command_reply"] == "长期记忆操作失败，请稍后重试。"
+
+
+def test_long_term_memory_helpers_are_best_effort(caplog):
+    """长期记忆读取/保存失败只记 warning，不向外抛异常。"""
+    class _BrokenStore:
+        def list_memories(self, *args, **kwargs):
+            raise RuntimeError("读取失败")
+
+        def save_analysis(self, *args, **kwargs):
+            raise RuntimeError("写入失败")
+
+    with caplog.at_level("WARNING", logger="app.api.chat"):
+        assert chat_module.load_long_term_memory_context(_BrokenStore(), "u1") == ""
+        assert chat_module.save_analysis_memory_best_effort(
+            _BrokenStore(),
+            "u1",
+            "chat-1",
+            {
+                "question": "问题",
+                "code": "601088",
+                "answer": "结论。",
+                "verify_passed": True,
+                "direct_reply": False,
+            },
+        ) is False
+
+    assert chat_module.load_long_term_memory_context(None, "u1") == ""
+    assert chat_module.load_long_term_memory_context(_BrokenStore(), None) == ""
+    assert chat_module.save_analysis_memory_best_effort(None, "u1", "c", {}) is False
+    messages = [record.message for record in caplog.records]
+    assert any("读取长期记忆上下文失败" in message for message in messages)
+    assert any("保存长期分析记忆失败" in message for message in messages)
+
+
+def test_chat_memory_command_with_real_graph_returns_direct_reply(
+    monkeypatch,
+    tmp_path,
+):
+    """真实 build_graph：记忆指令只经过 prepare_turn → direct_reply 并写入会话历史。"""
+    import app.agent.graph as graph_module
+    from app.agent.graph import build_graph
+
+    def fail(*args, **kwargs):
+        raise AssertionError("记忆指令不应触达投研节点")
+
+    for name in (
+        "router",
+        "plan_node",
+        "parse_params",
+        "retrieve_node",
+        "act_node",
+        "answer_node",
+        "verify_node",
+    ):
+        monkeypatch.setattr(graph_module, name, fail)
+    config = Settings(
+        _env_file=None,
+        app_name="ResearchLens-Test",
+        app_version="0.1.0",
+        chat_timeout_seconds=5.0,
+        chat_heartbeat_seconds=1.0,
+        app_db_path=os.path.join(str(tmp_path), "app_state.db"),
+    )
+    application = create_app(config, graph_factory=build_graph)
+    client = TestClient(application)
+    registered = client.post(
+        "/auth/register",
+        json={"username": "memoryuser", "password": "secret1"},
+    )
+    assert registered.status_code == 201
+
+    response = client.post(
+        "/chat",
+        json={"question": "记住：回答先给结论，保持简洁"},
+    )
+
+    assert response.status_code == 200
+    events = [
+        item for item in _parse_sse(response.text) if item["event"] != "comment"
+    ]
+    progress_nodes = [
+        item["data"]["node"]
+        for item in events
+        if item["event"] == "progress"
+    ]
+    assert progress_nodes == ["prepare_turn", "direct_reply"]
+    answer_event = next(
+        item["data"] for item in events if item["event"] == "answer"
+    )
+    assert answer_event["direct_reply"] is True
+    assert answer_event["answer"] == "已记住偏好（输出格式）：回答先给结论，保持简洁。"
+    assert answer_event["verify_passed"] is False
+
+    user_id = _user_id_for(application, "memoryuser")
+    records = application.state.memory_store.list_memories(
+        user_id,
+        kind="preference",
+    )
+    assert len(records) == 1
+    assert records[0]["content"] == "回答先给结论，保持简洁"
+
+    # 会话历史包含本轮用户问题与固定回复。
+    sessions = client.get("/sessions").json()["sessions"]
+    assert len(sessions) == 1
+    detail = client.get(f"/sessions/{sessions[0]['session_id']}").json()
+    contents = [item["content"] for item in detail["messages"]]
+    assert "记住：回答先给结论，保持简洁" in contents
+    assert "已记住偏好（输出格式）：回答先给结论，保持简洁。" in contents
