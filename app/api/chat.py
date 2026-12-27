@@ -1,8 +1,9 @@
 """`/chat` SSE 流式接口。
 
 本模块是服务化阶段的最小 SSE 骨架：接收用户问题，通过 LangGraph
-``graph.stream(stream_mode="updates")`` 按节点完成情况推送进度，整张图结束后
-一次性下发最终答案，并处理心跳、客户端断连、流式超时与图执行异常。
+``graph.stream(stream_mode="updates")`` 按节点完成情况推送进度，答案正文
+支持逐块增量（``reset`` / ``delta``），整张图结束后下发最终答案，并处理
+心跳、客户端断连、流式超时与图执行异常。
 
 SSE 协议（线格式统一为 ``event: <name>\\ndata: <json>\\n\\n``）
 ------------------------------------------------------------
@@ -11,9 +12,16 @@ SSE 协议（线格式统一为 ``event: <name>\\ndata: <json>\\n\\n``）
   ``{"node": "router", "status": "ok", "summary": {...}}``；
   summary 只包含安全摘要（如 intent、工具名、计数、verify_passed），
   不包含公告原文、Prompt 或完整答案；
+- ``reset``：当前答案草稿重置，data 为 ``{"scope": "answer"}``；compose
+  每次开始生成正文前发送（verify 失败重试时会再次发送），客户端收到后
+  清空已显示的草稿文本；
+- ``delta``：LLM 结论正文增量，data 为 ``{"seq": 1, "text": "..."}``；
+  ``seq`` 在每个 ``reset`` 后从 1 重新递增；只包含正文，不含口径说明、
+  提示、参考引用和免责声明；
 - ``answer``：整张图结束且 verify 流程结束后下发一次最终答案，data 包含
   ``answer / citations / notices / verify_passed / retry_count / intent /
-  thread_id``（如状态中有 ``trace_id`` 也会附带）；
+  thread_id``（如状态中有 ``trace_id`` 也会附带）；这是权威结果，会替换
+  之前展示的流式草稿；
 - ``done``：正常结束，data 为 ``{"status": "ok", "thread_id": "..."}``；
 - ``error``：超时或图执行异常，data 为
   ``{"status": "error", "code": "timeout" | "stream_error", "message": "..."}``；
@@ -31,16 +39,20 @@ SSE 协议（线格式统一为 ``event: <name>\\ndata: <json>\\n\\n``）
 3. **答案只在最终状态发送**：``answer`` 节点可能在 verify 失败后重试，
    进度事件只报告 ``answer_length``，最终答案统一从图结束后的
    ``graph.get_state(config).values`` 读取，避免把未校验草稿当最终答案；
+   ``reset`` / ``delta`` 只是流式展示用的未校验草稿，最终仍由 ``answer``
+   替换；
 4. **基础校验、请求守卫与会话记录**：``POST /chat`` 的 ``Content-Type`` /
    请求体大小与按客户端 IP 限流由 ``app.api.guard`` 中间件处理（415 / 413 /
    429）；question / thread_id 语义校验复用 guard 规则（422）；流式总超时
    使用 guard ``Deadline``，首次进度前失败按 ``RetryPolicy`` 自动重试；
    进入路由后调用会话存储 ``ensure`` 注册或续聊会话（``thread_id`` 即
    ``session_id``），SSE 事件格式保持不变；
-5. **当前边界**：不实现逐字 token 流式（delta 事件）。开启 Trace 时，
-   FastAPI 应用使用 ``TracedGraph``，``/chat`` 的 ``graph.stream`` 由
-   ``TracedGraph.stream()`` 统一记录节点、工具与 LLM 用量 Trace；``/chat``
-   本身不直接读写 Trace 表。
+5. **流式正文与 Trace**：后台线程通过
+   ``app.agent.streaming.capture_answer_stream`` 捕获 compose 产生的正文
+   增量并转为 ``reset`` / ``delta`` 事件；``stop_event`` 置位后事件被
+   丢弃。开启 Trace 时，FastAPI 应用使用 ``TracedGraph``，``/chat`` 的
+   ``graph.stream`` 由 ``TracedGraph.stream()`` 统一记录节点、工具与 LLM
+   用量 Trace；``/chat`` 本身不直接读写 Trace 表。
 """
 
 from __future__ import annotations
@@ -56,6 +68,12 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.agent.streaming import (
+    STREAM_EVENT_DELTA,
+    STREAM_EVENT_RESET,
+    AnswerStreamEvent,
+    capture_answer_stream,
+)
 from app.api.auth import UserResponse, get_current_user
 from app.api.guard import (
     GuardError,
@@ -543,13 +561,16 @@ async def _stream_chat_events(
     生成
     ----
     str
-        SSE 文本块：``start`` / ``progress`` / ``answer`` / ``done`` /
-        ``error`` 事件或心跳注释行。
+        SSE 文本块：``start`` / ``progress`` / ``reset`` / ``delta`` /
+        ``answer`` / ``done`` / ``error`` 事件或心跳注释行。
 
     说明
     ----
     - 后台 daemon 线程执行同步 ``graph.stream(..., stream_mode="updates")``，
       每个节点更新格式化为 ``progress`` 事件放入 asyncio 队列；
+    - 后台线程通过答案流上下文捕获 compose 的正文增量：``reset`` 转为
+      ``reset`` 事件（scope=answer），``delta`` 转为带递增 ``seq`` 的
+      ``delta`` 事件；``stop_event`` 置位后不再入队；
     - 图正常结束后读取 ``graph.get_state(config)`` 的最终状态，发送一次
       ``answer`` 与 ``done``；
     - 图执行异常且尚未输出任何进度时，按 ``retry_policy`` 尝试重试；
@@ -647,38 +668,82 @@ async def _stream_chat_events(
                 payload.update(restored)
                 return payload
 
+            # 本轮请求内的正文增量序号；每次收到 reset 重新从 1 开始。
+            delta_seq = 0
+
+            def forward_answer_event(event: AnswerStreamEvent) -> None:
+                """把 compose 的答案流事件转换成 SSE reset / delta 文本入队。
+
+                参数
+                ----
+                event:
+                    ``app.agent.streaming.AnswerStream`` 分发的事件；
+                    ``reset`` 重置序号并通知客户端清空草稿，``delta``
+                    递增序号并转发正文增量。
+
+                说明
+                ----
+                ``enqueue`` 内部已检查 ``stop_event``：客户端断连、超时或
+                停止后不会再向队列写入，因此这里无需重复判断。
+                """
+                nonlocal delta_seq
+                if event.kind == STREAM_EVENT_RESET:
+                    delta_seq = 0
+                    enqueue(
+                        format_sse_event(
+                            "reset",
+                            {"scope": "answer"},
+                        )
+                    )
+                    return
+                if event.kind == STREAM_EVENT_DELTA:
+                    delta_seq += 1
+                    enqueue(
+                        format_sse_event(
+                            "delta",
+                            {
+                                "seq": delta_seq,
+                                "text": event.text,
+                            },
+                        )
+                    )
+
             while True:
                 stream_iterator: Any = None
                 try:
-                    stream_iterator = graph.stream(
-                        build_stream_input(),
-                        config=config,
-                        stream_mode="updates",
-                    )
-                    for chunk in stream_iterator:
-                        if stop_event.is_set():
-                            break
-                        if not isinstance(chunk, Mapping):
-                            continue
-                        # 收到任意节点 chunk 后即视为已开始输出，后续失败不再重试。
-                        progress_emitted = True
-                        for node_name, update in chunk.items():
+                    # 在后台线程内进入答案流上下文：compose 节点执行期间
+                    # 产生的 reset / delta 会通过 forward_answer_event 进入
+                    # SSE 队列；上下文覆盖整个 graph.stream 迭代。
+                    with capture_answer_stream(forward_answer_event):
+                        stream_iterator = graph.stream(
+                            build_stream_input(),
+                            config=config,
+                            stream_mode="updates",
+                        )
+                        for chunk in stream_iterator:
                             if stop_event.is_set():
                                 break
-                            node = str(node_name)
-                            enqueue(
-                                format_sse_event(
-                                    "progress",
-                                    {
-                                        "node": node,
-                                        "status": "ok",
-                                        "summary": summarize_node_update(
-                                            node,
-                                            update,
-                                        ),
-                                    },
+                            if not isinstance(chunk, Mapping):
+                                continue
+                            # 收到任意节点 chunk 后即视为已开始输出，后续失败不再重试。
+                            progress_emitted = True
+                            for node_name, update in chunk.items():
+                                if stop_event.is_set():
+                                    break
+                                node = str(node_name)
+                                enqueue(
+                                    format_sse_event(
+                                        "progress",
+                                        {
+                                            "node": node,
+                                            "status": "ok",
+                                            "summary": summarize_node_update(
+                                                node,
+                                                update,
+                                            ),
+                                        },
+                                    )
                                 )
-                            )
 
                     if stop_event.is_set():
                         # 超时/断连时尽量保存已产生的状态（例如已写入的用户问题）。

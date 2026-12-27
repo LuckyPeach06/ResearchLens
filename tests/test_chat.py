@@ -960,3 +960,304 @@ def test_chat_stream_direct_reply_events_and_payload():
     assert answer_event["data"]["citations"] == []
     assert answer_event["data"]["notices"] == []
     assert answer_event["data"]["verify_passed"] is False
+
+
+# ---------------------------------------------------------------------------
+# 答案流式增量：reset / delta 事件
+# ---------------------------------------------------------------------------
+
+class _ScriptedStreamGraph(_FakeGraph):
+    """按脚本在 graph.stream 迭代期间触发答案流事件的假图。
+
+    每条脚本是 (action, value)：
+
+    - ``reset``：调用当前答案流 ``reset()``；
+    - ``delta``：调用当前答案流 ``emit(value)``；
+    - ``yield``：产出节点 update chunk；
+    - ``raise``：抛出异常（value 为异常对象）。
+    """
+
+    def __init__(self, script: list[tuple[str, Any]], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.script = list(script)
+
+    def stream(
+        self,
+        payload: dict[str, Any],
+        config: dict[str, Any] | None = None,
+        *,
+        stream_mode: str | None = None,
+    ):
+        from app.agent.streaming import get_current_answer_stream
+
+        self.stream_calls.append(
+            {
+                "payload": payload,
+                "config": config,
+                "stream_mode": stream_mode,
+            }
+        )
+        answer_stream = get_current_answer_stream()
+        assert answer_stream is not None
+
+        def generator():
+            for action, value in self.script:
+                if action == "reset":
+                    answer_stream.reset()
+                elif action == "delta":
+                    answer_stream.emit(value)
+                elif action == "yield":
+                    yield value
+                elif action == "raise":
+                    raise value
+
+        return generator()
+
+
+def _answer_stream_updates() -> list[dict[str, Any]]:
+    """覆盖最小节点进度的 updates 列表。"""
+    return [
+        {"router": {"intent": "fact"}},
+        {"answer": {"answer": "第一段第二段 [1]"}},
+        {
+            "verify": {
+                "verify_passed": True,
+                "verify_errors": [],
+                "retry_target": "",
+            }
+        },
+    ]
+
+
+def test_chat_stream_emits_reset_and_delta_events():
+    """流式响应包含 reset（scope=answer）与递增 seq 的 delta，answer 仍为权威结果。"""
+    router_update, answer_update, verify_update = _answer_stream_updates()
+    graph = _ScriptedStreamGraph(
+        [
+            ("yield", router_update),
+            ("reset", None),
+            ("delta", "第一段"),
+            ("delta", "第二段"),
+            ("yield", answer_update),
+            ("yield", verify_update),
+        ],
+        final_state={
+            "answer": "第一段第二段 [1]",
+            "citations": [],
+            "notices": [],
+            "verify_passed": True,
+            "retry_count": 0,
+            "intent": "fact",
+        },
+    )
+    client, _ = _make_client(graph)
+
+    response = client.post("/chat", json={"question": "流式事件测试"})
+
+    assert response.status_code == 200
+    events = [
+        item for item in _parse_sse(response.text) if item["event"] != "comment"
+    ]
+    names = [item["event"] for item in events]
+    assert names[0] == "start"
+    assert names[-2:] == ["answer", "done"]
+    assert names.count("reset") == 1
+    assert names.count("delta") == 2
+    assert names.index("reset") < names.index("delta") < names.index("answer")
+
+    reset_event = next(item for item in events if item["event"] == "reset")
+    assert reset_event["data"] == {"scope": "answer"}
+    delta_events = [item for item in events if item["event"] == "delta"]
+    assert [item["data"] for item in delta_events] == [
+        {"seq": 1, "text": "第一段"},
+        {"seq": 2, "text": "第二段"},
+    ]
+    answer_event = next(item for item in events if item["event"] == "answer")
+    assert answer_event["data"]["answer"] == "第一段第二段 [1]"
+    assert answer_event["data"]["verify_passed"] is True
+
+
+def test_chat_stream_verify_retry_resets_delta_sequence():
+    """verify 重试时再次发送 reset，客户端应清空旧草稿且 delta seq 重新计数。"""
+    router_update, answer_update, verify_update = _answer_stream_updates()
+    graph = _ScriptedStreamGraph(
+        [
+            ("yield", router_update),
+            ("reset", None),
+            ("delta", "旧草稿"),
+            ("yield", {"verify": {"verify_passed": False, "verify_errors": ["x"], "retry_target": "act"}}),
+            ("yield", {"prepare_retry": {"retry_count": 1, "retry_target": "act"}}),
+            ("reset", None),
+            ("delta", "新草稿一"),
+            ("delta", "新草稿二"),
+            ("yield", answer_update),
+            ("yield", verify_update),
+        ],
+        final_state={
+            "answer": "新草稿一新草稿二 [1]",
+            "citations": [],
+            "notices": [],
+            "verify_passed": True,
+            "retry_count": 1,
+            "intent": "fact",
+        },
+    )
+    client, _ = _make_client(graph)
+
+    response = client.post("/chat", json={"question": "重试流式测试"})
+
+    assert response.status_code == 200
+    events = [
+        item for item in _parse_sse(response.text) if item["event"] != "comment"
+    ]
+    stream_events = [
+        item for item in events if item["event"] in ("reset", "delta")
+    ]
+    assert [item["event"] for item in stream_events] == [
+        "reset",
+        "delta",
+        "reset",
+        "delta",
+        "delta",
+    ]
+    assert [item["data"] for item in stream_events if item["event"] == "reset"] == [
+        {"scope": "answer"},
+        {"scope": "answer"},
+    ]
+    assert [item["data"] for item in stream_events if item["event"] == "delta"] == [
+        {"seq": 1, "text": "旧草稿"},
+        {"seq": 1, "text": "新草稿一"},
+        {"seq": 2, "text": "新草稿二"},
+    ]
+    answer_event = next(item for item in events if item["event"] == "answer")
+    assert answer_event["data"]["answer"] == "新草稿一新草稿二 [1]"
+    assert answer_event["data"]["retry_count"] == 1
+    assert answer_event["data"]["verify_passed"] is True
+    assert events.count({"event": "answer", "data": answer_event["data"]}) == 1
+
+
+def test_chat_stream_direct_reply_has_no_reset_or_delta_events():
+    """范围/合规固定回复不经过 compose，不产生 reset / delta 事件。"""
+    graph = _FakeGraph(
+        updates=[{"router": {"intent": "chitchat"}}],
+        final_state={
+            "answer": "你好，我是 ResearchLens。",
+            "citations": [],
+            "notices": [],
+            "verify_passed": False,
+            "retry_count": 0,
+            "intent": "chitchat",
+            "direct_reply": True,
+        },
+    )
+    client, _ = _make_client(graph)
+
+    response = client.post("/chat", json={"question": "你好"})
+
+    assert response.status_code == 200
+    events = [
+        item for item in _parse_sse(response.text) if item["event"] != "comment"
+    ]
+    assert not any(
+        item["event"] in ("reset", "delta") for item in events
+    )
+    answer_event = next(item for item in events if item["event"] == "answer")
+    assert answer_event["data"]["direct_reply"] is True
+
+
+def test_chat_stream_real_graph_with_streaming_compose(monkeypatch):
+    """真实 compose + 假 stream_llm：/chat 捕获正文增量并在最终 answer 拼装完整结构。"""
+    import app.agent.graph as graph_module
+    from app.agent.graph import build_graph
+    from app.agent.nodes import compose as compose_module
+    from app.llm import LLMResponse
+
+    monkeypatch.setattr(graph_module, "router", lambda state: {"intent": "fact"})
+    monkeypatch.setattr(
+        graph_module,
+        "plan_node",
+        lambda state: {
+            "plan": [
+                {
+                    "step": "retrieve",
+                    "tool": "search_disclosures",
+                    "reason": "检索",
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(graph_module, "parse_params", lambda state: {})
+    monkeypatch.setattr(
+        graph_module,
+        "retrieve_node",
+        lambda state: {"docs": [], "citations": []},
+    )
+    monkeypatch.setattr(
+        graph_module,
+        "act_node",
+        lambda state: {"tool_results": []},
+    )
+    monkeypatch.setattr(
+        graph_module,
+        "verify_node",
+        lambda state: {
+            "verify_passed": True,
+            "verify_errors": [],
+            "retry_target": "",
+        },
+    )
+    prompts: list[str] = []
+
+    def fake_stream_llm(prompt: str, *, on_delta=None) -> LLMResponse:
+        prompts.append(prompt)
+        assert callable(on_delta)
+        on_delta("流式")
+        on_delta("正文")
+        return LLMResponse(
+            content="流式正文",
+            model="fake-stream-model",
+            usage={"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+            latency_ms=2.0,
+        )
+
+    monkeypatch.setattr(compose_module, "stream_llm", fake_stream_llm)
+    config = Settings(
+        _env_file=None,
+        app_name="ResearchLens-Test",
+        app_version="0.1.0",
+        chat_timeout_seconds=5.0,
+        chat_heartbeat_seconds=1.0,
+        app_db_path=os.path.join(
+            tempfile.mkdtemp(prefix="rl-chat-stream-compose-"),
+            "app_state.db",
+        ),
+    )
+    application = create_app(config, graph_factory=build_graph)
+    client = TestClient(application)
+    registered = client.post(
+        "/auth/register",
+        json={"username": "tester", "password": "secret1"},
+    )
+    assert registered.status_code == 201
+
+    response = client.post("/chat", json={"question": "真实流式 compose 测试"})
+
+    assert response.status_code == 200
+    events = [
+        item for item in _parse_sse(response.text) if item["event"] != "comment"
+    ]
+    deltas = [
+        item["data"] for item in events if item["event"] == "delta"
+    ]
+    assert deltas == [
+        {"seq": 1, "text": "流式"},
+        {"seq": 2, "text": "正文"},
+    ]
+    assert len(prompts) == 1
+    assert "真实流式 compose 测试" in prompts[0]
+    answer_event = next(item for item in events if item["event"] == "answer")
+    answer_text = answer_event["data"]["answer"]
+    assert answer_text.startswith("流式正文")
+    assert "免责声明：" in answer_text
+    assert answer_event["data"]["verify_passed"] is True
+    assert events[-1]["event"] == "done"
