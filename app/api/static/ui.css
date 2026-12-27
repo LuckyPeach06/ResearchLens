@@ -1110,6 +1110,25 @@ textarea::-webkit-scrollbar-thumb {
   word-break: break-word;
 }
 
+/* 流式草稿：未解析 Markdown 前按纯文本保留换行，末尾显示闪烁光标；
+   最终 answer 事件到达后移除本类并重新渲染 Markdown。 */
+.answer-text.is-streaming {
+  white-space: pre-wrap;
+}
+
+.answer-text.is-streaming::after {
+  content: "▍";
+  margin-left: 2px;
+  color: var(--color-primary);
+  animation: streaming-cursor-blink 1s steps(1, end) infinite;
+}
+
+@keyframes streaming-cursor-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
 /* ---------- 答案 Markdown 排版 ---------- */
 .answer-text > :first-child {
   margin-top: 0;

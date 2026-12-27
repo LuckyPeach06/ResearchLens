@@ -280,7 +280,15 @@ def test_ui_script_contains_api_and_sse_contract(client):
     for endpoint in ("/sessions", "/chat", "/health"):
         assert endpoint in js
 
-    for event_name in ("start", "progress", "answer", "done", "error"):
+    for event_name in (
+        "start",
+        "progress",
+        "reset",
+        "delta",
+        "answer",
+        "done",
+        "error",
+    ):
         assert f'"{event_name}"' in js
 
     for keyword in ("?limit=", "Retry-After", "AbortController", "encodeURIComponent"):
@@ -396,8 +404,18 @@ def test_ui_script_markdown_rendering_contract(client):
         "formatSessionDate",
         "formatSessionDateTime",
         "昨天",
+        "handleAnswerReset",
+        "handleAnswerDelta",
+        "clearStreamingDraft",
+        "is-streaming",
+        "streamText",
     ):
         assert keyword in js
+
+    # 流式草稿样式存在，且仍不把整段答案基础样式改成 pre-wrap。
+    assert ".answer-text.is-streaming" in css
+    assert "@keyframes streaming-cursor-blink" in css
+    assert "white-space: pre-wrap" not in css.split(".answer-text {", 1)[1].split("}", 1)[0]
 
     # 危险协议拒绝逻辑（静态检查）与链接安全属性。
     assert "noopener noreferrer" in js

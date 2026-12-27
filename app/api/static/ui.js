@@ -9,8 +9,10 @@
  *    首页发送问题或打开历史会话后进入工作台，点击“开启新对话”回到首页；
  * 2. **会话管理**：调用 `/sessions` 列表 / 详情 / 删除，按时间分组展示，
  *    支持前端搜索过滤；同一会话的后续提问自动携带 `thread_id`；
- * 3. **流式问答**：调用 `/chat` SSE，按 `start / progress / answer / done /
- *    error` 事件更新研究过程卡片、答案正文、校验徽标、引用与提示；
+ * 3. **流式问答**：调用 `/chat` SSE，按 `start / progress / reset / delta /
+ *    answer / done / error` 事件更新研究过程卡片、答案正文、校验徽标、
+ *    引用与提示；其中 `delta` 仅以纯文本展示未校验正文草稿，最终 `answer`
+ *    到达后替换为完整 Markdown 渲染结果；
  * 4. **状态与错误**：调用 `/health` 展示服务状态；把 429/413/422 等 HTTP
  *    错误与 SSE 错误转换为用户可读提示，并提供重试与停止生成。
  *
@@ -1327,6 +1329,8 @@
       steps: [],
       question: "",
       rawAnswer: "",
+      streamText: "",
+      streaming: false,
       answered: false,
       failed: false,
       stopped: false,
@@ -1370,6 +1374,9 @@
     refs.noticeList.replaceChildren();
     refs.actions.hidden = true;
     refs.traceChip.hidden = true;
+    assistant.streamText = "";
+    assistant.streaming = false;
+    refs.answerText.classList.remove("is-streaming");
     refs.loading.hidden = false;
     refs.stoppedNote.hidden = true;
     refs.error.hidden = true;
@@ -2069,6 +2076,57 @@
   }
 
   /**
+   * 清空正在流式展示的未校验正文草稿，并退出流式样式。
+   * @param {object} assistant 助手消息状态对象
+   */
+  function clearStreamingDraft(assistant) {
+    const refs = assistant.refs;
+    assistant.streamText = "";
+    assistant.streaming = false;
+    refs.answerText.classList.remove("is-streaming");
+    refs.answerText.replaceChildren();
+    refs.answerText.hidden = true;
+  }
+
+  /**
+   * 处理 reset 事件：清空上一轮草稿并恢复加载态。
+   * compose 每次开始生成正文前都会发送 reset（verify 重试时再次发送）。
+   * @param {object} assistant 助手消息状态对象
+   * @param {object} data reset 事件数据（scope 应为 answer）
+   */
+  function handleAnswerReset(assistant, data) {
+    if (assistant.answered) return;
+    const scope = toText(data && data.scope);
+    if (scope && scope !== "answer") return;
+    clearStreamingDraft(assistant);
+    assistant.refs.loading.hidden = false;
+    assistant.refs.stoppedNote.hidden = true;
+    scrollToBottom();
+  }
+
+  /**
+   * 处理 delta 事件：把正文增量以纯文本逐字追加到答案区。
+   * 流式期间不解析 Markdown，最终 answer 事件到达后再统一渲染。
+   * @param {object} assistant 助手消息状态对象
+   * @param {object} data delta 事件数据（text 为增量正文）
+   */
+  function handleAnswerDelta(assistant, data) {
+    if (assistant.answered) return;
+    const text = toText(data && data.text);
+    if (!text) return;
+    const refs = assistant.refs;
+    assistant.streaming = true;
+    assistant.streamText += text;
+    refs.loading.hidden = true;
+    refs.stoppedNote.hidden = true;
+    refs.error.hidden = true;
+    refs.answerText.classList.add("is-streaming");
+    refs.answerText.textContent = assistant.streamText;
+    refs.answerText.hidden = false;
+    scrollToBottom();
+  }
+
+  /**
    * 处理 answer 事件：渲染最终答案、意图 / 校验 / 重试信息、引用与提示。
    * @param {object} assistant 助手消息状态对象
    * @param {object} payload answer 事件数据
@@ -2077,6 +2135,10 @@
     const data = payload && typeof payload === "object" ? payload : {};
     const refs = assistant.refs;
     assistant.answered = true;
+    // 最终答案是权威结果：退出流式草稿状态，随后用 markdown 重新渲染。
+    assistant.streamText = "";
+    assistant.streaming = false;
+    refs.answerText.classList.remove("is-streaming");
     refs.loading.hidden = true;
     refs.stoppedNote.hidden = true;
     refs.error.hidden = true;
@@ -2174,6 +2236,10 @@
   function showAssistantError(assistant, message) {
     const refs = assistant.refs;
     assistant.failed = true;
+    // 异常/超时时未校验草稿不可信，直接清空，避免用户误当成最终答案。
+    if (!assistant.answered && assistant.streaming) {
+      clearStreamingDraft(assistant);
+    }
     refs.loading.hidden = true;
     refs.stoppedNote.hidden = true;
     refs.errorText.textContent = message || "请求失败，请稍后重试";
@@ -2193,6 +2259,11 @@
     assistant.stopped = true;
     refs.loading.hidden = true;
     refs.stoppedNote.hidden = false;
+    if (assistant.streaming) {
+      // 用户主动停止时保留已输出的部分草稿，但移除光标并标记为已停止。
+      assistant.streaming = false;
+      refs.answerText.classList.remove("is-streaming");
+    }
     if (assistant.steps.length) {
       refs.processCard.hidden = false;
       refs.processState.textContent = "已停止";
@@ -2292,6 +2363,14 @@
     }
     if (eventName === "progress") {
       appendProgressStep(assistant, data.node, data.summary);
+      return;
+    }
+    if (eventName === "reset") {
+      handleAnswerReset(assistant, data);
+      return;
+    }
+    if (eventName === "delta") {
+      handleAnswerDelta(assistant, data);
       return;
     }
     if (eventName === "answer") {
