@@ -22,7 +22,11 @@ import pytest
 from langgraph.graph import END, START, StateGraph
 
 import app.agent.nodes.params as params_module
-from app.agent.nodes.params import parse_params
+from app.agent.nodes.params import (
+    is_trend_question,
+    parse_params,
+    resolve_trend_time_scope,
+)
 from app.agent.nodes.planner import plan as plan_node
 from app.agent.state import ResearchState
 from app.tools.metrics import SUPPORTED_METRICS
@@ -367,19 +371,170 @@ def test_parse_screen_with_explicit_year_sets_period():
 
 
 @pytest.mark.parametrize(
-    "question",
+    ("question", "expected_mode", "expected_years"),
     [
-        "分析中国神华近 5 年 ROE 走势",
-        "对比中国神华 2021-2025 年 ROE",
-        "中国神华 2023 年和 2024 年 ROE 分别是多少？",
+        ("分析中国神华近 5 年 ROE 走势", "recent", [2021, 2022, 2023, 2024, 2025]),
+        ("对比中国神华 2021-2025 年 ROE", "range", [2021, 2022, 2023, 2024, 2025]),
+        ("中国神华 2023 年和 2024 年 ROE 分别是多少？", "range", [2023, 2024]),
     ],
     ids=["recent-years", "year-range", "multiple-years"],
 )
-def test_parse_multiple_or_range_years_is_not_expanded(question):
-    """多年份/区间/“近 N 年”当前不展开，不写 time_scope。"""
+def test_parse_multiple_or_range_years_expands_annual_scope(
+    question,
+    expected_mode,
+    expected_years,
+):
+    """多年度区间/近 N 年/多个显式年份展开为按年升序的年报范围。"""
     result = parse_params({"question": question, "intent": "analyze"})
 
-    assert "time_scope" not in result
+    assert result["time_scope"] == {
+        "mode": expected_mode,
+        "years": expected_years,
+        "periods": [f"{year}-12-31" for year in expected_years],
+        "assumption": "",
+    }
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("中国神华 2025 年 ROE 是多少？", False),
+        ("中国神华 2025 年 ROE 同比变化是多少？", False),
+        ("分析中国神华近 5 年 ROE 走势", True),
+        ("对比中国神华 2021-2025 年 ROE", True),
+        ("中国神华 2023 年和 2024 年 ROE 分别是多少？", True),
+        ("中国神华上市以来历年的 ROE 表现", True),
+        ("分析中国神华 ROE 趋势", True),
+        ("分析中国神华近三年 ROE", True),
+    ],
+)
+def test_is_trend_question_detection(question, expected):
+    """趋势识别覆盖趋势词、区间、近 N 年和多显式年份，不误判单期问题。"""
+    assert is_trend_question(question) is expected
+
+
+def test_is_trend_question_excludes_screen_and_backtest():
+    """选股/回测意图即使含“近 N 年”也不走趋势工具。"""
+    question = "找出近 5 年 ROE 大于 10% 的股票"
+    assert is_trend_question(question, "screen") is False
+    assert is_trend_question(question, "backtest") is False
+
+
+def test_parse_trend_question_without_time_defaults_to_recent_three_years():
+    """趋势问题未指定时间时默认最近 3 个年报期，并写入口径说明。"""
+    result = parse_params(
+        {
+            "question": "分析中国神华的 ROE 趋势",
+            "intent": "analyze",
+            "plan": _fact_plan(),
+        }
+    )
+
+    assert result["time_scope"]["mode"] == "trend_default"
+    assert result["time_scope"]["years"] == [2023, 2024, 2025]
+    assert result["time_scope"]["periods"] == [
+        "2023-12-31",
+        "2024-12-31",
+        "2025-12-31",
+    ]
+    assert "最近 3 个年报期" in result["time_scope"]["assumption"]
+    assert "2023-2025" in result["time_scope"]["assumption"]
+
+
+def test_parse_single_explicit_year_with_trend_keyword_keeps_explicit():
+    """单个显式年份优先于趋势默认三年，不被默认口径覆盖。"""
+    result = parse_params(
+        {
+            "question": "分析中国神华 2025 年 ROE 趋势",
+            "intent": "analyze",
+        }
+    )
+
+    assert result["time_scope"] == {
+        "mode": "explicit",
+        "years": [2025],
+        "periods": ["2025-12-31"],
+        "assumption": "",
+    }
+
+
+def test_parse_chinese_recent_years():
+    """“近三年”等中文数字写法按最新年报期倒推。"""
+    result = parse_params(
+        {
+            "question": "中国神华近三年 ROE 走势",
+            "intent": "analyze",
+        }
+    )
+
+    assert result["time_scope"]["mode"] == "recent"
+    assert result["time_scope"]["years"] == [2023, 2024, 2025]
+
+
+def test_parse_open_year_scope_uses_available_annual_years(monkeypatch):
+    """上市以来/历年等开放范围使用财务表可用年报年份，多公司传交集参数。"""
+    seen_codes: list[list[str] | None] = []
+
+    def _fake_available_years(codes=None):
+        seen_codes.append(codes)
+        return [2020, 2021, 2022, 2023, 2024, 2025]
+
+    monkeypatch.setattr(
+        params_module,
+        "_load_available_annual_years",
+        _fake_available_years,
+    )
+
+    result = parse_params(
+        {
+            "question": "对比中国神华和贵州茅台上市以来 ROE 走势",
+            "intent": "compare",
+        }
+    )
+
+    assert seen_codes == [["601088", "600519"]]
+    assert result["time_scope"] == {
+        "mode": "open",
+        "years": [2020, 2021, 2022, 2023, 2024, 2025],
+        "periods": [f"{year}-12-31" for year in range(2020, 2026)],
+        "assumption": "",
+    }
+
+
+def test_resolve_reversed_year_range_returns_none():
+    """起止年份倒置的区间视为非法，不展开时间范围。"""
+    assert resolve_trend_time_scope("对比中国神华 2025-2021 年 ROE") is None
+
+
+def test_resolve_year_range_caps_at_twelve_periods():
+    """超过 12 年的区间保留最近 12 个年报期并说明截断。"""
+    result = resolve_trend_time_scope("中国神华 2010-2025 年 ROE 走势")
+
+    assert result["mode"] == "range"
+    assert result["years"] == list(range(2014, 2026))
+    assert len(result["periods"]) == 12
+    assert "12 期上限" in result["assumption"]
+
+
+def test_parse_trend_range_ignored_for_screen_and_backtest():
+    """选股与回测/因子查询不启用多年度趋势展开。"""
+    screen = parse_params(
+        {
+            "question": "找出近 5 年 ROE 大于 10% 的股票",
+            "intent": "screen",
+            "plan": _screen_plan(),
+        }
+    )
+    assert "time_scope" not in screen
+
+    factor = parse_params(
+        {
+            "question": "贵州茅台 2021-2025 年动量因子是多少？",
+            "intent": "backtest",
+            "plan": _backtest_plan("calc_factors"),
+        }
+    )
+    assert "time_scope" not in factor
 
 
 # ---------------------------------------------------------------------------

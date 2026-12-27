@@ -16,7 +16,12 @@ from datetime import date
 import pytest
 
 from app.data.db import connect, init_schema
-from app.tools.metrics import SUPPORTED_METRICS, calc_metrics
+from app.tools.metrics import (
+    MAX_SERIES_PERIODS,
+    SUPPORTED_METRICS,
+    calc_metrics,
+    calc_metrics_series,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -604,3 +609,257 @@ def test_calc_metrics_missing_tables_raises_runtime_error(tmp_path):
 
     with pytest.raises(RuntimeError, match="查询财务数据失败"):
         calc_metrics("601088", ["roe"], "2025-12-31", db_path=db_path)
+
+
+# ---------------------------------------------------------------------------
+# 多年度趋势：calc_metrics_series
+# ---------------------------------------------------------------------------
+
+def _create_series_database(db_path, rows, price_rows=None):
+    """创建带连续年度数据的临时数据库，供趋势工具测试使用。
+
+    rows 中每项是 (period, revenue, net_profit, equity, gross_profit)，
+    统一使用默认股本 100、无缺失标记，减少测试数据重复。
+    """
+    financial_rows = [
+        _financial_row(
+            period=period,
+            revenue=revenue,
+            net_profit=net_profit,
+            equity=equity,
+            gross_profit=gross_profit,
+            total_shares=100,
+        )
+        for period, revenue, net_profit, equity, gross_profit in rows
+    ]
+    _create_database(
+        db_path,
+        stock_rows=[_stock_row()],
+        financial_rows=financial_rows,
+        price_rows=price_rows,
+    )
+
+
+def test_calc_metrics_series_returns_points_and_summary(tmp_path):
+    """多期序列按报告期升序输出，包含首尾/变化/方向/均值/高低点/CAGR。"""
+    db_path = tmp_path / "series.duckdb"
+    _create_series_database(
+        db_path,
+        rows=[
+            (date(2020, 12, 31), 1000.0, 100.0, 1000.0, 400.0),
+            (date(2021, 12, 31), 1200.0, 120.0, 1200.0, 480.0),
+            (date(2022, 12, 31), 1500.0, 180.0, 1500.0, 600.0),
+        ],
+        price_rows=[
+            ("601088", date(2020, 12, 31), 10.0),
+            ("601088", date(2021, 12, 31), 12.0),
+            ("601088", date(2022, 12, 31), 15.0),
+        ],
+    )
+
+    result = calc_metrics_series(
+        "601088",
+        ["roe", "revenue_yoy", "pb"],
+        ["2022-12-31", "2020-12-31", "2021-12-31"],
+        db_path=db_path,
+    )
+
+    assert result["code"] == "601088"
+    assert result["company_name"] == "中国神华"
+    assert result["periods"] == ["2020-12-31", "2021-12-31", "2022-12-31"]
+    assert result["status"] == "partial"
+
+    roe = result["metrics"]["roe"]
+    assert roe["unit"] == "ratio"
+    assert roe["formula"] == "net_profit / equity"
+    assert [point["value"] for point in roe["points"]] == pytest.approx(
+        [0.1, 0.1, 0.12]
+    )
+    assert all(point["status"] == "ok" for point in roe["points"])
+    assert all("inputs" not in point for point in roe["points"])
+    assert roe["start"] == {"period": "2020-12-31", "value": pytest.approx(0.1)}
+    assert roe["end"] == {"period": "2022-12-31", "value": pytest.approx(0.12)}
+    assert roe["change"] == pytest.approx(0.02)
+    assert roe["direction"] == "up"
+    assert roe["avg"] == pytest.approx((0.1 + 0.1 + 0.12) / 3)
+    assert roe["high"]["period"] == "2022-12-31"
+    assert roe["low"]["period"] == "2020-12-31"
+    assert roe["CAGR"] == pytest.approx((0.12 / 0.1) ** (1 / 2) - 1)
+    assert roe["CAGR_reason"] is None
+    assert roe["missing_periods"] == []
+    assert roe["status"] == "ok"
+
+    revenue_yoy = result["metrics"]["revenue_yoy"]
+    assert revenue_yoy["status"] == "partial"
+    assert revenue_yoy["missing_periods"] == ["2020-12-31"]
+    assert revenue_yoy["points"][0]["value"] is None
+    assert revenue_yoy["points"][0]["status"] == "missing"
+    assert revenue_yoy["points"][1]["value"] == pytest.approx(0.2)
+    assert revenue_yoy["points"][2]["value"] == pytest.approx(0.25)
+    assert revenue_yoy["start"]["period"] == "2021-12-31"
+    assert revenue_yoy["end"]["period"] == "2022-12-31"
+    assert revenue_yoy["change"] == pytest.approx(0.05)
+    assert revenue_yoy["CAGR"] is None
+    assert "CAGR 仅适用于水平类指标" in revenue_yoy["CAGR_reason"]
+    assert revenue_yoy["issues"]
+
+    pb = result["metrics"]["pb"]
+    assert [point["value"] for point in pb["points"]] == pytest.approx([1, 1, 1])
+    assert pb["direction"] == "flat"
+    assert pb["change"] == pytest.approx(0.0)
+    assert pb["CAGR"] == pytest.approx(0.0)
+
+    json.dumps(result, ensure_ascii=False)
+
+
+def test_calc_metrics_series_defaults_to_available_annual_periods(tmp_path):
+    """periods=None 时自动选择财务表已有年报期，忽略季度期并升序排列。"""
+    db_path = tmp_path / "series-default.duckdb"
+    _create_database(
+        db_path,
+        stock_rows=[_stock_row()],
+        financial_rows=[
+            _financial_row(period=date(2020, 12, 31), net_profit=100.0, equity=1000.0),
+            _financial_row(period=date(2021, 6, 30), net_profit=60.0, equity=1000.0),
+            _financial_row(period=date(2021, 12, 31), net_profit=120.0, equity=1000.0),
+        ],
+    )
+
+    result = calc_metrics_series("601088", ["roe"], db_path=db_path)
+
+    assert result["periods"] == ["2020-12-31", "2021-12-31"]
+    assert [point["value"] for point in result["metrics"]["roe"]["points"]] == pytest.approx(
+        [0.1, 0.12]
+    )
+
+
+def test_calc_metrics_series_missing_and_invalid_points_are_not_zero(tmp_path):
+    """缺失报告期和分母非法都返回 missing，不补 0，也不计算趋势。"""
+    db_path = tmp_path / "series-missing.duckdb"
+    _create_series_database(
+        db_path,
+        rows=[
+            (date(2020, 12, 31), 1000.0, 100.0, 1000.0, 400.0),
+            (date(2022, 12, 31), 1500.0, 180.0, 0.0, 600.0),
+        ],
+    )
+
+    result = calc_metrics_series(
+        "601088",
+        ["roe"],
+        ["2020-12-31", "2021-12-31", "2022-12-31"],
+        db_path=db_path,
+    )
+
+    roe = result["metrics"]["roe"]
+    assert result["status"] == "partial"
+    assert roe["status"] == "partial"
+    assert roe["missing_periods"] == ["2021-12-31", "2022-12-31"]
+    assert [point["status"] for point in roe["points"]] == [
+        "ok",
+        "missing",
+        "missing",
+    ]
+    assert roe["points"][1]["value"] is None
+    assert "不存在" in roe["points"][1]["reason"]
+    assert roe["points"][2]["value"] is None
+    assert "equity <= 0" in roe["points"][2]["reason"]
+    assert roe["start"]["period"] == "2020-12-31"
+    assert roe["end"]["period"] == "2020-12-31"
+    assert roe["change"] is None
+    assert roe["direction"] is None
+    assert roe["CAGR"] is None
+    assert any("不足 2 个" in issue for issue in roe["issues"])
+
+
+def test_calc_metrics_series_cagr_requires_positive_endpoints(tmp_path):
+    """首尾值存在 0/负数时 CAGR 返回 None 并说明原因。"""
+    db_path = tmp_path / "series-cagr.duckdb"
+    _create_series_database(
+        db_path,
+        rows=[
+            (date(2020, 12, 31), 1000.0, -100.0, 1000.0, 400.0),
+            (date(2021, 12, 31), 1200.0, 200.0, 1000.0, 480.0),
+        ],
+    )
+
+    result = calc_metrics_series("601088", ["roe"], db_path=db_path)
+
+    roe = result["metrics"]["roe"]
+    assert roe["start"]["value"] == pytest.approx(-0.1)
+    assert roe["end"]["value"] == pytest.approx(0.2)
+    assert roe["change"] == pytest.approx(0.3)
+    assert roe["direction"] == "up"
+    assert roe["CAGR"] is None
+    assert "大于 0" in roe["CAGR_reason"]
+
+
+def test_calc_metrics_series_all_missing_returns_structured_missing(tmp_path):
+    """所有报告期都缺失时返回结构化 missing，而不是抛异常或补 0。"""
+    db_path = tmp_path / "series-empty.duckdb"
+    _create_database(db_path, stock_rows=[_stock_row()])
+
+    result = calc_metrics_series(
+        "601088",
+        ["roe"],
+        ["2020-12-31"],
+        db_path=db_path,
+    )
+
+    assert result["periods"] == ["2020-12-31"]
+    assert result["status"] == "missing"
+    roe = result["metrics"]["roe"]
+    assert roe["status"] == "missing"
+    assert roe["points"][0]["value"] is None
+    assert roe["start"] is None
+    assert roe["end"] is None
+    assert roe["avg"] is None
+    assert roe["high"] is None
+    assert roe["low"] is None
+    assert roe["CAGR"] is None
+
+
+def test_calc_metrics_series_deduplicates_periods_and_validates_limits(tmp_path):
+    """重复报告期去重后计算；空列表、非法日期和超过 12 期均抛 ValueError。"""
+    db_path = tmp_path / "series-validation.duckdb"
+    _create_series_database(
+        db_path,
+        rows=[(date(2020, 12, 31), 1000.0, 100.0, 1000.0, 400.0)],
+    )
+
+    result = calc_metrics_series(
+        "601088",
+        ["roe"],
+        ["20201231", "2020-12-31"],
+        db_path=db_path,
+    )
+    assert result["periods"] == ["2020-12-31"]
+
+    for bad_periods in (
+        [],
+        "2020-12-31",
+        [123],
+        ["2020-02-30"],
+        [f"{year}-12-31" for year in range(2010, 2010 + MAX_SERIES_PERIODS + 1)],
+    ):
+        with pytest.raises(ValueError, match="periods"):
+            calc_metrics_series("601088", ["roe"], bad_periods, db_path=db_path)
+
+    with pytest.raises(ValueError, match="code"):
+        calc_metrics_series("bad", ["roe"], ["2020-12-31"], db_path=db_path)
+    with pytest.raises(ValueError, match="指标"):
+        calc_metrics_series("601088", ["unknown"], ["2020-12-31"], db_path=db_path)
+
+
+def test_calc_metrics_series_database_errors(tmp_path):
+    """缺数据库或缺少业务表时包装为 RuntimeError。"""
+    missing = tmp_path / "missing.duckdb"
+    with pytest.raises(RuntimeError, match="财务数据库不存在"):
+        calc_metrics_series("601088", ["roe"], ["2020-12-31"], db_path=missing)
+    assert not missing.exists()
+
+    empty = tmp_path / "empty.duckdb"
+    conn = connect(empty)
+    conn.close()
+    with pytest.raises(RuntimeError, match="查询财务数据失败"):
+        calc_metrics_series("601088", ["roe"], ["2020-12-31"], db_path=empty)

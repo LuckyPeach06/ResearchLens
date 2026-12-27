@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date
 from pathlib import Path
 
@@ -42,6 +43,23 @@ SUPPORTED_METRICS = (
     "pe",
     "pb",
 )
+
+# 单次趋势查询允许的最大报告期数，避免多年度请求把结果和 Prompt 撑得过大。
+MAX_SERIES_PERIODS = 12
+
+# 适合计算复合年均增长率（CAGR）的水平类指标。revenue_yoy / profit_yoy
+# 本身已经是增长率，再对增长率算 CAGR 没有清晰业务含义，因此不计算。
+SERIES_CAGR_METRICS = frozenset({"roe", "gross_margin", "pe", "pb"})
+
+# 指标单位说明：比率类指标以小数返回（0.35 表示 35%），估值类为倍数。
+METRIC_UNITS: dict[str, str] = {
+    "roe": "ratio",
+    "gross_margin": "ratio",
+    "revenue_yoy": "ratio",
+    "profit_yoy": "ratio",
+    "pe": "multiple",
+    "pb": "multiple",
+}
 
 _STOCK_NAME_SQL = """
 SELECT name
@@ -77,7 +95,23 @@ ORDER BY trade_date DESC
 LIMIT 1
 """
 
-__all__ = ["SUPPORTED_METRICS", "calc_metrics"]
+# 默认趋势查询（periods=None）使用的年报期列表：只取每年 12 月 31 日，
+# 按报告期升序返回，调用方再截取最近 MAX_SERIES_PERIODS 期。
+_ANNUAL_PERIODS_SQL = """
+SELECT DISTINCT period
+FROM financial_report
+WHERE code = ?
+  AND EXTRACT(MONTH FROM period) = 12
+  AND EXTRACT(DAY FROM period) = 31
+ORDER BY period ASC
+"""
+
+__all__ = [
+    "MAX_SERIES_PERIODS",
+    "SUPPORTED_METRICS",
+    "calc_metrics",
+    "calc_metrics_series",
+]
 
 
 # ---------------------------------------------------------------------------
@@ -738,6 +772,359 @@ def _compute_pb(
 
 
 # ---------------------------------------------------------------------------
+# 单期指标计算核心与多年度趋势辅助
+# ---------------------------------------------------------------------------
+
+def _calculate_period_metrics(
+    conn: duckdb.DuckDBPyConnection,
+    normalized_code: str,
+    metric_names: list[str],
+    period_date: date,
+) -> dict[str, dict]:
+    """在已打开的数据库连接上计算单只股票、单个报告期的全部指标。
+
+    参数
+    ----
+    conn:
+        已打开的 DuckDB 连接。
+    normalized_code:
+        校验后的 6 位股票代码。
+    metric_names:
+        校验、去重后的指标名列表。
+    period_date:
+        解析后的报告期日期。
+
+    返回
+    ----
+    dict[str, dict]
+        指标名到 ``value / formula / inputs / reason`` 结果的映射；
+    只负责按现有口径计算，不访问数据库连接之外的外部资源。
+
+    说明
+    ----
+    calc_metrics 与 calc_metrics_series 共用本函数，保证单期与趋势查询
+    使用完全相同的指标公式、缺失标记和价格回溯逻辑，避免两套口径漂移。
+    """
+    period_text = period_date.isoformat()
+    prior_period_date = _prior_year_date(period_date)
+    prior_period_text = prior_period_date.isoformat()
+    prior_annual_date = date(period_date.year - 1, 12, 31)
+    prior_annual_text = prior_annual_date.isoformat()
+    is_annual = _is_annual_period(period_date)
+
+    # 根据请求的指标决定需要额外查询哪些数据，避免无意义 IO。
+    metric_set = set(metric_names)
+    needs_prior_ytd = bool(
+        metric_set & {"revenue_yoy", "profit_yoy"}
+        or ("pe" in metric_set and not is_annual)
+    )
+    needs_prior_annual = "pe" in metric_set and not is_annual
+    needs_price = bool(metric_set & {"pe", "pb"})
+
+    current_row = _load_financial_row(conn, normalized_code, period_date)
+    prior_row = None
+    prior_annual_row = None
+    price_row = None
+
+    # 当期整行缺失时，所有指标都直接返回“报告期数据不存在”，
+    # 不需要再查询上年同期和行情。
+    if current_row is not None:
+        if needs_prior_ytd:
+            prior_row = _load_financial_row(
+                conn,
+                normalized_code,
+                prior_period_date,
+            )
+        if needs_prior_annual:
+            prior_annual_row = _load_financial_row(
+                conn,
+                normalized_code,
+                prior_annual_date,
+            )
+        if needs_price:
+            price_row = _load_latest_price(
+                conn,
+                normalized_code,
+                period_date,
+            )
+
+    # 按调用方请求顺序计算指标。
+    results: dict[str, dict] = {}
+    for name in metric_names:
+        if name == "gross_margin":
+            results[name] = _compute_gross_margin(
+                current_row,
+                normalized_code,
+                period_text,
+            )
+        elif name == "roe":
+            results[name] = _compute_roe(
+                current_row,
+                normalized_code,
+                period_text,
+            )
+        elif name == "revenue_yoy":
+            results[name] = _compute_revenue_yoy(
+                current_row,
+                prior_row,
+                normalized_code,
+                period_text,
+                prior_period_text,
+            )
+        elif name == "profit_yoy":
+            results[name] = _compute_profit_yoy(
+                current_row,
+                prior_row,
+                normalized_code,
+                period_text,
+                prior_period_text,
+            )
+        elif name == "pe":
+            results[name] = _compute_pe(
+                current_row,
+                prior_annual_row,
+                prior_row,
+                price_row,
+                normalized_code,
+                period_text,
+                prior_period_text,
+                prior_annual_text,
+                is_annual,
+            )
+        elif name == "pb":
+            results[name] = _compute_pb(
+                current_row,
+                price_row,
+                normalized_code,
+                period_text,
+            )
+    return results
+
+
+def _validate_series_periods(periods: object) -> list[date] | None:
+    """校验趋势查询的 periods 参数并升序去重。
+
+    参数
+    ----
+    periods:
+        ``None`` 表示由数据库自动选择可用年报期；否则必须是非空列表/元组，
+        元素为 ``YYYY-MM-DD`` 或 ``YYYYMMDD`` 字符串。
+
+    返回
+    ----
+    list[date] | None
+        ``None`` 保留自动选择语义；否则返回去重升序后的报告期日期列表。
+
+    异常
+    ----
+    ValueError
+        periods 不是列表/元组、为空、包含非字符串/非法日期，或去重后
+        超过 ``MAX_SERIES_PERIODS`` 期时抛出。
+    """
+    if periods is None:
+        return None
+    if not isinstance(periods, (list, tuple)) or not periods:
+        raise ValueError(
+            "periods 必须是非空列表，例如 ['2020-12-31', '2025-12-31']"
+        )
+
+    unique_dates: set[date] = set()
+    for item in periods:
+        if not isinstance(item, str):
+            raise ValueError(f"periods 中的报告期必须是字符串，实际为：{item!r}")
+        unique_dates.add(parse_date(item, "periods", allow_compact=True))
+    ordered = sorted(unique_dates)
+    if len(ordered) > MAX_SERIES_PERIODS:
+        raise ValueError(
+            f"periods 最多支持 {MAX_SERIES_PERIODS} 期，实际为 {len(ordered)} 期"
+        )
+    return ordered
+
+
+def _point_ref(point: dict) -> dict:
+    """从数据点中抽取摘要用的 period/value 两字段。"""
+    return {
+        "period": point["period"],
+        "value": point["value"],
+    }
+
+
+def _compute_series_cagr(
+    metric: str,
+    start_point: dict,
+    end_point: dict,
+    valid_count: int,
+) -> tuple[float | None, str | None]:
+    """计算水平类指标首尾复合年均增长率（CAGR）。
+
+    参数
+    ----
+    metric:
+        标准指标名。
+    start_point:
+        首个有效数据点（含 period/value）。
+    end_point:
+        最后一个有效数据点（含 period/value）。
+    valid_count:
+        有效数据点总数。
+
+    返回
+    ----
+    tuple[float | None, str | None]
+        ``(CAGR, reason)``；可计算时 reason 为 None，否则 CAGR 为 None
+        并通过 reason 说明原因。
+
+    规则
+    ----
+    - 仅 roe / gross_margin / pe / pb 等水平类指标参与计算；
+    - 首尾值都必须大于 0，亏损/负值/0 时 CAGR 无明确含义；
+    - 跨年数优先按日历年差计算（同日同月，如各年 12-31 年报）；
+      首尾月日不同时退回实际天数 / 365.25，避免闰年造成 2020→2022
+      被算成 1.9986 年；
+    - 有效点不足 2 个或首尾日期相同也返回 None。
+    """
+    if metric not in SERIES_CAGR_METRICS:
+        return (
+            None,
+            "CAGR 仅适用于水平类指标 roe / gross_margin / pe / pb；"
+            "revenue_yoy 与 profit_yoy 本身已是增长率",
+        )
+    if valid_count < 2:
+        return None, "有效数据点不足 2 个，无法计算 CAGR"
+
+    start_value = start_point.get("value")
+    end_value = end_point.get("value")
+    if start_value is None or end_value is None:
+        return None, "首尾有效数据点缺失，无法计算 CAGR"
+    if start_value <= 0 or end_value <= 0:
+        return None, "首尾值必须均大于 0 才能计算 CAGR"
+
+    start_date = date.fromisoformat(start_point["period"])
+    end_date = date.fromisoformat(end_point["period"])
+    if (start_date.month, start_date.day) == (end_date.month, end_date.day):
+        elapsed_years = float(end_date.year - start_date.year)
+    else:
+        elapsed_years = (end_date - start_date).days / 365.25
+    if elapsed_years <= 0:
+        return None, "首尾报告期跨度不足一年，无法计算 CAGR"
+
+    cagr = (end_value / start_value) ** (1.0 / elapsed_years) - 1.0
+    if not math.isfinite(cagr):
+        return None, "CAGR 计算结果不是有限数值"
+    return cagr, None
+
+
+def _build_metric_series(
+    metric: str,
+    points: list[dict],
+    formula: str | None,
+) -> dict:
+    """根据某指标的逐年数据点生成摘要统计。
+
+    参数
+    ----
+    metric:
+        标准指标名。
+    points:
+        按报告期升序排列的数据点列表，每项含
+        ``period / value / status / reason``。
+    formula:
+        指标公式；用于帮助 compose 解释口径。
+
+    返回
+    ----
+    dict
+        包含 formula、unit、status、points、start、end、change、
+        direction、avg、high、low、CAGR、CAGR_reason、missing_periods、
+        issues 的指标序列结果。
+
+    规则
+    ----
+    - start / end 取首/末个有效数据点，而不是强行用缺失的边界点；
+    - change = end.value - start.value，direction 取 up / down / flat；
+    - 有效点不足 2 个时 change、direction、CAGR 均为 None 并写入 issues；
+    - avg/high/low 只在有效点上计算，缺失期不补 0。
+    """
+    valid_points = [point for point in points if point["status"] == "ok"]
+    missing_periods = [
+        point["period"] for point in points if point["status"] != "ok"
+    ]
+    issues: list[str] = []
+    if missing_periods:
+        issues.append(
+            "以下报告期指标缺失或不可计算：" + "、".join(missing_periods)
+        )
+
+    start = _point_ref(valid_points[0]) if valid_points else None
+    end = _point_ref(valid_points[-1]) if valid_points else None
+
+    change: float | None = None
+    direction: str | None = None
+    if len(valid_points) >= 2:
+        change = end["value"] - start["value"]
+        if change > 0:
+            direction = "up"
+        elif change < 0:
+            direction = "down"
+        else:
+            direction = "flat"
+    elif len(valid_points) == 1:
+        issues.append("有效数据点不足 2 个，无法计算变化与方向")
+    else:
+        issues.append("所有报告期指标均缺失，无法计算趋势")
+
+    if valid_points:
+        values = [point["value"] for point in valid_points]
+        average = sum(values) / len(values)
+        high_point = max(valid_points, key=lambda point: point["value"])
+        low_point = min(valid_points, key=lambda point: point["value"])
+        high = _point_ref(high_point)
+        low = _point_ref(low_point)
+    else:
+        average = None
+        high = None
+        low = None
+
+    if start is not None and end is not None:
+        cagr, cagr_reason = _compute_series_cagr(
+            metric,
+            start,
+            end,
+            len(valid_points),
+        )
+    else:
+        cagr = None
+        cagr_reason = "有效数据点不足 2 个，无法计算 CAGR"
+    if cagr_reason and cagr_reason.startswith("有效数据点不足"):
+        issues.append(cagr_reason)
+
+    if not valid_points:
+        status = "missing"
+    elif missing_periods:
+        status = "partial"
+    else:
+        status = "ok"
+
+    return {
+        "formula": formula,
+        "unit": METRIC_UNITS.get(metric),
+        "status": status,
+        "points": points,
+        "start": start,
+        "end": end,
+        "change": change,
+        "direction": direction,
+        "avg": average,
+        "high": high,
+        "low": low,
+        "CAGR": cagr,
+        "CAGR_reason": cagr_reason,
+        "missing_periods": missing_periods,
+        "issues": issues,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 对外工具接口
 # ---------------------------------------------------------------------------
 
@@ -819,51 +1206,15 @@ def calc_metrics(
     period_date = parse_date(period, "period", allow_compact=True)
     period_text = period_date.isoformat()
 
-    prior_period_date = _prior_year_date(period_date)
-    prior_period_text = prior_period_date.isoformat()
-    prior_annual_date = date(period_date.year - 1, 12, 31)
-    prior_annual_text = prior_annual_date.isoformat()
-    is_annual = _is_annual_period(period_date)
-
-    # 2. 根据请求的指标决定需要额外查询哪些数据，避免无意义 IO。
-    metric_set = set(metric_names)
-    needs_prior_ytd = bool(
-        metric_set & {"revenue_yoy", "profit_yoy"}
-        or ("pe" in metric_set and not is_annual)
-    )
-    needs_prior_annual = "pe" in metric_set and not is_annual
-    needs_price = bool(metric_set & {"pe", "pb"})
-
     try:
         with open_existing_db(db_path) as conn:
             company_name = _load_company_name(conn, normalized_code)
-            current_row = _load_financial_row(conn, normalized_code, period_date)
-
-            prior_row = None
-            prior_annual_row = None
-            price_row = None
-
-            # 当期整行缺失时，所有指标都直接返回“报告期数据不存在”，
-            # 不需要再查询上年同期和行情。
-            if current_row is not None:
-                if needs_prior_ytd:
-                    prior_row = _load_financial_row(
-                        conn,
-                        normalized_code,
-                        prior_period_date,
-                    )
-                if needs_prior_annual:
-                    prior_annual_row = _load_financial_row(
-                        conn,
-                        normalized_code,
-                        prior_annual_date,
-                    )
-                if needs_price:
-                    price_row = _load_latest_price(
-                        conn,
-                        normalized_code,
-                        period_date,
-                    )
+            results = _calculate_period_metrics(
+                conn,
+                normalized_code,
+                metric_names,
+                period_date,
+            )
     except duckdb.Error as exc:
         # 缺表、数据库损坏、锁冲突等底层错误统一包装为工具层异常。
         raise RuntimeError(
@@ -874,60 +1225,183 @@ def calc_metrics(
             )
         ) from exc
 
-    # 3. 按调用方请求顺序计算指标。
-    results: dict[str, dict] = {}
-    for name in metric_names:
-        if name == "gross_margin":
-            results[name] = _compute_gross_margin(
-                current_row,
-                normalized_code,
-                period_text,
-            )
-        elif name == "roe":
-            results[name] = _compute_roe(
-                current_row,
-                normalized_code,
-                period_text,
-            )
-        elif name == "revenue_yoy":
-            results[name] = _compute_revenue_yoy(
-                current_row,
-                prior_row,
-                normalized_code,
-                period_text,
-                prior_period_text,
-            )
-        elif name == "profit_yoy":
-            results[name] = _compute_profit_yoy(
-                current_row,
-                prior_row,
-                normalized_code,
-                period_text,
-                prior_period_text,
-            )
-        elif name == "pe":
-            results[name] = _compute_pe(
-                current_row,
-                prior_annual_row,
-                prior_row,
-                price_row,
-                normalized_code,
-                period_text,
-                prior_period_text,
-                prior_annual_text,
-                is_annual,
-            )
-        elif name == "pb":
-            results[name] = _compute_pb(
-                current_row,
-                price_row,
-                normalized_code,
-                period_text,
-            )
-
     return {
         "code": normalized_code,
         "company_name": company_name,
         "period": period_text,
         "metrics": results,
+    }
+
+
+@tool_guard(timeout_seconds=30.0)
+def calc_metrics_series(
+    code: str,
+    metrics: list[str],
+    periods: list[str] | None = None,
+    *,
+    db_path: str | Path | None = None,
+) -> dict:
+    """按股票代码和多个报告期计算指标序列与趋势摘要。
+
+    参数
+    ----
+    code:
+        6 位股票代码字符串，例如 ``"601088"``；允许首尾空白。
+    metrics:
+        需要计算趋势的指标名称列表，可选值与 ``calc_metrics`` 相同；
+        重复指标按首次出现顺序去重。
+    periods:
+        可选报告期列表，元素支持 ``YYYY-MM-DD`` 或 ``YYYYMMDD``；内部会
+        去重并升序排列，最多 ``MAX_SERIES_PERIODS``（12）期。
+        传 ``None`` 时自动读取该股票在财务表中已有的年报期（12-31），
+        按升序保留最近 12 期；显式传空列表会抛 ``ValueError``。
+    db_path:
+        可选数据库路径，默认项目 ``data/research_lens.duckdb``。
+
+    返回
+    ----
+    dict
+        结构如下（节选）::
+
+            {
+                "code": "601088",
+                "company_name": "中国神华",
+                "periods": ["2020-12-31", ...],
+                "status": "ok" | "partial" | "missing",
+                "metrics": {
+                    "roe": {
+                        "formula": "net_profit / equity",
+                        "unit": "ratio",
+                        "status": "partial",
+                        "points": [
+                            {"period": "2020-12-31", "value": 0.12,
+                             "status": "ok", "reason": None},
+                            {"period": "2021-06-30", "value": None,
+                             "status": "missing", "reason": "..."}
+                        ],
+                        "start": {"period": "2020-12-31", "value": 0.12},
+                        "end": {"period": "2025-12-31", "value": 0.15},
+                        "change": 0.03,
+                        "direction": "up",
+                        "avg": 0.135,
+                        "high": {"period": "...", "value": ...},
+                        "low": {"period": "...", "value": ...},
+                        "CAGR": 0.0456,
+                        "CAGR_reason": None,
+                        "missing_periods": ["2021-06-30"],
+                        "issues": ["以下报告期指标缺失或不可计算：..."]
+                    }
+                }
+            }
+
+        - 每个数据点只保留 period/value/status/reason，不包含单期工具的
+          ``inputs``，控制 Prompt 长度；
+        - 缺失期 ``value=None``、``status="missing"``，不补 0；
+        - start/end 取首个/最后一个有效数据点，有效点不足 2 个时
+          change/direction/CAGR 为 None；
+        - CAGR 仅对 roe/gross_margin/pe/pb 且在首尾值均 > 0 时计算，
+          其余返回 None 并给出 ``CAGR_reason``；
+        - 比率类指标 value 仍为小数，展示为百分数由回答层处理。
+
+    异常
+    ----
+    ValueError
+        ``code``、``metrics`` 或 ``periods`` 不合法。
+    RuntimeError
+        数据库文件不存在，或读取表结构、执行查询失败。
+    """
+    # 1. 校验参数，非法输入在打开数据库前直接失败。
+    normalized_code = validate_stock_code(code)
+    metric_names = _validate_metrics(metrics)
+    requested_periods = _validate_series_periods(periods)
+
+    try:
+        with open_existing_db(db_path) as conn:
+            company_name = _load_company_name(conn, normalized_code)
+
+            if requested_periods is None:
+                rows = conn.execute(
+                    _ANNUAL_PERIODS_SQL,
+                    [normalized_code],
+                ).fetchall()
+                available_periods: list[date] = []
+                for row in rows:
+                    if not row or row[0] is None:
+                        continue
+                    raw_period = row[0]
+                    if isinstance(raw_period, date):
+                        available_periods.append(raw_period)
+                    else:
+                        available_periods.append(
+                            parse_date(str(raw_period)[:10], "period")
+                        )
+                period_dates = sorted(set(available_periods))[-MAX_SERIES_PERIODS:]
+            else:
+                period_dates = requested_periods
+
+            period_texts = [item.isoformat() for item in period_dates]
+            raw_by_period: list[tuple[str, dict[str, dict]]] = []
+            for period_date in period_dates:
+                raw_results = _calculate_period_metrics(
+                    conn,
+                    normalized_code,
+                    metric_names,
+                    period_date,
+                )
+                raw_by_period.append((period_date.isoformat(), raw_results))
+    except duckdb.Error as exc:
+        # 缺表、数据库损坏、锁冲突等底层错误统一包装为工具层异常。
+        raise RuntimeError(
+            errors.database_query_failed_error(
+                normalized_code,
+                None,
+                exc,
+            )
+        ) from exc
+
+    # 2. 按指标整理逐年数据点与摘要统计。
+    metrics_result: dict[str, dict] = {}
+    for name in metric_names:
+        points: list[dict] = []
+        formula: str | None = None
+        for period_text, raw_results in raw_by_period:
+            raw_metric = raw_results.get(name, {})
+            if formula is None:
+                formula = raw_metric.get("formula")
+            value = raw_metric.get("value")
+            if value is None:
+                points.append(
+                    {
+                        "period": period_text,
+                        "value": None,
+                        "status": "missing",
+                        "reason": raw_metric.get("reason"),
+                    }
+                )
+            else:
+                points.append(
+                    {
+                        "period": period_text,
+                        "value": float(value),
+                        "status": "ok",
+                        "reason": None,
+                    }
+                )
+        metrics_result[name] = _build_metric_series(name, points, formula)
+
+    # 3. 顶层状态汇总：全部指标完整为 ok，全部缺失为 missing，其余 partial。
+    statuses = [item["status"] for item in metrics_result.values()]
+    if not statuses or all(status == "missing" for status in statuses):
+        overall_status = "missing"
+    elif any(status != "ok" for status in statuses):
+        overall_status = "partial"
+    else:
+        overall_status = "ok"
+
+    return {
+        "code": normalized_code,
+        "company_name": company_name,
+        "periods": period_texts,
+        "status": overall_status,
+        "metrics": metrics_result,
     }

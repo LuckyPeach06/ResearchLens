@@ -161,11 +161,46 @@ _STOCK_CODE_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
 _YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 _YEAR_CONTEXT_RE = re.compile(r"\s*(?:年度|年|一季报|第一季度|半年报|中报|三季报|第三季度|季报|年报)")
 
-# 区间/近 N 年：当前不展开多年度，交由后续多年度扩展处理。
+# 区间、近 N 年、开放年份范围的写法：
+# - 2020-2025 / 2020 年至 2025 年；
+# - 近 5 年 / 最近5年 / 过去三年（支持中文数字）；
+# - 上市以来 / 历年 / 所有年份 / 全部年度 / 每年等。
 _YEAR_RANGE_RE = re.compile(
-    r"(?:19|20)\d{2}\s*(?:年)?\s*[-–—~～至到]\s*(?:19|20)\d{2}"
+    r"(?<!\d)(?P<start>(?:19|20)\d{2})\s*年?\s*"
+    r"(?:到|至|-|—|–|~|～)\s*"
+    r"(?P<end>(?:19|20)\d{2})\s*年?"
 )
-_RECENT_YEARS_RE = re.compile(r"近\s*\d+\s*年")
+_RECENT_YEARS_RE = re.compile(
+    r"(?:近|最近|过去)\s*(?P<years>\d+|[一二两三四五六七八九十]+)\s*年"
+)
+_TREND_OPEN_RE = re.compile(r"上市以来|所有年份|全部年度|所有年度|历年|各年度?|每年")
+
+# 单次趋势查询最多展示的年报期数，与 calc_metrics_series 的上限保持一致。
+MAX_TREND_PERIODS = 12
+
+# 趋势题型关键词：出现在问题中时，即使没有显式年份，也默认按最近 3 个
+# 年报期做趋势分析；避免使用过宽的“变化”一词，以防把单期同比问题误判
+# 成多年趋势。
+TREND_QUERY_KEYWORDS: tuple[str, ...] = (
+    "趋势",
+    "走势",
+    "历年",
+    "逐年",
+    "各年",
+    "每年",
+    "多年",
+    "年度变化",
+    "变化趋势",
+    "变化情况",
+    "年度对比",
+    "演变",
+    "发展轨迹",
+    "近几年",
+    "近年来",
+    "过去几年",
+    "多年来",
+    "这些年的",
+)
 
 # 最近 N 期/季度的财务数据查询数量。
 _PERIODS_COUNT_RE = re.compile(r"(?:最近|近)\s*(\d+)\s*(?:期|个季度)")
@@ -352,11 +387,343 @@ def _report_period_suffix(tail_text: str) -> str:
     return "12-31"
 
 
+def _load_available_annual_years(
+    codes: list[str] | None = None,
+) -> list[int]:
+    """查询本地财务表中可用的年报年份。
+
+    参数
+    ----
+    codes:
+        可选股票代码列表。为空（None 或空列表）时返回全表出现过的年报年份；
+        传入一家公司时返回该公司的年报年份；传入多家公司时返回各公司
+        年报年份的交集，保证多公司趋势对比时每家公司都有对应年份。
+
+    返回
+    ----
+    list[int]
+        去重并升序排列的年度列表；数据库不存在、缺表、无数据或查询异常时
+        返回空列表，并由调用方决定是否退回默认口径。
+    """
+    normalized_codes = [
+        item.strip()
+        for item in (codes or [])
+        if isinstance(item, str) and item.strip()
+    ]
+    try:
+        with open_existing_db() as conn:
+            if not normalized_codes:
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT EXTRACT(YEAR FROM period)::INTEGER AS year
+                    FROM financial_report
+                    WHERE EXTRACT(MONTH FROM period) = 12
+                      AND EXTRACT(DAY FROM period) = 31
+                    ORDER BY year
+                    """
+                ).fetchall()
+                return [int(row[0]) for row in rows if row and row[0] is not None]
+
+            placeholders = ",".join("?" for _ in normalized_codes)
+            rows = conn.execute(
+                f"""
+                SELECT code, EXTRACT(YEAR FROM period)::INTEGER AS year
+                FROM financial_report
+                WHERE EXTRACT(MONTH FROM period) = 12
+                  AND EXTRACT(DAY FROM period) = 31
+                  AND code IN ({placeholders})
+                """,
+                list(normalized_codes),
+            ).fetchall()
+    except (RuntimeError, duckdb.Error, OSError) as exc:
+        logger.warning("查询可用年报年份失败，将不使用开放年份范围：%s", exc)
+        return []
+
+    years_by_code: dict[str, set[int]] = {
+        code: set() for code in normalized_codes
+    }
+    for row in rows:
+        if not row or row[0] is None or row[1] is None:
+            continue
+        years_by_code.setdefault(str(row[0]), set()).add(int(row[1]))
+    if not years_by_code:
+        return []
+    common_years = set.intersection(*years_by_code.values())
+    return sorted(common_years)
+
+
+def _parse_year_count(text: str) -> int | None:
+    """把“5”“三”“十二”等年数写法转换为正整数。
+
+    参数
+    ----
+    text:
+        正则捕获到的年数字符串，可能是阿拉伯数字或 1~99 的中文数字。
+
+    返回
+    ----
+    int | None
+        转换后的年数；无法识别或小于等于 0 时返回 None。
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    normalized = text.strip()
+    if normalized.isdigit():
+        value = int(normalized)
+        return value if value > 0 else None
+
+    digits = {
+        "零": 0,
+        "一": 1,
+        "二": 2,
+        "两": 2,
+        "三": 3,
+        "四": 4,
+        "五": 5,
+        "六": 6,
+        "七": 7,
+        "八": 8,
+        "九": 9,
+    }
+    if "十" in normalized:
+        left, right = normalized.split("十", 1)
+        if len(left) > 1 or len(right) > 1:
+            return None
+        tens = digits.get(left, 1) if left else 1
+        units = digits.get(right, 0) if right else 0
+        value = tens * 10 + units
+        return value if value > 0 else None
+    if len(normalized) == 1 and normalized in digits:
+        value = digits[normalized]
+        return value if value > 0 else None
+    return None
+
+
+def _extract_explicit_years(question: str) -> list[tuple[int, str]]:
+    """提取带有年份/报告期上下文的显式年份及后缀文本。
+
+    参数
+    ----
+    question:
+        用户问题文本。
+
+    返回
+    ----
+    list[tuple[int, str]]
+        按出现顺序排列的 ``(year, tail_text)`` 列表；tail_text 用于判断
+        一季度/半年报/三季报等报告期后缀。只有年份后紧跟“年/年度/季报”
+        等上下文的数字才会被识别，避免把股票代码或金额中的四位数字
+        当成年份。
+    """
+    explicit_years: list[tuple[int, str]] = []
+    for match in _YEAR_RE.finditer(question):
+        tail = question[match.end():match.end() + 12]
+        if not _YEAR_CONTEXT_RE.match(tail):
+            continue
+        explicit_years.append((int(match.group(1)), tail))
+    return explicit_years
+
+
+def _make_annual_scope(
+    years: list[int],
+    mode: str,
+    *,
+    assumption: str = "",
+) -> TimeScope:
+    """根据年份列表构造年报口径的 TimeScope。
+
+    参数
+    ----
+    years:
+        请求的年度列表；会去重、升序排列，并在超过 ``MAX_TREND_PERIODS``
+        时保留最近 12 年。
+    mode:
+        TimeScope 模式，取值 range / recent / open / trend_default。
+    assumption:
+        口径说明文案；发生年份截断时会在末尾追加说明。
+
+    返回
+    ----
+    TimeScope
+        years 与 periods 一一对应，period 统一为 ``YYYY-12-31``。
+    """
+    normalized_years = sorted({int(year) for year in years})
+    note = ""
+    if len(normalized_years) > MAX_TREND_PERIODS:
+        note = (
+            f"时间跨度共 {len(normalized_years)} 年，超过 {MAX_TREND_PERIODS} 期上限，"
+            f"仅保留最近 {MAX_TREND_PERIODS} 个年报期"
+        )
+        normalized_years = normalized_years[-MAX_TREND_PERIODS:]
+    if note:
+        assumption = f"{assumption}；{note}" if assumption else note
+    return {
+        "mode": mode,
+        "years": normalized_years,
+        "periods": [f"{year}-12-31" for year in normalized_years],
+        "assumption": assumption,
+    }
+
+
+def is_trend_question(
+    question: str,
+    intent: str | None = None,
+) -> bool:
+    """判断问题是否属于多年度趋势/系列查询。
+
+    参数
+    ----
+    question:
+        用户问题文本。
+    intent:
+        可选意图标签；screen（选股）和 backtest（回测/因子）不使用
+        趋势系列工具，传入时直接返回 False。
+
+    返回
+    ----
+    bool
+        命中以下任一条件时为 True：
+        - 含“趋势/走势/历年/逐年/各年度/演变”等趋势关键词；
+        - 含年份区间（如 2020-2025）；
+        - 含“近 N 年/最近 N 年/过去 N 年”；
+        - 含“上市以来/所有年份/历年/每年”等开放年份描述；
+        - 出现两个及以上带年份上下文的显式年份（如“2023 年和 2024 年”）。
+    """
+    if not isinstance(question, str) or not question.strip():
+        return False
+    normalized_intent = intent.strip().lower() if isinstance(intent, str) else None
+    if normalized_intent in {"screen", "backtest"}:
+        return False
+
+    text = question.strip()
+    if (
+        _YEAR_RANGE_RE.search(text)
+        or _RECENT_YEARS_RE.search(text)
+        or _TREND_OPEN_RE.search(text)
+    ):
+        return True
+    if any(keyword in text for keyword in TREND_QUERY_KEYWORDS):
+        return True
+    distinct_years = {year for year, _ in _extract_explicit_years(text)}
+    return len(distinct_years) >= 2
+
+
+def resolve_trend_time_scope(
+    question: str,
+    *,
+    codes: list[str] | None = None,
+) -> TimeScope | None:
+    """解析多年度趋势问题的时间范围。
+
+    参数
+    ----
+    question:
+        用户问题文本。
+    codes:
+        已识别的公司代码列表，用于“上市以来/所有年份/历年”等开放年份
+        查询；多家公司取交集。
+
+    返回
+    ----
+    TimeScope | None
+        - 显式年份区间 ``2020-2025``：``mode="range"``；
+        - ``近/最近/过去 N 年``：``mode="recent"``，以本地最新年报期为
+          锚点倒推 N 年；
+        - ``上市以来/所有年份/历年/全部年度``：``mode="open"``，年份来自
+          本地财务表已有年报期（多公司取交集）；
+        - 多个显式年份（如“2023 年和 2024 年”）：``mode="range"``；
+        - 趋势问题但未指定时间：``mode="trend_default"``，默认最近 3 个
+          年报期，并在 assumption 中说明；
+        - 非趋势问题、只有单个显式年份（留给单期解析）、区间非法或无法
+          取得最新年报期时返回 None。
+
+    说明
+    ----
+    区间和近 N 年最多保留最近 12 个年报期，与 calc_metrics_series 的
+    期数上限一致；多个显式年份若带“三季报/半年报”等后缀，按各年对应
+    的报告期后缀生成 periods。
+    """
+    if not isinstance(question, str) or not question.strip():
+        return None
+    text = question.strip()
+
+    # 1. 显式年份区间优先于其他规则。
+    range_match = _YEAR_RANGE_RE.search(text)
+    if range_match is not None:
+        start_year = int(range_match.group("start"))
+        end_year = int(range_match.group("end"))
+        if start_year > end_year:
+            return None
+        return _make_annual_scope(
+            list(range(start_year, end_year + 1)),
+            "range",
+        )
+
+    # 2. 近/最近/过去 N 年：以最新年报期为锚点倒推。
+    recent_match = _RECENT_YEARS_RE.search(text)
+    if recent_match is not None:
+        years_count = _parse_year_count(recent_match.group("years"))
+        if years_count is None:
+            return None
+        latest_period = _load_latest_annual_period()
+        if not latest_period or not latest_period[:4].isdigit():
+            return None
+        anchor_year = int(latest_period[:4])
+        years = list(range(anchor_year - years_count + 1, anchor_year + 1))
+        return _make_annual_scope(years, "recent")
+
+    # 3. 开放年份范围：从本地财务表取可用年报年份；多公司取交集。
+    if _TREND_OPEN_RE.search(text):
+        available_years = _load_available_annual_years(codes)
+        if not available_years:
+            return None
+        return _make_annual_scope(available_years, "open")
+
+    # 4. 多个显式年份：按年份升序展开，报告期后缀使用首次出现的语境。
+    explicit_years = _extract_explicit_years(text)
+    distinct_years: dict[int, str] = {}
+    for year, tail in explicit_years:
+        distinct_years.setdefault(year, tail)
+    if len(distinct_years) >= 2:
+        ordered_years = sorted(distinct_years)
+        periods = [
+            f"{year}-{_report_period_suffix(distinct_years[year])}"
+            for year in ordered_years
+        ]
+        result: TimeScope = {
+            "mode": "range",
+            "years": ordered_years,
+            "periods": periods,
+            "assumption": "",
+        }
+        return result
+
+    # 只有一个显式年份时留给 _parse_time_scope 的单期解析逻辑，
+    # 避免“2025 年 ROE 趋势”被默认三年覆盖。
+    if explicit_years:
+        return None
+
+    # 5. 趋势问题未指定时间：默认最近 3 个年报期。
+    if not is_trend_question(text):
+        return None
+    latest_period = _load_latest_annual_period()
+    if not latest_period or not latest_period[:4].isdigit():
+        return None
+    anchor_year = int(latest_period[:4])
+    years = list(range(anchor_year - 2, anchor_year + 1))
+    assumption = (
+        f"未指定时间范围，趋势分析默认使用最近 3 个年报期 "
+        f"{years[0]}-{years[-1]} 年（基于最新年报期 {latest_period}）"
+    )
+    return _make_annual_scope(years, "trend_default", assumption=assumption)
+
+
 def _parse_time_scope(
     question: str,
     intent: str | None,
     *,
     default_latest_annual: bool = True,
+    codes: list[str] | None = None,
 ) -> TimeScope | None:
     """解析问题的时间范围并生成统一的 TimeScope。
 
@@ -369,34 +736,48 @@ def _parse_time_scope(
     default_latest_annual:
         未指定时间时是否默认使用最新年报期；回测、筛选与因子查询等
         场景传 False，避免把“最新年报期”当成回测/因子日期。
+    codes:
+        已识别股票代码列表，用于开放年份范围（上市以来/历年/所有年份）
+        查询；多公司取年报年份交集。
 
     返回
     ----
     TimeScope | None
         - 显式单一明确年份：
           ``{"mode": "explicit", "years": [year], "periods": [period], "assumption": ""}``；
+        - 多年度趋势/区间/近 N 年/开放年份：由
+          ``resolve_trend_time_scope`` 返回 range / recent / open /
+          trend_default 口径；趋势问题未指定时间时默认最近 3 个年报期；
         - 非 screen 意图且允许默认口径时未指定时间：
           ``{"mode": "latest_annual", ...}``，取最新年报期并写入口径说明；
-        - screen 意图、default_latest_annual=False、多年份/区间/“近 N 年”
-          或无法确定最新年报期时返回 None，不设置默认时间范围。
+        - screen 意图、default_latest_annual=False、区间非法或无法确定
+          最新年报期时返回 None，不设置默认时间范围。
 
     说明
     ----
-    多年度区间和“近 N 年”当前不展开，由后续多年度扩展统一处理；
-    这里返回 None 让 retrieve 不按年份过滤、相关多期工具自然降级。
+    - 选股、回测与因子查询不启用多年度趋势展开，保持原有单期/默认行为；
+    - 区间、近 N 年、开放年份等跨年份描述若无法解析出有效范围，返回
+      None，而不是回退为“最新年报期”，避免把多年度问题静默缩成单年。
     """
-    # 1. 区间、“近 N 年”等跨年份描述当前不展开。
-    if _YEAR_RANGE_RE.search(question) or _RECENT_YEARS_RE.search(question):
+    allow_trend = intent != "screen" and default_latest_annual
+    has_cross_year_marker = bool(
+        _YEAR_RANGE_RE.search(question)
+        or _RECENT_YEARS_RE.search(question)
+        or _TREND_OPEN_RE.search(question)
+    )
+
+    # 1. 多年度趋势/区间/近 N 年/开放年份：仅对非选股、非回测/因子场景启用。
+    if allow_trend:
+        trend_scope = resolve_trend_time_scope(question, codes=codes)
+        if trend_scope is not None:
+            return trend_scope
+        if has_cross_year_marker:
+            return None
+    elif has_cross_year_marker:
         return None
 
     # 2. 提取带有年份/报告期上下文的显式年份，例如“2025 年”“2025 年三季报”。
-    explicit_years: list[tuple[int, str]] = []
-    for match in _YEAR_RE.finditer(question):
-        tail = question[match.end():match.end() + 12]
-        if not _YEAR_CONTEXT_RE.match(tail):
-            continue
-        year = int(match.group(1))
-        explicit_years.append((year, tail))
+    explicit_years = _extract_explicit_years(question)
 
     if explicit_years:
         distinct_years = {year for year, _ in explicit_years}
@@ -1002,9 +1383,10 @@ def parse_params(state: ResearchState) -> dict[str, Any]:
                 question,
                 intent,
                 default_latest_annual=False,
+                codes=codes,
             )
     else:
-        time_scope = _parse_time_scope(question, intent)
+        time_scope = _parse_time_scope(question, intent, codes=codes)
     period: str | None = None
     if time_scope:
         periods = time_scope.get("periods") or []
