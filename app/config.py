@@ -42,6 +42,12 @@ class Settings(BaseSettings):
     # data/research_lens.duckdb。build_graph() 自身默认仍为关闭，不受影响。
     trace_enabled: bool = True
     trace_db_path: str = ""
+    # 跨会话长期记忆：按用户隔离保存偏好与历史分析摘要（app_state.db）；
+    # 条数上限按类别分别计数，超过 TTL 的记录读取时过滤、写入时清理。
+    memory_enabled: bool = True
+    memory_max_preferences: int = Field(default=20, ge=1)
+    memory_max_analysis: int = Field(default=50, ge=1)
+    memory_ttl_seconds: float = Field(default=7776000.0, gt=0)
 
     # API / SSE 流式
     # 单次 /chat SSE 请求的最长持续时间（秒）与心跳间隔（秒）

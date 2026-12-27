@@ -6,7 +6,9 @@
 2. **登录令牌**（``auth_tokens``）：只保存令牌的 SHA-256 哈希与过期时间，
    原始令牌只在登录/注册响应中返回给客户端 Cookie；
 3. **会话**（``sessions``）：会话元数据（归属用户、标题、最近问题、轮次、
-   创建/活跃时间）以及跨轮恢复用的状态快照 ``state_json``。
+   创建/活跃时间）以及跨轮恢复用的状态快照 ``state_json``；
+4. **长期记忆**（``user_memories``）：用户偏好与历史分析摘要，按 ``user_id``
+   隔离；具体读写逻辑位于 ``app.storage.memory_store``。
 
 连接与权限策略
 --------------
@@ -83,41 +85,73 @@ MAX_THREAD_ID_LENGTH = 128
 # 标题允许的空白控制字符；NUL 与其他 C0 控制字符会被拒绝。
 _ALLOWED_CONTROL_CHARS = frozenset({"\t", "\n", "\r"})
 
-# SQLite 表结构：用户、登录令牌、会话元数据。
+# SQLite 表结构：用户、登录令牌、会话元数据与长期记忆。
+# SQLite 不支持 DuckDB 的 COMMENT ON 语法，字段说明统一使用 SQL ``--`` 行内注释，
+# 既随建表脚本一起维护，也便于直接阅读和排查数据库结构。
 APP_DB_SCHEMA_SQL = """
+-- 1. 用户表：本地账号体系；用户名大小写不敏感唯一，首个注册用户自动成为管理员。
 CREATE TABLE IF NOT EXISTS users (
-    user_id TEXT PRIMARY KEY,
-    username TEXT NOT NULL COLLATE NOCASE UNIQUE,
-    password_hash TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    is_admin INTEGER NOT NULL DEFAULT 0
+    user_id TEXT PRIMARY KEY,                        -- 用户唯一 ID（登录令牌、会话、记忆的归属键）
+    username TEXT NOT NULL COLLATE NOCASE UNIQUE,    -- 登录用户名，大小写不敏感唯一
+    password_hash TEXT NOT NULL,                     -- PBKDF2-HMAC-SHA256 密码哈希（不保存明文密码）
+    created_at TEXT NOT NULL,                        -- 注册时间（ISO 8601 文本）
+    is_admin INTEGER NOT NULL DEFAULT 0              -- 是否管理员：1 是 / 0 否
 );
 
+-- 2. 登录令牌表：Cookie 令牌只保存 SHA-256 哈希，原始令牌不落库。
 CREATE TABLE IF NOT EXISTS auth_tokens (
-    token_hash TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    created_at REAL NOT NULL,
-    expires_at REAL NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    token_hash TEXT PRIMARY KEY,                     -- 令牌 SHA-256 哈希（主键；不保存原始令牌）
+    user_id TEXT NOT NULL,                           -- 所属用户 ID
+    created_at REAL NOT NULL,                        -- 令牌创建时间（Unix 秒）
+    expires_at REAL NOT NULL,                        -- 令牌过期时间（Unix 秒）
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE -- 删除用户时级联删除令牌
 );
 
+-- 登录令牌按用户查询与级联清理索引。
 CREATE INDEX IF NOT EXISTS idx_auth_tokens_user
     ON auth_tokens(user_id);
 
+-- 3. 会话表：会话归属用户，保存列表展示元数据与跨轮上下文快照。
 CREATE TABLE IF NOT EXISTS sessions (
-    session_id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    title TEXT NOT NULL,
-    last_question TEXT NOT NULL,
-    turn_count INTEGER NOT NULL DEFAULT 0,
-    created_at REAL NOT NULL,
-    updated_at REAL NOT NULL,
-    state_json TEXT NOT NULL DEFAULT '{}',
-    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+    session_id TEXT PRIMARY KEY,                     -- 会话 ID（同时作为 LangGraph thread_id）
+    user_id TEXT NOT NULL,                           -- 所属用户 ID（会话隔离边界）
+    title TEXT NOT NULL,                             -- 会话标题（通常由首个问题生成）
+    last_question TEXT NOT NULL,                     -- 最近一次用户问题预览（列表展示与搜索）
+    turn_count INTEGER NOT NULL DEFAULT 0,           -- 累计对话轮数
+    created_at REAL NOT NULL,                        -- 会话创建时间（Unix 秒）
+    updated_at REAL NOT NULL,                        -- 最近活跃时间（Unix 秒；TTL 与排序依据）
+    state_json TEXT NOT NULL DEFAULT '{}',           -- 多轮上下文快照 JSON（messages/memory_summary/code/codes/time_scope）
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE -- 删除用户时级联删除会话
 );
 
+-- 会话列表按用户与最近活跃时间查询索引。
 CREATE INDEX IF NOT EXISTS idx_sessions_user_updated
     ON sessions(user_id, updated_at DESC);
+
+-- 4. 长期记忆表：用户偏好与历史分析摘要，按 user_id 严格隔离。
+CREATE TABLE IF NOT EXISTS user_memories (
+    memory_id TEXT PRIMARY KEY,                      -- 记忆唯一 ID
+    user_id TEXT NOT NULL,                           -- 所属用户 ID（隔离边界）
+    kind TEXT NOT NULL,                              -- 记忆类别：preference 偏好 / analysis 历史分析摘要
+    memory_key TEXT NOT NULL,                        -- 分类键：偏好为固定 key，分析为 code+period+问题指纹
+    content TEXT NOT NULL,                           -- 记忆正文：偏好内容或分析结论摘要（已清洗、截断、脱敏）
+    code TEXT,                                       -- 分析涉及股票代码（偏好类为 NULL）
+    company_name TEXT,                               -- 分析涉及公司名称（偏好类为 NULL）
+    period TEXT,                                     -- 分析报告期（YYYY-MM-DD，偏好类为 NULL）
+    question TEXT,                                   -- 分析对应的用户问题（偏好类为 NULL）
+    citations_json TEXT NOT NULL DEFAULT '[]',       -- 引用定位列表 JSON（doc_id/company_name/report_year/page）
+    trace_id TEXT,                                   -- 关联的 Trace 链路 ID（可选）
+    session_id TEXT,                                 -- 来源会话 ID（可选）
+    created_at REAL NOT NULL,                        -- 首次创建时间（Unix 秒）
+    updated_at REAL NOT NULL,                        -- 最近更新时间（Unix 秒；排序与条数淘汰依据）
+    expires_at REAL,                                 -- 过期时间（Unix 秒；NULL 表示不过期）
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE, -- 删除用户时级联删除记忆
+    UNIQUE (user_id, kind, memory_key)               -- 同一用户同类记忆按 key 唯一，重复写入覆盖更新
+);
+
+-- 长期记忆按用户、类别与更新时间查询/淘汰索引。
+CREATE INDEX IF NOT EXISTS idx_user_memories_user_kind_updated
+    ON user_memories(user_id, kind, updated_at DESC);
 """
 
 __all__ = [
@@ -237,7 +271,7 @@ def _ensure_admin_column(conn: sqlite3.Connection) -> None:
 
 
 def init_app_schema(path: str | Path | None = None) -> None:
-    """幂等创建用户、令牌、会话表及索引。"""
+    """幂等创建用户、令牌、会话、长期记忆表及索引。"""
     with open_app_db(path) as conn:
         conn.executescript(APP_DB_SCHEMA_SQL)
         _ensure_admin_column(conn)
