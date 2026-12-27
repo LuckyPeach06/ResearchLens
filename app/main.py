@@ -42,11 +42,11 @@ import uvicorn
 from fastapi import FastAPI
 
 from app.agent.graph import build_graph
-from app.storage.memory_store import SqliteMemoryStore
 from app.api.admin import router as admin_router
 from app.api.auth import install_auth
 from app.api.chat import router as chat_router
 from app.api.guard import install_guard
+from app.api.memory import install_memory
 from app.api.reports import install_reports
 from app.api.sessions import install_sessions, router as sessions_router
 from app.api.ui import install_ui
@@ -117,13 +117,8 @@ def create_app(
     install_auth(application, current_settings)
     # 安装会话存储：SQLite 会话注册表，并绑定 checkpointer thread 清理回调。
     install_sessions(application, current_settings)
-    # 长期记忆存储：与用户/会话共用应用状态 SQLite，按当前配置设置条数上限与 TTL。
-    application.state.memory_store = SqliteMemoryStore(
-        current_settings.app_db_path,
-        max_preferences=current_settings.memory_max_preferences,
-        max_analysis=current_settings.memory_max_analysis,
-        ttl_seconds=current_settings.memory_ttl_seconds,
-    )
+    # 安装长期记忆：与用户/会话共用应用状态 SQLite，挂载 /memory 管理接口。
+    install_memory(application, current_settings)
     # 安装请求守卫：/chat 的 Content-Type/请求体大小校验、按 IP 限流与异常处理。
     install_guard(application, current_settings)
 
