@@ -6,8 +6,9 @@
    和模型名，配置缺失时抛出可读的 ``RuntimeError``，不把 Key 写入日志；
 2. **客户端创建与缓存**：统一构造 ``ChatOpenAI``，设置默认 temperature、
    超时与重试次数；按配置缓存客户端，避免每次调用重复创建连接池；
-3. **统一调用入口**：``invoke_llm()`` 执行一次同步调用，返回结构化
-   ``LLMResponse``，包含回复文本、实际模型、token usage 和调用耗时；
+3. **统一调用入口**：``invoke_llm()`` 执行一次同步调用，``stream_llm()``
+   执行同步流式调用并通过回调逐块产出正文增量；两者都返回结构化
+   ``LLMResponse``（回复文本、实际模型、token usage 与调用耗时）；
 4. **异常归一**：把底层 SDK/网络异常包装成 ``RuntimeError``，保留原始
    异常链，并对错误信息中的 API Key 做脱敏处理。
 
@@ -15,18 +16,20 @@
 --------
 - 本模块不负责 Prompt 模板和版本管理（属于 ``app/agent/prompts/``）；
 - 不负责意图分类、计划生成、答案生成等业务逻辑；
-- 不负责流式输出、结构化输出等高级能力，后续需要时在本模块基础上扩展；
-- 不负责 Trace 持久化；``invoke_llm()`` 在返回前会尝试调用
-  ``app.observe.usage.record_llm_usage()`` 记录 Token/成本事件（仅当当前
-  存在 Trace 会话时生效），观测失败会被忽略，不影响调用结果。
+- 不负责业务层的 SSE 协议与答案拼装：``stream_llm()`` 只把模型文本增量
+  交给 ``on_delta`` 回调，是否展示、如何重置由调用方决定；
+- 不负责 Trace 持久化；``invoke_llm()`` / ``stream_llm()`` 在返回前会尝试
+  调用 ``app.observe.usage.record_llm_usage()`` 记录 Token/成本事件（仅当
+  当前存在 Trace 会话时生效），观测失败会被忽略，不影响调用结果。
 """
 
 from __future__ import annotations
 
+import logging
 import math
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,6 +41,8 @@ from app.config import settings
 from app.observe.usage import record_llm_usage
 
 
+logger = logging.getLogger(__name__)
+
 # 默认生成温度：投研场景优先稳定、可复现，默认使用 0。
 DEFAULT_TEMPERATURE = 0.0
 
@@ -48,8 +53,12 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_RETRIES = 2
 
 # 模型客户端缓存：key 为完整解析后的配置参数，value 为 ChatOpenAI 实例。
-# 缓存可复用底层 HTTP 连接池，同时保证不同模型/temperature 参数互不干扰。
-_LLM_CACHE: dict[tuple[str, str, str, float, float, int, bool], ChatOpenAI] = {}
+# 缓存可复用底层 HTTP 连接池，同时保证不同模型/temperature/流式用量开关
+# 的客户端互不干扰。
+_LLM_CACHE: dict[
+    tuple[str, str, str, float, float, int, bool, bool],
+    ChatOpenAI,
+] = {}
 _LLM_CACHE_LOCK = threading.Lock()
 
 __all__ = [
@@ -60,6 +69,7 @@ __all__ = [
     "get_llm",
     "invoke_llm",
     "reset_llm_cache",
+    "stream_llm",
 ]
 
 
@@ -197,6 +207,7 @@ def get_llm(
     temperature: float | None = None,
     timeout: float | None = None,
     max_retries: int | None = None,
+    stream_usage: bool = False,
 ) -> ChatOpenAI:
     """获取配置好的 ChatOpenAI 客户端。
 
@@ -210,6 +221,10 @@ def get_llm(
         可选超时秒数覆盖；默认使用 ``DEFAULT_TIMEOUT_SECONDS``。
     max_retries:
         可选自动重试次数覆盖；默认使用 ``DEFAULT_MAX_RETRIES``。
+    stream_usage:
+        是否在流式调用结束时让底层返回 token usage。默认 ``False``，
+        此时传给 ``ChatOpenAI`` 的参数与旧版完全一致；为 ``True`` 时
+        额外传入 ``stream_usage=True`` 并作为独立客户端缓存。
 
     返回
     ----
@@ -219,7 +234,7 @@ def get_llm(
     异常
     ----
     ValueError
-        model、temperature、timeout 或 max_retries 参数不合法。
+        model、temperature、timeout、max_retries 或 stream_usage 参数不合法。
     RuntimeError
         LLM_API_KEY、LLM_BASE_URL 或 LLM_MODEL_ID 配置缺失时抛出。
     """
@@ -236,6 +251,8 @@ def get_llm(
         DEFAULT_MAX_RETRIES if max_retries is None else max_retries,
         "max_retries",
     )
+    if not isinstance(stream_usage, bool):
+        raise ValueError("stream_usage 必须是布尔值")
 
     prefer_ipv4 = prefer_ipv4_enabled(settings)
     cache_key = (
@@ -246,6 +263,7 @@ def get_llm(
         resolved_timeout,
         resolved_max_retries,
         prefer_ipv4,
+        stream_usage,
     )
 
     # 缓存查看和创建放在同一把锁内：FastAPI 多线程并发调用时不会重复
@@ -263,6 +281,10 @@ def get_llm(
             "timeout": resolved_timeout,
             "max_retries": resolved_max_retries,
         }
+        if stream_usage:
+            # 流式调用需要底层在结束块附带 usage；默认非流式路径不传该参数，
+            # 保持旧客户端的构造参数与缓存行为不变。
+            llm_kwargs["stream_usage"] = True
         if prefer_ipv4:
             # 开启 NETWORK_PREFER_IPV4 时为 SDK 注入绑定 IPv4 的 httpx 客户端，
             # 避免优先连接不可达的 IPv6 地址；默认关闭保持 SDK 原行为。
@@ -555,6 +577,148 @@ def invoke_llm(
     try:
         # 旁路观测：只有当前处于 Trace 会话时才记录 Token/成本事件；
         # 记录失败不得影响 LLM 调用结果。
+        record_llm_usage(
+            model=actual_model,
+            usage=usage,
+            latency_ms=latency_ms,
+        )
+    except Exception:  # noqa: BLE001 - 观测失败不得影响 LLM 调用
+        pass
+    return response
+
+
+def stream_llm(
+    prompt: str,
+    *,
+    on_delta: Callable[[str], None] | None = None,
+    model: str | None = None,
+    temperature: float | None = None,
+    timeout: float | None = None,
+    max_retries: int | None = None,
+) -> LLMResponse:
+    """以同步流式方式调用 LLM，并在返回时汇总为完整的结构化响应。
+
+    参数
+    ----
+    prompt:
+        发送给模型的文本，必须是非空字符串。
+    on_delta:
+        可选增量回调，每收到一块非空文本就调用一次，参数为该块文本；
+        回调异常只记录 warning 并被忽略，不影响模型调用与最终结果；
+        为 None 时不对外发送增量。
+    model / temperature / timeout / max_retries:
+        可选的单次调用覆盖参数，含义与 :func:`get_llm` 相同。
+
+    返回
+    ----
+    LLMResponse
+        包含完整回复文本（所有增量拼接）、实际模型名、归一后的 token
+        usage 与整次调用的耗时（毫秒）。
+
+    异常
+    ----
+    ValueError
+        prompt 为空、on_delta 不是可调用对象，或覆盖参数不合法时抛出。
+    RuntimeError
+        LLM 配置缺失，或流式调用失败（网络、超时、限流、鉴权等）时抛出；
+        错误信息中不会包含 API Key，已发出的增量不会回滚，由调用方按
+        reset / error 语义处理。
+
+    说明
+    ----
+    1. 使用带 ``stream_usage=True`` 的独立客户端缓存调用 ``llm.stream()``，
+       以便在最后一块拿到 token usage；如果底层客户端没有 ``stream()``
+       方法（测试替身等），退回 ``invoke()`` 并一次性把完整正文交给
+       ``on_delta``；
+    2. usage 以最后一个非空值为准，模型名优先取响应元数据，缺失时回退
+       请求模型名；上游未返回 usage 时保持空字典，不虚构 0；
+    3. 返回前与 ``invoke_llm()`` 一样调用 ``record_llm_usage()``，让流式
+       调用也进入 ``logs.llm_usage`` 统计，观测失败被忽略；
+    4. 无论正常结束还是异常退出，都会尽力关闭底层流迭代器。
+    """
+    normalized_prompt = validate_non_empty_str(prompt, "prompt")
+    if on_delta is not None and not callable(on_delta):
+        raise ValueError("on_delta 必须是可调用对象")
+    resolved_model = _resolve_model(model)
+    llm = get_llm(
+        model=resolved_model,
+        temperature=temperature,
+        timeout=timeout,
+        max_retries=max_retries,
+        stream_usage=True,
+    )
+    api_key = (
+        settings.llm_api_key.strip()
+        if isinstance(settings.llm_api_key, str)
+        else ""
+    )
+
+    def emit_delta(text: str) -> None:
+        """安全地把增量交给调用方回调；回调失败不得打断模型流。"""
+        if not text or on_delta is None:
+            return
+        try:
+            on_delta(text)
+        except Exception as exc:  # noqa: BLE001 - 展示回调是旁路能力
+            logger.warning(
+                "流式增量回调失败（已忽略）：%s",
+                type(exc).__name__,
+            )
+
+    started = time.perf_counter()
+    parts: list[str] = []
+    usage: dict[str, int] = {}
+    actual_model = resolved_model
+
+    try:
+        stream_method = getattr(llm, "stream", None)
+        if callable(stream_method):
+            iterator = stream_method(normalized_prompt)
+            try:
+                for chunk in iterator:
+                    chunk_text = _extract_content(chunk)
+                    if chunk_text:
+                        parts.append(chunk_text)
+                        emit_delta(chunk_text)
+                    chunk_usage = _extract_usage(chunk)
+                    if chunk_usage:
+                        usage = chunk_usage
+                    actual_model = _extract_model_name(
+                        chunk,
+                        actual_model,
+                    )
+            finally:
+                close = getattr(iterator, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:  # noqa: BLE001 - 关闭流失败可忽略
+                        pass
+        else:
+            # 兼容没有实现 stream() 的客户端替身：退回一次性调用并整体回调。
+            message = llm.invoke(normalized_prompt)
+            content = _extract_content(message)
+            if content:
+                parts.append(content)
+                emit_delta(content)
+            usage = _extract_usage(message)
+            actual_model = _extract_model_name(message, resolved_model)
+    except Exception as exc:
+        error_text = _sanitize_error_text(str(exc), api_key)
+        raise RuntimeError(
+            f"LLM 流式调用失败（model={resolved_model}）："
+            f"{type(exc).__name__}: {error_text}"
+        ) from exc
+
+    latency_ms = round((time.perf_counter() - started) * 1000.0, 3)
+    response = LLMResponse(
+        content="".join(parts),
+        model=actual_model,
+        usage=usage,
+        latency_ms=latency_ms,
+    )
+    try:
+        # 旁路观测：与 invoke_llm 一致，流式调用结束也记录 token / 成本。
         record_llm_usage(
             model=actual_model,
             usage=usage,
