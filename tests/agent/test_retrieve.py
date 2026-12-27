@@ -26,7 +26,12 @@ from app.agent.nodes.retrieve import (
     DEFAULT_TOP_K,
     EMPTY_RESULTS_NOTICE,
     MAX_MERGED_DOCS,
+    MAX_MULTI_YEAR_CALLS,
+    MAX_MULTI_YEAR_DOCS,
     MISSING_QUESTION_NOTICE,
+    MULTI_YEAR_EMPTY_NOTICE_TEMPLATE,
+    MULTI_YEAR_TOP_K,
+    MULTI_YEAR_TRUNCATED_NOTICE,
     SUB_QUERY_TOP_K,
     retrieve,
 )
@@ -177,7 +182,6 @@ def test_retrieve_invalid_question_skips_search_and_adds_notice(
         ({}, None),
         ({"years": []}, None),
         ({"years": [2025]}, 2025),
-        ({"years": [2024, 2025]}, None),
         ({"years": ["2025"]}, None),
     ],
     ids=[
@@ -185,7 +189,6 @@ def test_retrieve_invalid_question_skips_search_and_adds_notice(
         "empty-scope",
         "empty-years",
         "single-year",
-        "multiple-years",
         "non-int-year",
     ],
 )
@@ -194,7 +197,7 @@ def test_retrieve_forwards_query_code_year_and_top_k(
     time_scope,
     expected_year,
 ):
-    """query/code/top_k 透传给工具，仅单一明确年份时下推 year 过滤。"""
+    """单年或缺失时间范围时透传 query/code/top_k，仅单一明确年份下推 year。"""
     captured: list[dict[str, Any]] = []
 
     def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
@@ -801,3 +804,317 @@ def test_prepare_turn_resets_query_rewrite_state():
     )
 
     assert update["query_rewrite"] == {}
+
+
+# ---------------------------------------------------------------------------
+# 最小多年度检索
+# ---------------------------------------------------------------------------
+
+def test_retrieve_multi_years_calls_each_year_in_order_and_keeps_report_year(
+    monkeypatch,
+):
+    """多年度按年份升序逐年调用，每年 Top2，结果保序且保留 report_year。"""
+    clear_query_cache()
+    captured: list[dict[str, Any]] = []
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        captured.append(kwargs)
+        year = kwargs["year"]
+        return [
+            _make_doc(
+                f"doc-{year}-a",
+                10 + (year - 2020) * 2,
+                report_year=year,
+                chunk_index=1,
+                text=f"{year} 年片段A",
+            ),
+            _make_doc(
+                f"doc-{year}-b",
+                11 + (year - 2020) * 2,
+                report_year=year,
+                chunk_index=2,
+                text=f"{year} 年片段B",
+            ),
+        ]
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    result = retrieve(
+        {
+            "question": "中国神华 ROE 是多少？",
+            "code": "601088",
+            "time_scope": {"years": [2022, 2020, 2021]},
+        }
+    )
+
+    assert [call["year"] for call in captured] == [2020, 2021, 2022]
+    assert all(call["code"] == "601088" for call in captured)
+    assert all(call["top_k"] == MULTI_YEAR_TOP_K for call in captured)
+    assert len({call["query"] for call in captured}) == 1
+    assert [doc["report_year"] for doc in result["docs"]] == [
+        2020,
+        2020,
+        2021,
+        2021,
+        2022,
+        2022,
+    ]
+    assert [citation["report_year"] for citation in result["citations"]] == [
+        2020,
+        2020,
+        2021,
+        2021,
+        2022,
+        2022,
+    ]
+    assert "notices" not in result
+
+
+def test_retrieve_multi_years_missing_year_writes_notice_without_fake_docs(
+    monkeypatch,
+):
+    """某个年份检索为空时保留其他年份结果，并写明年份提示且不伪造文档。"""
+    clear_query_cache()
+    captured: list[dict[str, Any]] = []
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        captured.append(kwargs)
+        year = kwargs["year"]
+        if year == 2021:
+            return []
+        return [
+            _make_doc(
+                f"doc-{year}",
+                10 + (year - 2020),
+                report_year=year,
+                text=f"{year} 年片段",
+            )
+        ]
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    result = retrieve(
+        {
+            "question": "中国神华 ROE 是多少？",
+            "code": "601088",
+            "time_scope": {"years": [2020, 2021, 2022]},
+        }
+    )
+
+    assert [call["year"] for call in captured] == [2020, 2021, 2022]
+    assert [doc["report_year"] for doc in result["docs"]] == [2020, 2022]
+    assert result["notices"] == [
+        MULTI_YEAR_EMPTY_NOTICE_TEMPLATE.format(years="2021")
+    ]
+
+
+def test_retrieve_multi_years_low_score_year_treated_as_empty(monkeypatch):
+    """某年只有低于相关性阈值的片段时视为该年空结果并写提示。"""
+    clear_query_cache()
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        year = kwargs["year"]
+        if year == 2020:
+            return [_make_doc("low", 1, report_year=2020, score=0.01)]
+        return [_make_doc("ok", 2, report_year=year, score=0.9)]
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    result = retrieve(
+        {
+            "question": "中国神华 ROE 是多少？",
+            "code": "601088",
+            "time_scope": {"years": [2020, 2021]},
+        }
+    )
+
+    assert [doc["doc_id"] for doc in result["docs"]] == ["ok"]
+    assert result["notices"] == [
+        MULTI_YEAR_EMPTY_NOTICE_TEMPLATE.format(years="2020")
+    ]
+
+
+def test_retrieve_multi_years_all_empty_returns_notices(monkeypatch):
+    """多年份全部为空时返回空结果、统一空结果提示和年份提示。"""
+    monkeypatch.setattr(
+        retrieve_module,
+        "search_disclosures",
+        lambda **kwargs: [],
+    )
+
+    result = retrieve(
+        {
+            "question": "中国神华 ROE 是多少？",
+            "code": "601088",
+            "time_scope": {"years": [2020, 2021]},
+        }
+    )
+
+    assert result == {
+        "docs": [],
+        "citations": [],
+        "notices": [
+            EMPTY_RESULTS_NOTICE,
+            MULTI_YEAR_EMPTY_NOTICE_TEMPLATE.format(years="2020、2021"),
+        ],
+    }
+
+
+def test_retrieve_multi_years_caps_at_max_docs_and_keeps_every_year(monkeypatch):
+    """6 年 × 每年 2 条超过上限 8 条时，仍保证每个有结果的年份至少 1 条。"""
+    clear_query_cache()
+    years = [2020, 2021, 2022, 2023, 2024, 2025]
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        year = kwargs["year"]
+        return [
+            _make_doc(
+                f"doc-{year}-{index}",
+                index,
+                report_year=year,
+                chunk_index=index,
+                text=f"{year} 片段{index}",
+            )
+            for index in (1, 2)
+        ]
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    result = retrieve(
+        {
+            "question": "中国神华 ROE 是多少？",
+            "code": "601088",
+            "time_scope": {"years": years},
+        }
+    )
+
+    assert len(result["docs"]) == MAX_MULTI_YEAR_DOCS == 8
+    assert {doc["report_year"] for doc in result["docs"]} == set(years)
+    doc_years = [doc["report_year"] for doc in result["docs"]]
+    assert doc_years == sorted(doc_years)
+    assert len(result["citations"]) <= MAX_MULTI_YEAR_DOCS
+    assert "notices" not in result
+
+
+def test_retrieve_multi_years_dedupes_identical_docs(monkeypatch):
+    """同一片段在同一年重复返回时按身份去重，引用同步去重。"""
+    clear_query_cache()
+    duplicate = _make_doc(
+        "doc-dup",
+        8,
+        report_year=2020,
+        chunk_index=1,
+        text="重复片段",
+    )
+    other = _make_doc(
+        "doc-other",
+        9,
+        report_year=2021,
+        chunk_index=1,
+        text="另一年片段",
+    )
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        if kwargs["year"] == 2020:
+            return [duplicate, deepcopy(duplicate)]
+        return [other]
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    result = retrieve(
+        {
+            "question": "中国神华 ROE 是多少？",
+            "code": "601088",
+            "time_scope": {"years": [2020, 2021]},
+        }
+    )
+
+    assert result["docs"] == [duplicate, other]
+    assert len(result["citations"]) == 2
+
+
+def test_retrieve_multi_company_multi_year_caps_calls_and_notice(monkeypatch):
+    """多公司 × 多年份总调用不超过 12 次，超出时写截断提示。"""
+    clear_query_cache()
+    captured: list[dict[str, Any]] = []
+    codes = ["601088", "600900", "600519"]
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        captured.append(kwargs)
+        year = kwargs["year"]
+        code = kwargs["code"]
+        return [
+            _make_doc(
+                f"doc-{code}-{year}",
+                10,
+                code=code,
+                company_name=f"公司{code}",
+                report_year=year,
+                chunk_index=1,
+                text=f"{code} {year} 片段",
+            )
+        ]
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    result = retrieve(
+        {
+            "question": "这几家公司 ROE 走势如何？",
+            "codes": codes,
+            "time_scope": {"years": [2020, 2021, 2022, 2023, 2024, 2025]},
+        }
+    )
+
+    assert len(captured) == MAX_MULTI_YEAR_CALLS == 12
+    assert [call["year"] for call in captured] == [
+        2020,
+        2020,
+        2020,
+        2021,
+        2021,
+        2021,
+        2022,
+        2022,
+        2022,
+        2023,
+        2023,
+        2023,
+    ]
+    assert [call["code"] for call in captured[:3]] == codes
+    assert len(result["docs"]) <= MAX_MULTI_YEAR_DOCS
+    assert MULTI_YEAR_TRUNCATED_NOTICE in result["notices"]
+
+
+def test_retrieve_multi_years_skips_query_rewrite_sub_queries(monkeypatch):
+    """多年份场景只执行年份循环主查询，不展开查询改写子查询。"""
+    clear_query_cache()
+    captured: list[dict[str, Any]] = []
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        captured.append(kwargs)
+        year = kwargs["year"]
+        return [
+            _make_doc(
+                f"doc-{year}",
+                10 + (year - 2024),
+                report_year=year,
+                text=f"{year} 片段",
+            )
+        ]
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    result = retrieve(
+        {
+            "question": "它的毛利率和 ROE 是多少？",
+            "code": "601088",
+            "time_scope": {"years": [2024, 2025]},
+        }
+    )
+
+    assert [call["year"] for call in captured] == [2024, 2025]
+    assert len(captured) == 2
+    assert len({call["query"] for call in captured}) == 1
+    assert "query_rewrite" in result
+    assert result["query_rewrite"]["sub_queries"]
+    assert [doc["report_year"] for doc in result["docs"]] == [2024, 2025]

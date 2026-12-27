@@ -207,3 +207,59 @@ def test_plan_clone_preserves_optional_step_args(monkeypatch):
 
     returned_args["codes"].append("600900")
     assert original_step["args"]["codes"] == ["601088", "600519"]
+
+
+# ---------------------------------------------------------------------------
+# 多年度趋势计划
+# ---------------------------------------------------------------------------
+
+def test_planner_includes_calc_metrics_series_tool():
+    """工具白名单包含多年度趋势工具。"""
+    assert "calc_metrics_series" in AVAILABLE_TOOL_NAMES
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "分析中国神华近 5 年 ROE 走势",
+        "对比中国神华 2021-2025 年 ROE",
+        "中国神华 2023 年和 2024 年 ROE 分别是多少？",
+        "分析中国神华的 ROE 趋势",
+    ],
+)
+def test_trend_questions_plan_retrieve_series_compose(question):
+    """趋势问题规划为 retrieve → calc_metrics_series → compose。"""
+    steps = plan({"intent": "analyze", "question": question})["plan"]
+
+    assert [(step["step"], step["tool"]) for step in steps] == [
+        ("retrieve", "search_disclosures"),
+        ("act", "calc_metrics_series"),
+        ("compose", None),
+    ]
+    assert all(step["reason"].strip() for step in steps)
+
+
+def test_screen_plan_ignores_multi_year_trend_detection():
+    """选股问题即使含“近 5 年”也保持屏幕筛选计划，不走趋势工具。"""
+    steps = plan(
+        {
+            "intent": "screen",
+            "question": "找出近 5 年 ROE 大于 15% 的股票",
+        }
+    )["plan"]
+
+    tools = [step["tool"] for step in steps]
+    assert "screen_stocks" in tools
+    assert "calc_metrics_series" not in tools
+
+
+def test_backtest_factor_plan_ignores_multi_year_trend_detection():
+    """回测/因子问题含年份区间时仍走因子或回测计划，不走趋势工具。"""
+    steps = plan(
+        {
+            "intent": "backtest",
+            "question": "贵州茅台 2021-2025 年动量因子是多少？",
+        }
+    )["plan"]
+
+    assert [step["tool"] for step in steps] == ["calc_factors", None]

@@ -5,18 +5,18 @@
 
 1. ``code / codes``：从问题中识别股票代码或股票池公司名称；
 2. ``time_scope``：解析显式年份/报告期，未指定时间时按投研默认口径取
-   最新年报期，并在 ``assumption`` 中记录口径说明；筛选、回测执行与因子
-   查询不套用默认年报期；
+   最新年报期，并在 ``assumption`` 中记录口径说明；趋势问题支持显式区间、
+   近 N 年、上市以来/历年等开放年份与默认最近 3 个年报期；筛选、回测执行
+   与因子查询不套用趋势/默认年报期；
 3. ``plan``：给 planner 生成的 ``act`` 步骤补齐 ``args``（``get_financials``、
-   ``calc_metrics``、``screen_stocks``、``calc_factors``、``calc_factor_panel``、
-   ``run_factor_backtest``），供 act 节点直接调用工具；因子别名、
-   ``前N只`` 持仓数量与回测日期范围会被解析为对应参数；多公司对比问题会把
-   ``get_financials`` / ``calc_metrics`` 按公司展开为多个 act 步骤，每个步骤
-   带各自的公司 ``code``。
+   ``calc_metrics``、``calc_metrics_series``、``screen_stocks``、``calc_factors``、
+   ``calc_factor_panel``、``run_factor_backtest``），供 act 节点直接调用工具；
+   因子别名、``前N只`` 持仓数量与回测日期范围会被解析为对应参数；多公司
+   问题会把 ``get_financials`` / ``calc_metrics`` / ``calc_metrics_series``
+   按公司展开为多个 act 步骤，每个步骤带各自的公司 ``code``。
 
 当前阶段采用确定性规则解析，不调用 LLM；无法识别的字段保持缺失，
-由后续工具参数校验失败后在 act 节点记录并降级。多年度趋势展开不在本节点
-处理，留给后续多年度扩展。
+由后续工具参数校验失败后在 act 节点记录并降级。
 """
 
 from __future__ import annotations
@@ -108,7 +108,9 @@ _BACKTEST_SINGLE_YEAR_RE = re.compile(
 
 # 支持按公司展开为多个 act 步骤的工具：它们都以单公司 code 为必需参数。
 # 多公司问题会为每家公司复制一份步骤，各自填入对应 code，由 act 顺序执行。
-_MULTI_COMPANY_TOOLS = frozenset({"get_financials", "calc_metrics"})
+_MULTI_COMPANY_TOOLS = frozenset(
+    {"get_financials", "calc_metrics", "calc_metrics_series"}
+)
 
 # 筛选比较词到工具层比较符的映射。
 _OPERATOR_MAP: dict[str, str] = {
@@ -1106,18 +1108,21 @@ def _build_tool_args(
     periods: int | None,
     factor_names: list[str] | None = None,
     backtest_args: dict[str, Any] | None = None,
+    series_periods: list[str] | None = None,
 ) -> dict[str, Any]:
     """按工具类型构造一个 act 步骤的调用参数。
 
     参数
     ----
     tool:
-        计划步骤中的工具名（get_financials / calc_metrics / screen_stocks /
-        calc_factors / calc_factor_panel / run_factor_backtest）。
+        计划步骤中的工具名（get_financials / calc_metrics /
+        calc_metrics_series / screen_stocks / calc_factors /
+        calc_factor_panel / run_factor_backtest）。
     code:
         解析出的单一公司代码；未解析到或存在多家公司时为 None。
     metrics:
-        标准指标名列表（calc_metrics 使用，缺省时使用全部支持指标）。
+        标准指标名列表（calc_metrics / calc_metrics_series 使用，缺省时
+        使用全部支持指标）。
     period:
         单一报告期或因子基准日期（YYYY-MM-DD）；未解析到时为 None。
     filters:
@@ -1130,6 +1135,8 @@ def _build_tool_args(
         解析出的标准因子名列表；因子工具未提到因子时不传，使用默认值。
     backtest_args:
         回测日期范围参数字典（start_date / end_date）。
+    series_periods:
+        趋势工具的报告期列表（YYYY-MM-DD，按升序），来自 TimeScope.periods。
 
     返回
     ----
@@ -1152,6 +1159,17 @@ def _build_tool_args(
         args["metrics"] = list(metrics)
         if period:
             args["period"] = period
+        return args
+
+    if tool == "calc_metrics_series":
+        args = {}
+        if code:
+            args["code"] = code
+        args["metrics"] = list(metrics)
+        if series_periods:
+            args["periods"] = list(series_periods)
+        elif period:
+            args["periods"] = [period]
         return args
 
     if tool == "screen_stocks":
@@ -1209,6 +1227,7 @@ def _fill_plan_args(
     periods: int | None,
     factor_names: list[str] | None = None,
     backtest_args: dict[str, Any] | None = None,
+    series_periods: list[str] | None = None,
 ) -> list[PlanStep]:
     """为计划中的 act 步骤补齐工具调用参数，并在多公司时按公司展开步骤。
 
@@ -1229,6 +1248,12 @@ def _fill_plan_args(
         筛选数量限制。
     periods:
         财务查询期数。
+    factor_names:
+        解析出的标准因子名列表。
+    backtest_args:
+        回测日期范围参数字典。
+    series_periods:
+        多年度趋势工具的报告期列表（来自 TimeScope.periods）。
 
     返回
     ----
@@ -1241,10 +1266,11 @@ def _fill_plan_args(
     ----
     - 单公司（或未识别公司）时保持原有行为：只填单个 ``code``（未识别时
       不填 ``code``），不改变计划步骤数量；
-    - 多公司时，对 ``get_financials`` / ``calc_metrics`` 每个原步骤按
-      ``codes`` 顺序展开为多个步骤，每个步骤独立填入当前公司 ``code``，
-      其余参数（指标、报告期、已有 args）一致；``code`` 字段始终以当前
-      展开公司为准，避免原步骤中的旧 code 覆盖；
+    - 多公司时，对 ``get_financials`` / ``calc_metrics`` /
+      ``calc_metrics_series`` 每个原步骤按 ``codes`` 顺序展开为多个步骤，
+      每个步骤独立填入当前公司 ``code``，其余参数（指标、报告期、已有
+      args）一致；``code`` 字段始终以当前展开公司为准，避免原步骤中的
+      旧 code 覆盖；
     - 非 act 步骤、未知工具、``screen_stocks`` 等不展开；
     - 不修改传入的计划和步骤字典。
     """
@@ -1286,6 +1312,7 @@ def _fill_plan_args(
                     periods=periods,
                     factor_names=factor_names,
                     backtest_args=backtest_args,
+                    series_periods=series_periods,
                 )
                 merged_args = {
                     **parsed_args,
@@ -1307,6 +1334,7 @@ def _fill_plan_args(
             periods=periods,
             factor_names=factor_names,
             backtest_args=backtest_args,
+            series_periods=series_periods,
         )
         if tool == "calc_factor_panel" and len(normalized_codes) > 1:
             parsed_args["codes"] = list(normalized_codes)
@@ -1364,8 +1392,18 @@ def parse_params(state: ResearchState) -> dict[str, Any]:
         if isinstance(step, dict) and isinstance(step.get("tool"), str)
     }
 
-    # 1. 公司代码：优先使用问题中出现的名称/代码，其次沿用调用方传入的 code。
+    # 1. 公司代码：优先使用问题中出现的名称/代码；追问等省略公司名的问题
+    #    沿用上一轮保留在 state.codes / state.code 中的上下文实体。
     codes = _find_company_codes(question)
+    if not codes:
+        raw_existing_codes = state.get("codes")
+        if isinstance(raw_existing_codes, (list, tuple)):
+            for item in raw_existing_codes:
+                if not isinstance(item, str):
+                    continue
+                normalized = item.strip()
+                if normalized and normalized not in codes:
+                    codes.append(normalized)
     if not codes:
         existing_code = state.get("code")
         if isinstance(existing_code, str) and existing_code.strip():
@@ -1388,8 +1426,14 @@ def parse_params(state: ResearchState) -> dict[str, Any]:
     else:
         time_scope = _parse_time_scope(question, intent, codes=codes)
     period: str | None = None
+    series_periods: list[str] = []
     if time_scope:
         periods = time_scope.get("periods") or []
+        series_periods = [
+            item
+            for item in periods
+            if isinstance(item, str) and item.strip()
+        ]
         if len(periods) == 1:
             period = periods[0]
 
@@ -1416,6 +1460,7 @@ def parse_params(state: ResearchState) -> dict[str, Any]:
         periods=periods_count,
         factor_names=factor_names,
         backtest_args=backtest_args,
+        series_periods=series_periods,
     )
 
     update: dict[str, Any] = {"plan": updated_plan}

@@ -9,14 +9,20 @@ dense + BM25 召回、RRF 融合与 Rerank 重排），并把结果整理为下�
    口语化、指代、简称与复合问题改写为主查询与可选子查询；清晰问题原样
    检索，不改变原有查询；
 3. 仅在 ``time_scope.years`` 为单一明确年份时，将该年份下推为检索过滤条件；
+   ``time_scope.years`` 为多个年份时进入最小多年度检索：按年份升序逐年调用
+   ``search_disclosures``（每年 ``MULTI_YEAR_TOP_K`` 条），过滤低分片段后
+   按年份保序保留至少一条/年，总上限 ``MAX_MULTI_YEAR_DOCS`` 条；
 4. 单公司问题先执行主查询，再按顺序执行子查询（子查询失败只记告警并
    降级），多路结果按先出现优先去重并截断；多公司问题（``codes`` 含多个
-   代码）仍按公司循环调用检索，但只使用主查询，避免调用数膨胀；
+   代码）仍按公司循环调用检索，但只使用主查询，避免调用数膨胀；多年度
+   场景同样只使用主查询，不展开子查询；多公司 × 多年份总调用数硬上限
+   ``MAX_MULTI_YEAR_CALLS`` 次，超过时写截断提示；
 5. 检索非空时，``docs`` 保留片段（过滤 Rerank 分数低于
    ``MIN_RERANK_SCORE`` 的低相关片段），``citations`` 按 ``(doc_id, page)``
    去重并保留首次出现顺序，只保留引用定位字段；
 6. 问题缺失/空白、检索为空或全部片段低于相关性阈值时，不伪造占位文档，
-   而是返回空的 ``docs / citations`` 并在 ``notices`` 中写入提示；触发
+   而是返回空的 ``docs / citations`` 并在 ``notices`` 中写入提示；多年度
+   检索中某年无结果时写明年份提示，不得为该年份虚构引用；触发
    改写时同时写入 ``query_rewrite`` 元信息，LLM 改写产生 usage 时附加
    ``usage`` 增量。
 
@@ -56,6 +62,22 @@ MAX_MERGED_DOCS = DEFAULT_MAX_MERGED_DOCS
 # 正常投研问题实测分数在 0.16 以上，乱码类问题低于 0.05。
 MIN_RERANK_SCORE = 0.10
 
+# 多年度检索参数：每年召回 Top2（足够覆盖趋势问题），最终最多保留 8 条，
+# 多公司 × 多年份总调用次数硬上限 12 次，避免上下文与费用膨胀。
+MULTI_YEAR_TOP_K = 2
+MAX_MULTI_YEAR_DOCS = 8
+MAX_MULTI_YEAR_CALLS = 12
+
+# 多年度检索中某些年份为空时的提示模板；{years} 为年份顿号列表。
+MULTI_YEAR_EMPTY_NOTICE_TEMPLATE = (
+    "未检索到以下年份的公告/年报原文：{years}，请勿为这些年份虚构引用。"
+)
+
+# 多公司 × 多年份调用次数达到上限时的提示。
+MULTI_YEAR_TRUNCATED_NOTICE = (
+    "多公司多年份检索调用次数达到上限，部分公司或年份未完成检索。"
+)
+
 # 问题缺失、非字符串或全空白时的提示文案。
 MISSING_QUESTION_NOTICE = "缺少有效的用户问题，未执行公告/年报检索。"
 
@@ -69,15 +91,20 @@ __all__ = [
     "DEFAULT_TOP_K",
     "EMPTY_RESULTS_NOTICE",
     "MAX_MERGED_DOCS",
+    "MAX_MULTI_YEAR_CALLS",
+    "MAX_MULTI_YEAR_DOCS",
     "MIN_RERANK_SCORE",
     "MISSING_QUESTION_NOTICE",
+    "MULTI_YEAR_EMPTY_NOTICE_TEMPLATE",
+    "MULTI_YEAR_TOP_K",
+    "MULTI_YEAR_TRUNCATED_NOTICE",
     "SUB_QUERY_TOP_K",
     "retrieve",
 ]
 
 
 def _resolve_year(time_scope: TimeScope | None) -> int | None:
-    """从统一时间范围上下文解析公告检索年份。
+    """从统一时间范围上下文解析单一公告检索年份。
 
     参数
     ----
@@ -89,12 +116,12 @@ def _resolve_year(time_scope: TimeScope | None) -> int | None:
     ----
     int | None
         单一明确年份；``time_scope`` 缺失、``years`` 为空/多个或类型
-        不合法时返回 None，表示不按年份过滤检索。
+        不合法时返回 None，表示不按单一年份过滤检索。
 
     说明
     ----
-    多年度（例如“近 N 年”）检索需要按年份分批召回或扩展检索接口，
-    当前不做展开，统一回退为不按年份过滤。
+    多个年份由 ``_resolve_years`` 解析并进入多年度检索分支，本函数保持
+    原有单年语义以兼容现有调用方。
     """
     if not isinstance(time_scope, dict):
         return None
@@ -105,6 +132,34 @@ def _resolve_year(time_scope: TimeScope | None) -> int | None:
     if isinstance(year, bool) or not isinstance(year, int):
         return None
     return year
+
+
+def _resolve_years(time_scope: TimeScope | None) -> list[int]:
+    """从统一时间范围上下文解析年份列表。
+
+    参数
+    ----
+    time_scope:
+        工作流统一的时间范围上下文；读取 ``years`` 列表。
+
+    返回
+    ----
+    list[int]
+        去重并升序排列的有效整数年份；``time_scope`` 缺失、``years`` 不是
+        列表、为空，或包含非整数/布尔值元素时返回空列表。返回长度为 1
+        时按单年逻辑处理，长度 >= 2 时进入多年度检索分支。
+    """
+    if not isinstance(time_scope, dict):
+        return []
+    years = time_scope.get("years")
+    if not isinstance(years, list) or not years:
+        return []
+    normalized: set[int] = set()
+    for year in years:
+        if isinstance(year, bool) or not isinstance(year, int):
+            return []
+        normalized.add(year)
+    return sorted(normalized)
 
 
 def _build_citations(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -377,6 +432,151 @@ def _attach_rewrite_metadata(
     return payload
 
 
+def _retrieve_multi_year(
+    *,
+    query: str,
+    codes: list[str],
+    code: object,
+    years: list[int],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """按年份升序执行最小多年度检索并返回裁剪后的文档与提示。
+
+    参数
+    ----
+    query:
+        已改写的主查询文本。
+    codes:
+        规范化后的多公司代码列表。
+    code:
+        状态中的单公司代码，可能缺失或非字符串。
+    years:
+        升序且去重后的年份列表，长度 >= 2。
+
+    返回
+    ----
+    tuple[list[dict[str, Any]], list[str]]
+        ``(docs, notices)``：
+        - docs 按年份升序排列，保留至少一条/非空年份，总数不超过
+          ``MAX_MULTI_YEAR_DOCS``，已按片段身份全局去重；
+        - notices 包含空年份提示、调用上限截断提示；全部为空时在首位
+          附加 ``EMPTY_RESULTS_NOTICE``。
+
+    说明
+    ----
+    - 多公司时年份在外层、公司在里层，保证结果尽量按年份升序；
+    - 每年每个公司调用一次 ``search_disclosures``，``top_k`` 为
+      ``MULTI_YEAR_TOP_K``；调用前先过滤低分片段，再截断到每年
+      ``MULTI_YEAR_TOP_K`` 条；
+    - 多公司 × 多年份总调用数最多 ``MAX_MULTI_YEAR_CALLS`` 次，超过后
+      停止调用并写截断提示；
+    - 不执行查询改写子查询，避免调用数膨胀；主查询异常向上传递；
+    - 空年份只写提示不伪造文档。
+    """
+    # 1. 确定本次检索的公司代码：多公司保持原顺序，单公司沿用 state.code。
+    if len(codes) > 1:
+        target_codes: list[str | None] = list(codes)
+    else:
+        if len(codes) == 1:
+            single_code: str | None = codes[0]
+        elif isinstance(code, str) and code.strip():
+            single_code = code.strip()
+        else:
+            single_code = None
+        target_codes = [single_code]
+
+    # 2. 年份升序 × 公司顺序循环调用，最多 MAX_MULTI_YEAR_CALLS 次。
+    year_buckets: dict[int, list[dict[str, Any]]] = {
+        year: [] for year in years
+    }
+    attempted_years: set[int] = set()
+    call_count = 0
+    truncated = False
+
+    for year in years:
+        if call_count >= MAX_MULTI_YEAR_CALLS:
+            truncated = True
+            break
+        attempted_years.add(year)
+        for case_code in target_codes:
+            if call_count >= MAX_MULTI_YEAR_CALLS:
+                truncated = True
+                break
+            call_count += 1
+            case_results = search_disclosures(
+                query=query,
+                code=case_code,
+                year=year,
+                top_k=MULTI_YEAR_TOP_K,
+            )
+            if not isinstance(case_results, (list, tuple)):
+                continue
+            filtered = _filter_relevant_results(
+                [item for item in case_results if isinstance(item, dict)]
+            )
+            if len(filtered) > MULTI_YEAR_TOP_K:
+                filtered = filtered[:MULTI_YEAR_TOP_K]
+            year_buckets[year].extend(filtered)
+        if truncated:
+            break
+
+    # 3. 每年内部按片段身份去重，记录真正尝试过但为空的年份。
+    deduped_by_year: dict[int, list[dict[str, Any]]] = {
+        year: _merge_multi_code_results(year_buckets[year])
+        for year in years
+    }
+    missing_years = [
+        year
+        for year in years
+        if year in attempted_years and not deduped_by_year[year]
+    ]
+
+    # 4. 先保证每个非空年份保留 1 条，再用剩余名额按年份升序补第 2 条，
+    #    最后按年份升序展开并做全局去重。
+    first_by_year: dict[int, dict[str, Any]] = {}
+    extras_by_year: dict[int, list[dict[str, Any]]] = {
+        year: [] for year in years
+    }
+    selected_count = 0
+    for year in years:
+        docs = deduped_by_year[year]
+        if docs and selected_count < MAX_MULTI_YEAR_DOCS:
+            first_by_year[year] = docs[0]
+            selected_count += 1
+
+    remaining = MAX_MULTI_YEAR_DOCS - selected_count
+    for year in years:
+        if remaining <= 0:
+            break
+        docs = deduped_by_year[year]
+        for doc in docs[1:]:
+            if remaining <= 0:
+                break
+            extras_by_year[year].append(doc)
+            remaining -= 1
+
+    ordered: list[dict[str, Any]] = []
+    for year in years:
+        if year in first_by_year:
+            ordered.append(first_by_year[year])
+        ordered.extend(extras_by_year[year])
+    selected = _merge_multi_code_results(ordered)
+
+    # 5. 提示：空年份提示；调用次数被截断时追加截断提示；全部为空时
+    #    首条使用统一的 EMPTY_RESULTS_NOTICE。
+    notices: list[str] = []
+    if missing_years:
+        notices.append(
+            MULTI_YEAR_EMPTY_NOTICE_TEMPLATE.format(
+                years="、".join(str(year) for year in missing_years)
+            )
+        )
+    if truncated:
+        notices.append(MULTI_YEAR_TRUNCATED_NOTICE)
+    if not selected:
+        notices = [EMPTY_RESULTS_NOTICE, *notices]
+    return selected, notices
+
+
 def retrieve(state: ResearchState) -> dict[str, Any]:
     """执行公告/年报混合检索并写入 docs、citations 或提示。
 
@@ -414,12 +614,16 @@ def retrieve(state: ResearchState) -> dict[str, Any]:
     - 问题无效时不调用检索工具，直接返回提示；
     - 清晰问题改写结果为 no-op，查询文本、调用次数与返回结构与改造前
       一致；
-    - 多公司（``codes`` 去重后长度 > 1）时按公司顺序循环调用
+    - ``time_scope.years`` 含多个有效整数年份时进入多年度检索：按年升序
+      调用，每年 ``MULTI_YEAR_TOP_K`` 条，过滤后保证每个非空年份至少
+      保留 1 条，总数最多 ``MAX_MULTI_YEAR_DOCS`` 条；只使用主查询，
+      不展开子查询；多公司 × 多年份最多 ``MAX_MULTI_YEAR_CALLS`` 次；
+    - 多公司单年（``codes`` 去重后长度 > 1）时按公司顺序循环调用
       ``search_disclosures``，每家公司透传相同主查询 / year / top_k 和
       各自 ``code``，再按片段身份去重合并；多公司场景不展开子查询；
     - 单公司且存在子查询时，按顺序执行子查询并合并去重，主查询结果在前，
       子查询补充在后，合并结果最多保留 ``MAX_MERGED_DOCS`` 条；
-    - 部分公司检索为空不伪造占位文档；全部为空时返回空列表与提示；
+    - 部分公司/年份检索为空不伪造占位文档；全部为空时返回空列表与提示；
     - ``docs`` 保留过滤后的片段字段；``citations`` 只保留定位字段，
       按 ``(doc_id, page)`` 去重并保留首次出现顺序；
     - 检索为空时不写入占位文档，避免污染后续引用校验。
@@ -434,10 +638,13 @@ def retrieve(state: ResearchState) -> dict[str, Any]:
         }
     query = raw_question.strip()
 
-    # 2. 读取可选的股票代码和单一年份过滤条件。
+    # 2. 读取可选的股票代码与时间范围；多年份与单年份分别解析。
     codes = _normalize_state_codes(state)
     code = state.get("code")
-    year = _resolve_year(state.get("time_scope"))
+    time_scope = state.get("time_scope")
+    years = _resolve_years(time_scope)
+    is_multi_year = len(years) >= 2
+    year = _resolve_year(time_scope)
 
     # 3. 检索前查询改写：清晰问题返回恒等结果，模糊/复合问题返回主查询
     #    与可选子查询；改写失败时由 query_transform 内部回退规则，不抛异常。
@@ -449,7 +656,32 @@ def retrieve(state: ResearchState) -> dict[str, Any]:
     )
     primary_query = rewrite.rewritten
 
-    # 4. 调用工具层混合检索；主查询异常向上传递，由后续重试/降级机制处理。
+    # 4a. 多年度检索：按年份循环并裁剪；不执行查询改写子查询。
+    if is_multi_year:
+        multi_results, multi_notices = _retrieve_multi_year(
+            query=primary_query,
+            codes=codes,
+            code=code,
+            years=years,
+        )
+        if not multi_results:
+            return _attach_rewrite_metadata(
+                {
+                    "docs": [],
+                    "citations": [],
+                    "notices": multi_notices,
+                },
+                rewrite,
+            )
+        payload: dict[str, Any] = {
+            "docs": multi_results,
+            "citations": _build_citations(multi_results),
+        }
+        if multi_notices:
+            payload["notices"] = multi_notices
+        return _attach_rewrite_metadata(payload, rewrite)
+
+    # 4b. 单年/未指定年份检索；主查询异常向上传递，由后续重试/降级机制处理。
     if len(codes) > 1:
         combined: list[dict[str, Any]] = []
         for case_code in codes:

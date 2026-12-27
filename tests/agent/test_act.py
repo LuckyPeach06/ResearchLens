@@ -595,11 +595,13 @@ def test_act_registry_contains_only_expected_tools():
     assert set(act_module.ACT_TOOL_REGISTRY) == {
         "get_financials",
         "calc_metrics",
+        "calc_metrics_series",
         "screen_stocks",
         "calc_factors",
         "calc_factor_panel",
         "run_factor_backtest",
     }
+    assert act_module.TOOL_LABELS["calc_metrics_series"] == "指标趋势"
     assert act_module.TOOL_LABELS["calc_factors"] == "因子计算"
     assert act_module.TOOL_LABELS["calc_factor_panel"] == "因子排名"
     assert act_module.TOOL_LABELS["run_factor_backtest"] == "因子回测"
@@ -666,4 +668,53 @@ def test_act_executes_factor_and_backtest_tools_in_order(monkeypatch):
         "run_factor_backtest",
     ]
     assert all(item["status"] == "ok" for item in tool_results)
+    assert "notices" not in result
+
+
+def test_act_executes_trend_plan_with_parsed_series_args(monkeypatch):
+    """planner → parse_params → act 串联后，趋势工具收到公司/指标/年份列表。"""
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_calc_metrics_series(**kwargs: Any) -> dict[str, Any]:
+        calls.append(("calc_metrics_series", kwargs))
+        return {
+            "code": kwargs.get("code"),
+            "periods": kwargs.get("periods"),
+            "metrics": {},
+        }
+
+    monkeypatch.setitem(
+        ACT_TOOL_REGISTRY,
+        "calc_metrics_series",
+        fake_calc_metrics_series,
+    )
+
+    state = {
+        "question": "分析中国神华 2021-2025 年 ROE 走势",
+        "intent": "analyze",
+    }
+    planned = plan_node(state)["plan"]
+    parsed = parse_params({**state, "plan": planned})
+    result = act({"plan": parsed["plan"]})
+
+    assert calls == [
+        (
+            "calc_metrics_series",
+            {
+                "code": "601088",
+                "metrics": ["roe"],
+                "periods": [
+                    "2021-12-31",
+                    "2022-12-31",
+                    "2023-12-31",
+                    "2024-12-31",
+                    "2025-12-31",
+                ],
+            },
+        )
+    ]
+    assert result["tool_results"][0]["tool"] == "calc_metrics_series"
+    assert result["tool_results"][0]["status"] == "ok"
+    assert result["tool_results"][0]["code"] == "601088"
+    assert result["tool_results"][0]["period"] is None
     assert "notices" not in result

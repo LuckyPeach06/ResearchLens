@@ -8,8 +8,9 @@ Planner 接收 router 写入的 ``intent``，输出结构化计划 ``plan``：
 当前阶段使用“意图 → 计划”的确定性映射，方便测试和解释；其中
 ``backtest`` 意图会根据问题是否含回测执行词、是否点名单家公司，动态
 选择 ``run_factor_backtest``、``calc_factors`` 或 ``calc_factor_panel``；
-其他意图仍使用固定计划。后续可在保持 ``PlanStep`` 结构不变的前提下
-继续扩展动态规划。
+非选股/回测类意图若识别为多年度趋势问题，则动态规划为
+``retrieve → calc_metrics_series → compose``；其他问题仍使用固定计划。
+后续可在保持 ``PlanStep`` 结构不变的前提下继续扩展动态规划。
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import re
 from copy import deepcopy
 from typing import Any
 
+from app.agent.nodes.params import is_trend_question
 from app.agent.nodes.router import DEFAULT_INTENT, INTENT_LABELS
 from app.agent.state import PlanStep, ResearchState
 from app.data.pool import STOCK_POOL
@@ -32,6 +34,7 @@ AVAILABLE_TOOL_NAMES = frozenset(
         "search_disclosures",
         "get_financials",
         "calc_metrics",
+        "calc_metrics_series",
         "screen_stocks",
         "calc_factors",
         "calc_factor_panel",
@@ -273,6 +276,37 @@ def _build_backtest_plan(state: ResearchState) -> list[PlanStep]:
     ]
 
 
+def _build_trend_plan() -> list[PlanStep]:
+    """构造多年度趋势问题的执行计划。
+
+    返回
+    ----
+    list[PlanStep]
+        固定为 ``retrieve → calc_metrics_series → compose``：
+        1. 检索公告/年报原文，为趋势解释提供可引用依据；
+        2. 调用 calc_metrics_series 计算逐年指标、变化方向与 CAGR；
+        3. 汇总趋势、缺失期和引用生成答案。
+        每次调用返回全新字典，修改返回值不会污染其他调用。
+    """
+    return [
+        _step(
+            "retrieve",
+            "search_disclosures",
+            "检索多年度公告/年报原文，为趋势结论提供可引用依据",
+        ),
+        _step(
+            "act",
+            "calc_metrics_series",
+            "计算多年度指标序列、变化方向、均值与 CAGR 等趋势摘要",
+        ),
+        _step(
+            "compose",
+            None,
+            "按年份整理趋势数据、缺失期与引用，生成带依据的答案",
+        ),
+    ]
+
+
 def _clone_plan(intent: str) -> list[PlanStep]:
     """复制指定意图的计划，返回全新的步骤字典列表。
 
@@ -303,13 +337,13 @@ def _clone_plan(intent: str) -> list[PlanStep]:
 
 
 def plan(state: ResearchState) -> dict[str, Any]:
-    """根据 ``state.intent`` 生成结构化执行计划。
+    """根据 ``state.intent`` 和问题文本生成结构化执行计划。
 
     参数
     ----
     state:
-        LangGraph 共享状态；读取 ``intent``，缺失或未知时默认按
-        ``analyze`` 处理。
+        LangGraph 共享状态；读取 ``intent`` 与 ``question``，intent 缺失或
+        未知时默认按 ``analyze`` 处理。
 
     返回
     ----
@@ -321,8 +355,9 @@ def plan(state: ResearchState) -> dict[str, Any]:
     ----
     - 不修改传入的 state；
     - 每次调用都返回全新的列表和字典，避免共享常量被污染；
-    - 当前计划只依赖意图，不解析问题实体；后续可在保持计划结构
-      兼容的前提下，读取 state.time_scope / state.codes 扩展为动态规划。
+    - backtest 意图优先走因子/回测动态计划；
+    - 其余意图中，识别为多年度趋势的问题改走 retrieve →
+      calc_metrics_series → compose，选股意图及普通单期问题保持原计划。
     """
     raw_intent = state.get("intent")
     intent = (
@@ -334,6 +369,10 @@ def plan(state: ResearchState) -> dict[str, Any]:
         intent = DEFAULT_INTENT
     if intent == "backtest":
         return {"plan": _build_backtest_plan(state)}
+    raw_question = state.get("question")
+    question = raw_question.strip() if isinstance(raw_question, str) else ""
+    if question and is_trend_question(question, intent):
+        return {"plan": _build_trend_plan()}
     return {"plan": _clone_plan(intent)}
 
 

@@ -29,7 +29,7 @@ from app.tools.backtest import run_factor_backtest
 from app.tools.factors import calc_factor_panel, calc_factors
 from app.tools.financials import get_financials
 from app.tools.guard import ToolTimeoutError
-from app.tools.metrics import calc_metrics
+from app.tools.metrics import calc_metrics, calc_metrics_series
 from app.tools.screener import screen_stocks
 
 
@@ -37,6 +37,7 @@ from app.tools.screener import screen_stocks
 ACT_TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
     "get_financials": get_financials,
     "calc_metrics": calc_metrics,
+    "calc_metrics_series": calc_metrics_series,
     "screen_stocks": screen_stocks,
     "calc_factors": calc_factors,
     "calc_factor_panel": calc_factor_panel,
@@ -47,6 +48,7 @@ ACT_TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
 TOOL_LABELS: dict[str, str] = {
     "get_financials": "财务数据查询",
     "calc_metrics": "指标计算",
+    "calc_metrics_series": "指标趋势",
     "screen_stocks": "股票筛选",
     "calc_factors": "因子计算",
     "calc_factor_panel": "因子排名",

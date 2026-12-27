@@ -259,6 +259,33 @@ def test_parse_falls_back_to_state_code_when_question_has_no_company():
     assert _step_args(result, "calc_metrics")["code"] == "600519"
 
 
+def test_parse_falls_back_to_state_codes_for_multi_company_follow_up():
+    """多轮追问省略公司名时沿用上一轮的 state.codes 并按公司展开。"""
+    result = parse_params(
+        {
+            "question": "那它们 2025 年的毛利率呢？",
+            "codes": [" 601088 ", "600900", "601088", "", None],
+            "intent": "compare",
+            "plan": _fact_plan(),
+        }
+    )
+
+    assert result["codes"] == ["601088", "600900"]
+    assert "code" not in result
+    assert _step_args_list(result, "calc_metrics") == [
+        {
+            "code": "601088",
+            "metrics": ["gross_margin"],
+            "period": "2025-12-31",
+        },
+        {
+            "code": "600900",
+            "metrics": ["gross_margin"],
+            "period": "2025-12-31",
+        },
+    ]
+
+
 def test_parse_without_company_does_not_write_code_fields():
     """问题和 state 都没有公司时，不写 code/codes，工具参数也不填 code。"""
     result = parse_params(
@@ -1024,3 +1051,138 @@ def test_parse_backtest_existing_step_args_take_precedence():
         "start_date": "2025-01-01",
         "end_date": "2025-12-31",
     }
+
+
+# ---------------------------------------------------------------------------
+# 多年度趋势计划参数填充
+# ---------------------------------------------------------------------------
+
+def _trend_plan() -> list[dict[str, Any]]:
+    """构造趋势问题的最小计划，包含 retrieve / calc_metrics_series / compose。"""
+    return [
+        {
+            "step": "retrieve",
+            "tool": "search_disclosures",
+            "reason": "检索多年度公告/年报原文",
+        },
+        {
+            "step": "act",
+            "tool": "calc_metrics_series",
+            "reason": "计算多年度指标序列与趋势摘要",
+        },
+        {
+            "step": "compose",
+            "tool": None,
+            "reason": "生成带引用答案",
+        },
+    ]
+
+
+def test_parse_trend_plan_fills_series_args_with_recent_periods():
+    """趋势问题把指标与年份倒推得到的 periods 填入 calc_metrics_series。"""
+    result = parse_params(
+        {
+            "question": "分析中国神华近 5 年 ROE 走势",
+            "intent": "analyze",
+            "plan": _trend_plan(),
+        }
+    )
+
+    assert result["time_scope"]["mode"] == "recent"
+    assert _step_args(result, "calc_metrics_series") == {
+        "code": "601088",
+        "metrics": ["roe"],
+        "periods": [
+            "2021-12-31",
+            "2022-12-31",
+            "2023-12-31",
+            "2024-12-31",
+            "2025-12-31",
+        ],
+    }
+
+
+def test_parse_trend_plan_without_explicit_time_uses_default_three_years():
+    """趋势问题未指定时间时使用默认近 3 个年报期。"""
+    result = parse_params(
+        {
+            "question": "分析中国神华的 ROE 趋势",
+            "intent": "analyze",
+            "plan": _trend_plan(),
+        }
+    )
+
+    assert result["time_scope"]["mode"] == "trend_default"
+    args = _step_args(result, "calc_metrics_series")
+    assert args["code"] == "601088"
+    assert args["metrics"] == ["roe"]
+    assert args["periods"] == [
+        "2023-12-31",
+        "2024-12-31",
+        "2025-12-31",
+    ]
+
+
+def test_parse_multi_company_trend_expands_series_step_per_company():
+    """多公司趋势计划中 calc_metrics_series 按公司展开并共享同一组 periods。"""
+    result = parse_params(
+        {
+            "question": "对比中国神华和贵州茅台 2021-2025 年的 ROE 变化趋势",
+            "intent": "compare",
+            "plan": _trend_plan(),
+        }
+    )
+
+    assert result["codes"] == ["601088", "600519"]
+    assert "code" not in result
+    assert _step_args_list(result, "calc_metrics_series") == [
+        {
+            "code": "601088",
+            "metrics": ["roe"],
+            "periods": [
+                "2021-12-31",
+                "2022-12-31",
+                "2023-12-31",
+                "2024-12-31",
+                "2025-12-31",
+            ],
+        },
+        {
+            "code": "600519",
+            "metrics": ["roe"],
+            "periods": [
+                "2021-12-31",
+                "2022-12-31",
+                "2023-12-31",
+                "2024-12-31",
+                "2025-12-31",
+            ],
+        },
+    ]
+    assert [(step["step"], step.get("tool")) for step in result["plan"]] == [
+        ("retrieve", "search_disclosures"),
+        ("act", "calc_metrics_series"),
+        ("act", "calc_metrics_series"),
+        ("compose", None),
+    ]
+
+
+def test_parse_trend_plan_without_metrics_uses_all_supported_metrics():
+    """趋势问题未提指标时，calc_metrics_series 使用全部支持指标。"""
+    result = parse_params(
+        {
+            "question": "分析中国神华 2021-2025 年的财务趋势",
+            "intent": "analyze",
+            "plan": _trend_plan(),
+        }
+    )
+
+    args = _step_args(result, "calc_metrics_series")
+    assert args["metrics"] == list(SUPPORTED_METRICS)
+    assert args["periods"] == [
+        "2021-12-31",
+        "2022-12-31",
+        "2023-12-31",
+        "2024-12-31",
+        "2025-12-31",
+    ]
