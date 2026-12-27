@@ -2761,23 +2761,6 @@
       dom.homeInput.focus();
     });
 
-    // 首页投研问题分类卡片：点击后只把示例问题填入首页输入框，由用户修改后自行发送。
-    document.querySelectorAll(".category-card").forEach(function (card) {
-      card.addEventListener("click", function () {
-        if (state.isStreaming) return;
-        const question = card.dataset.question || "";
-        if (!question) return;
-        dom.homeInput.value = question;
-        autoResize(dom.homeInput);
-        updateHomeComposer();
-        dom.homeInput.focus();
-        const end = dom.homeInput.value.length;
-        if (typeof dom.homeInput.setSelectionRange === "function") {
-          dom.homeInput.setSelectionRange(end, end);
-        }
-      });
-    });
-
     dom.newChatBtn.addEventListener("click", function () {
       newChat();
     });
