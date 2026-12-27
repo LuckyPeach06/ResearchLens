@@ -23,7 +23,7 @@ STOCK_POOL: list[dict] = [
     {"code": "000333", "name": "美的集团", "sector": "家用电器"},
     {"code": "000651", "name": "格力电器", "sector": "家用电器"},
     {"code": "600900", "name": "长江电力", "sector": "公用事业"},
-    {"code": "601899", "name": "紫金矿业", "sector": "有色金属"},
+    {"code": "601600", "name": "中国铝业", "sector": "有色金属"},
     {"code": "600028", "name": "中国石化", "sector": "石油石化"},
     {"code": "601857", "name": "中国石油", "sector": "石油石化"},
     {"code": "002415", "name": "海康威视", "sector": "电子"},

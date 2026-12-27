@@ -3,7 +3,7 @@
 数据流：
     股票代码 + 年度
       -> AkShare 公告查询接口获取公告列表
-      -> 过滤目标年度报告（排除摘要、英文版、更正、取消）
+      -> 过滤目标年度报告（排除摘要、说明会通知、独立意见、英文版、更正、取消等）
       -> 从详情页链接解析 announcementId / orgId
       -> 调巨潮原始查询接口获取 adjunctUrl
       -> 拼出 PDF 完整 URL
@@ -118,17 +118,64 @@ def _fetch_announcement_records(
     return df.to_dict("records")
 
 
+# 年报公告标题中常见的“非正式年度报告全文”关键词。
+# 这些公告标题往往也含有“{year}年年度报告”，如果不排除就会优先被选中，
+# 例如“关于举行2020年年度报告网上说明会的通知”“独立董事关于年度报告的独立意见”
+# “年度报告摘要”“年度报告（英文版）”等。
+_ANNUAL_REPORT_EXCLUDE_PATTERN = re.compile(
+    r"摘要|英文|更正|取消|说明会|网上说明会|通知|独立意见|独立董事|"
+    r"业绩|问询|提示性|预约|补充"
+)
+
+# 正式年度报告标题的结尾特征：用于在多条候选公告中优先选择财报正文，
+# 而不是 H 股公告、说明会通知等同样含“年度报告”的公告。
+_ANNUAL_REPORT_TITLE_SUFFIX_RE = re.compile(
+    r"(?:年度报告|年报报告|年报)(?:全文|（更新后）|\(更新后\)|更新后)?$"
+)
+
+
+def _annual_report_preference_key(record: dict) -> int:
+    """计算候选年报公告的优先级分数，分数越小越优先。
+
+    参数：
+        record: 公告记录 dict，读取“公告标题”。
+
+    返回：
+        int：惩罚分。H 股/港股公告加 2 分，标题含“公告”加 1 分，
+        标题结尾不是正式年度报告/年报写法（如“更新后”等已兼容）再加 1 分。
+
+    说明：
+        过滤掉摘要、说明会、独立意见等噪音后，正常情况下只剩一份正式
+        年报；该分数用于在存在 H 股公告或其它同名候选时优先选择 A 股
+        年度报告正文（如“紫金矿业集团股份有限公司2021年年度报告”优先于
+        “紫金矿业H股市场公告-2021年年度报告”）。
+    """
+    title = str(record.get("公告标题") or "").strip()
+    score = 0
+    if any(keyword in title for keyword in ("H股", "港股")):
+        score += 2
+    if "公告" in title:
+        score += 1
+    if not _ANNUAL_REPORT_TITLE_SUFFIX_RE.search(title):
+        score += 1
+    return score
+
+
 def _select_annual_report(
     records: list[dict],
     code: str,
     year: int,
 ) -> dict:
-    """从公告列表里选出目标年度的年度报告。
+    """从公告列表里选出目标年度的正式年度报告。
 
     规则：
-        1. 标题包含 `{year}年度报告`，兼容 `{year}年年度报告` 和空格写法；
-        2. 排除摘要、英文版、更正、取消公告；
-        3. 有多条匹配时取第一条，由调用方在日志中观察即可。
+        1. 标题包含 `{year}年度报告` 或 `{year}年年报` / `{year}年度报告`，
+           兼容 `{year}年年报报告` 等巨潮公告中的特殊写法；
+        2. 排除摘要、英文版、更正、取消、网上说明会、通知、独立意见、
+           独立董事、业绩公告等非正式年报全文；
+        3. 多条候选时按 `_annual_report_preference_key` 稳定排序，
+           优先正式年度报告，其次避免 H 股公告和带“公告”的标题；
+        4. 仍有多条同分时保持接口原始顺序。
 
     参数：
         records: _fetch_announcement_records() 返回的公告记录列表。
@@ -141,21 +188,24 @@ def _select_annual_report(
     异常：
         ValueError: 没有匹配的年报公告。
     """
-    title_pattern = re.compile(rf"{year}\s*年?\s*年度报告")
-    exclude_pattern = re.compile(r"摘要|英文|更正|取消")
+    # 年份后允许“2025年度报告 / 2025年年度报告 / 2025年年报”等写法；
+    # 用数字边界避免把公告编号中的四位数字误当年份。
+    title_pattern = re.compile(rf"(?<!\d){year}\s*年?\s*(?:年度报告|年报)")
 
     matches: list[dict] = []
     for record in records:
         title = str(record.get("公告标题") or "")
         if not title_pattern.search(title):
             continue
-        if exclude_pattern.search(title):
+        if _ANNUAL_REPORT_EXCLUDE_PATTERN.search(title):
             continue
         matches.append(record)
 
     if not matches:
         raise ValueError(f"未找到 {code} {year} 年年度报告公告")
 
+    # sorted 是稳定排序：同优先级候选保持原始返回顺序。
+    matches.sort(key=_annual_report_preference_key)
     return matches[0]
 
 
