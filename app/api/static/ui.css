@@ -220,6 +220,20 @@ textarea::-webkit-scrollbar-thumb {
   padding-right: 46px;
 }
 
+/* 密码掩码状态使用更大的圆点与字距，接近常见 AI 登录页的密码点观感；
+   占位文案保持正常字号，点击眼睛切换为明文后恢复普通字体。 */
+.auth-password-field .auth-input[type="password"] {
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 22px;
+  letter-spacing: 4px;
+}
+
+.auth-password-field .auth-input[type="password"]::placeholder {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  letter-spacing: 0;
+}
+
 .auth-eye-btn {
   position: absolute;
   right: 8px;
