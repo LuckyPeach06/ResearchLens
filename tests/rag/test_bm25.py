@@ -13,12 +13,14 @@ from pathlib import Path
 
 import pytest
 
+import app.rag.bm25 as bm25_module
 from app.rag.bm25 import (
     DEFAULT_B,
     DEFAULT_K1,
     BM25Index,
     bm25_retrieve,
     build_bm25_index,
+    clear_bm25_cache,
     load_bm25_index,
     load_stopwords,
     tokenize,
@@ -354,3 +356,53 @@ def test_load_bm25_index_rejects_empty_file_list() -> None:
     """没有任何 JSONL 文件时抛 FileNotFoundError。"""
     with pytest.raises(FileNotFoundError):
         load_bm25_index([])
+
+
+def test_load_bm25_index_reuses_cache_and_invalidates_on_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """相同文件与参数复用缓存；文件内容、参数变化或 clear 后重建。"""
+    clear_bm25_cache()
+    chunks = make_sample_chunks()
+    path = tmp_path / "chunks.jsonl"
+    path.write_text(
+        "\n".join(json.dumps(chunk, ensure_ascii=False) for chunk in chunks) + "\n",
+        encoding="utf-8",
+    )
+    load_calls: list[Path] = []
+    original = bm25_module.load_chunks_jsonl
+
+    def counting_load(target: Path) -> list[dict]:
+        load_calls.append(target)
+        return original(target)
+
+    monkeypatch.setattr(bm25_module, "load_chunks_jsonl", counting_load)
+
+    first = load_bm25_index([path])
+    second = load_bm25_index([path])
+    assert second is first
+    assert len(load_calls) == 1
+
+    # 文件大小/mtime 变化触发缓存失效并重建。
+    path.write_text(
+        "\n".join(
+            json.dumps(chunk, ensure_ascii=False) for chunk in chunks + chunks[:1]
+        ) + "\n",
+        encoding="utf-8",
+    )
+    third = load_bm25_index([path])
+    assert third is not first
+    assert len(third.chunks) == 4
+    assert len(load_calls) == 2
+
+    # k1 参数变化不复用缓存。
+    fourth = load_bm25_index([path], k1=1.2)
+    assert fourth is not third
+    assert fourth.k1 == 1.2
+
+    # clear_bm25_cache 后强制重建。
+    clear_bm25_cache()
+    fifth = load_bm25_index([path], k1=1.2)
+    assert fifth is not fourth
+    assert len(load_calls) == 4

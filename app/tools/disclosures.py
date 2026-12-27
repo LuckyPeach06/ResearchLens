@@ -79,8 +79,8 @@ def _format_result(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# 统一工具守卫：参数绑定校验、30 秒超时兜底（包含外部检索服务）、异常归一和调用审计。
-@tool_guard(timeout_seconds=30.0)
+# 统一工具守卫：参数绑定校验、90 秒超时兜底（包含外部检索服务与 BM25 冷启动）、异常归一和调用审计。
+@tool_guard(timeout_seconds=90.0)
 def search_disclosures(
     query: str,
     code: str | None = None,
@@ -97,8 +97,8 @@ def search_disclosures(
         可选股票代码，6 位数字字符串；传入后只检索该公司的公告/年报。
         允许首尾空白，内部会规范化为标准 6 位代码。
     year:
-        可选年报年份，正整数；传入后只检索该年度年报。当前语料为
-        2025 年报，其他年份会返回空列表。
+        可选年报年份，正整数；传入后只检索该年度年报。当前语料覆盖
+        2020~2025 年报，其他年份会返回空列表。
     top_k:
         最终返回片段数量，默认 5，必须是 1 到 ``MAX_TOP_K`` 的正整数。
 

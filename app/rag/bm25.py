@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -318,13 +319,62 @@ def build_bm25_index(
     )
 
 
+# 进程级 BM25 索引缓存：年报语料扩展到数万 chunks 后，每次查询都用 jieba
+# 重新分词并构建 BM25Okapi 需要数十秒；缓存命中后可降到毫秒级。缓存键包含
+# 文件路径、mtime_ns、大小和 k1/b，文件变化或参数变化时自动失效。
+_BM25_CACHE_LOCK = threading.RLock()
+_BM25_CACHE_KEY: tuple | None = None
+_BM25_CACHE_INDEX: BM25Index | None = None
+
+
+def clear_bm25_cache() -> None:
+    """清空进程级 BM25 索引缓存。
+
+    说明：
+        主要用于测试或语料热更新后强制重建索引；正常检索无需调用，
+        文件 mtime/size 变化会自动使缓存失效。
+    """
+    global _BM25_CACHE_KEY, _BM25_CACHE_INDEX
+    with _BM25_CACHE_LOCK:
+        _BM25_CACHE_KEY = None
+        _BM25_CACHE_INDEX = None
+
+
+def _build_bm25_cache_key(
+    jsonl_paths: list[Path],
+    k1: float,
+    b: float,
+) -> tuple:
+    """构造 BM25 索引缓存键。
+
+    参数：
+        jsonl_paths: 本次要读取的 JSONL 路径列表。
+        k1: BM25 词频饱和参数。
+        b: BM25 文档长度归一化参数。
+
+    返回：
+        tuple，包含按顺序排列的文件（绝对路径、mtime_ns、size）以及 k1/b。
+
+    异常：
+        OSError: 文件不存在或无法 stat 时抛出。
+    """
+    file_stats: list[tuple[str, int, int]] = []
+    for path in jsonl_paths:
+        resolved = path.resolve()
+        stat = resolved.stat()
+        file_stats.append(
+            (str(resolved), stat.st_mtime_ns, stat.st_size)
+        )
+    return (tuple(file_stats), float(k1), float(b))
+
+
 def load_bm25_index(
     paths: list[str | Path] | None = None,
     *,
     k1: float = DEFAULT_K1,
     b: float = DEFAULT_B,
 ) -> BM25Index:
-    """读取 chunk JSONL 文件并构建 BM25 索引。
+    """读取 chunk JSONL 文件并构建 BM25 索引（进程级缓存）。
 
     参数：
         paths: JSONL 文件路径列表；为 None 时扫描 data/chunks/*.jsonl，
@@ -333,13 +383,21 @@ def load_bm25_index(
         b: BM25 文档长度归一化参数，默认 0.75。
 
     返回：
-        BM25Index，其中 source_files 记录实际读取的文件。
+        BM25Index，其中 source_files 记录实际读取的文件。相同文件集合
+        （路径、mtime_ns、size 一致）和相同 k1/b 在进程内复用同一索引对象。
 
     异常：
         FileNotFoundError: 没有找到任何 JSONL 文件。
         ValueError: chunk 字段不完整或分词结果为空。
         OSError: 文件读取失败。
+
+    说明：
+        - 构建过程持有模块级 RLock，并发首查只构建一次；
+        - 文件内容或列表变化、k1/b 变化时缓存键变化并自动重建；
+        - 测试或热更新可调用 ``clear_bm25_cache()`` 主动清空缓存。
     """
+    global _BM25_CACHE_KEY, _BM25_CACHE_INDEX
+
     if paths is None:
         jsonl_paths = sorted(
             path
@@ -352,19 +410,27 @@ def load_bm25_index(
     if not jsonl_paths:
         raise FileNotFoundError(f"没有找到 chunk JSONL 文件：{CHUNKS_DIR}")
 
-    all_chunks: list[dict] = []
-    source_files: list[str] = []
-    for path in jsonl_paths:
-        file_chunks = load_chunks_jsonl(path)
-        all_chunks.extend(file_chunks)
-        source_files.append(str(path))
+    with _BM25_CACHE_LOCK:
+        cache_key = _build_bm25_cache_key(jsonl_paths, k1, b)
+        if _BM25_CACHE_INDEX is not None and _BM25_CACHE_KEY == cache_key:
+            return _BM25_CACHE_INDEX
 
-    return build_bm25_index(
-        all_chunks,
-        k1=k1,
-        b=b,
-        source_files=source_files,
-    )
+        all_chunks: list[dict] = []
+        source_files: list[str] = []
+        for path in jsonl_paths:
+            file_chunks = load_chunks_jsonl(path)
+            all_chunks.extend(file_chunks)
+            source_files.append(str(path))
+
+        built_index = build_bm25_index(
+            all_chunks,
+            k1=k1,
+            b=b,
+            source_files=source_files,
+        )
+        _BM25_CACHE_KEY = cache_key
+        _BM25_CACHE_INDEX = built_index
+        return built_index
 
 
 def bm25_retrieve(
