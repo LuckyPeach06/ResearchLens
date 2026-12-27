@@ -53,6 +53,8 @@ JUDGE_V1 = PromptTemplate(
 
 【题目信息】
 问题：{question}
+对话轮次（多轮题按顺序列出每轮问题；单轮题为“单轮问答”）：
+{turns_context}
 类别：{category}
 难度：{difficulty}
 
@@ -61,6 +63,7 @@ JUDGE_V1 = PromptTemplate(
 关键要点（JSON）：{key_points}
 期望数字（JSON）：{expected_numbers}
 期望代码（JSON）：{expected_codes}
+期望报告期（JSON）：{expected_periods}
 参考引用（JSON）：{reference_citations}
 引用是否必需（citation_required）：{citation_required}
 

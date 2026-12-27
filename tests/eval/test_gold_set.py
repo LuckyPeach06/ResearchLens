@@ -2,12 +2,14 @@
 
 纯离线结构与本地数据一致性检查，不访问网络、不调用 LLM：
 
-1. 23 条记录、ID 唯一且为 e01~e23（原 20 题 + 回测 3 题）；
-2. 必需字段类型、枚举值、数值有限性与容差合法性；
+1. 40 条记录、ID 唯一且为 e01~e40（原 23 题 + 新增 17 题）；
+2. 必需字段类型、枚举值、数值有限性与容差合法性；多轮题支持
+   ``follow_up_questions``；
 3. 公司代码属于股票池、引用元数据格式合法；
 4. 公告题必须要求引用，选股/回测题不要求引用；known_gap 当前为 0 条（若出现必须属于对比题）；
 5. 本地 data/chunks 存在时校验所有 reference_citations 都能在 chunk 元数据定位；
-6. 回测/因子题经 planner + parse_params 得到预期工具与参数。
+6. 非回测题的 expected_periods 必须存在于本地 financial_report；
+7. 回测/因子题经 planner + parse_params 得到预期工具与参数。
 """
 
 from __future__ import annotations
@@ -30,10 +32,10 @@ CHUNKS_DIR = ROOT / "data" / "chunks"
 
 CATEGORIES = ("诊股", "选股", "公告", "对比", "回测")
 EXPECTED_CATEGORY_COUNTS = {
-    "诊股": 5,
-    "选股": 5,
-    "公告": 5,
-    "对比": 5,
+    "诊股": 14,
+    "选股": 8,
+    "公告": 7,
+    "对比": 8,
     "回测": 3,
 }
 INTENTS = {"fact", "analyze", "screen", "compare", "backtest"}
@@ -81,17 +83,33 @@ def gold_set() -> list[dict[str, Any]]:
     return load_gold_set()
 
 
-def test_gold_set_has_23_entries_with_balanced_categories(gold_set):
-    """金标集恰好 23 条，ID 为 e01~e23，五类题数为 5/5/5/5/3。"""
-    assert len(gold_set) == 23
+def test_gold_set_has_40_entries_with_balanced_categories(gold_set):
+    """金标集恰好 40 条，ID 为 e01~e40，类别分布 14/8/7/8/3。"""
+    assert len(gold_set) == 40
 
     ids = sorted(item.get("id") for item in gold_set)
-    assert ids == [f"e{index:02d}" for index in range(1, 24)]
+    assert ids == [f"e{index:02d}" for index in range(1, 41)]
 
     counts = {category: 0 for category in CATEGORIES}
     for item in gold_set:
         counts[item.get("category")] = counts.get(item.get("category"), 0) + 1
     assert counts == EXPECTED_CATEGORY_COUNTS
+
+
+def test_multi_turn_entries_have_valid_follow_up_questions(gold_set):
+    """仅 e39/e40 为多轮题，follow_up_questions 必须是非空字符串列表。"""
+    multi_turn_ids: list[str] = []
+    for item in gold_set:
+        if "follow_up_questions" not in item:
+            continue
+        multi_turn_ids.append(item["id"])
+        follow_ups = item["follow_up_questions"]
+        assert isinstance(follow_ups, list) and follow_ups, item["id"]
+        assert all(
+            isinstance(text, str) and text.strip() for text in follow_ups
+        ), item["id"]
+
+    assert multi_turn_ids == ["e39", "e40"]
 
 
 def test_entries_have_required_fields_and_valid_types(gold_set):
@@ -212,6 +230,36 @@ def test_reference_citations_exist_in_local_chunks(gold_set):
                 missing.append((item["id"], citation["doc_id"], citation["page"]))
 
     assert missing == [], f"以下引用页在本地 chunks 中不存在：{missing}"
+
+
+def test_expected_periods_exist_in_local_financial_report(gold_set):
+    """非回测题的 expected_periods 均存在于本地 financial_report 表。"""
+    db_path = ROOT / "data" / "research_lens.duckdb"
+    if not db_path.is_file():
+        pytest.skip("本地 DuckDB 不存在，跳过报告期一致性检查")
+
+    import duckdb
+
+    conn = duckdb.connect(str(db_path), read_only=True)
+    try:
+        available = {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT DISTINCT period FROM financial_report"
+            ).fetchall()
+        }
+    finally:
+        conn.close()
+
+    missing: list[tuple[str, str]] = []
+    for item in gold_set:
+        if item["category"] == "回测":
+            continue
+        for period in item["expected_periods"]:
+            if period not in available:
+                missing.append((item["id"], period))
+
+    assert missing == [], f"以下期望报告期不在本地财务表中：{missing}"
 
 
 @pytest.mark.parametrize(

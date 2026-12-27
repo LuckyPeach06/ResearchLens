@@ -6,18 +6,23 @@
 
 整体流程：
     1. 读取金标集，按 ``--ids`` 可选过滤出待评测题目；
-    2. 对每道题创建独立的图实例，用独立的 ``thread_id`` 同步执行一轮问答；
+    2. 对每道题创建独立的图实例，用独立的 ``thread_id`` 同步执行问答；
+       带 ``follow_up_questions``（或完整 ``turns`` 列表）的题目在同一个
+       图实例/同一 thread 上顺序执行多轮追问；
     3. 记录答案、引用、意图、校验结果、重试次数、墙钟耗时与 token 用量；
+       多轮题额外记录每轮结果与累计 token/耗时；
     4. 单题执行异常不中断后续题目，错误信息写入该题结果的 ``error`` 字段；
     5. 汇总全部题目结果与 token/耗时统计，写入新的版本化 JSON 文件。
 
 口径说明：
     - 每道题都使用新的图实例与独立 ``thread_id``，避免会话历史相互污染，
-      也避免 ``ResearchState.usage`` 跨题累加；题目本身按单轮问答执行；
-    - ``elapsed_ms`` 是 ``graph.invoke`` 的墙钟耗时，包含检索、工具、LLM、
-      verify 与重试的全部时间；
-    - ``usage`` 取自本轮最终状态的 ``state.usage``，由各节点经 ``merge_usage``
-      累加，已包含 router LLM 兜底、compose 与重试产生的 token；
+      也避免 ``ResearchState.usage`` 跨题累加；单轮题只有一次 invoke；
+    - ``elapsed_ms`` 是本题执行的整体墙钟耗时，包含检索、工具、LLM、
+      verify、重试与多轮追问的全部时间；
+    - 单轮题 ``usage`` 取自本轮最终状态的 ``state.usage``；多轮题顶层的
+      ``usage`` 取最后一轮最终状态的 ``state.usage``（LangGraph checkpointer
+      的 ``merge_usage`` 在同一个 thread 内跨轮累计），每轮记录保留该轮
+      invoke 返回的 usage 快照；
     - ``status`` 只表示图执行是否成功返回：``verify_passed=False`` 仍记为
       ``ok``，校验结果单独保存在 ``verify_passed`` 与 ``verify_errors`` 中；
     - 结果文件不保存完整 docs / tool_results，控制体积；不写入 API Key 等
@@ -342,6 +347,246 @@ def select_cases(
     ]
 
 
+def _normalize_turns(case: dict[str, Any], case_id: str, question: str) -> list[str]:
+    """解析一道题目的完整用户轮次列表。
+
+    参数
+    ----
+    case:
+        金标题目字典。
+    case_id:
+        题目编号，用于错误信息。
+    question:
+        已校验的第一轮问题文本。
+
+    返回
+    ----
+    list[str]
+        完整轮次问题列表：首项始终为 ``question``，其后为
+        ``follow_up_questions``；若使用 ``turns`` 字段则要求其首项与
+        ``question`` 一致并原样返回。
+
+    异常
+    ----
+    ValueError
+        ``follow_up_questions`` / ``turns`` 不是由非空字符串组成的列表，
+        或 ``turns`` 首项与 ``question`` 不一致时抛出。
+
+    说明
+    ----
+    两个字段同时出现时优先使用 ``follow_up_questions``，避免重复追加；
+    单轮题两个字段都缺失时返回 ``[question]``，保持旧行为不变。
+    """
+    follow_up = case.get("follow_up_questions")
+    if follow_up is not None:
+        if (
+            not isinstance(follow_up, list)
+            or any(not isinstance(item, str) or not item.strip() for item in follow_up)
+        ):
+            raise ValueError(
+                f"评测题目 {case_id!r} 的 follow_up_questions 必须是非空字符串列表"
+            )
+        return [question, *(item.strip() for item in follow_up)]
+
+    raw_turns = case.get("turns")
+    if raw_turns is not None:
+        if (
+            not isinstance(raw_turns, list)
+            or not raw_turns
+            or any(not isinstance(item, str) or not item.strip() for item in raw_turns)
+        ):
+            raise ValueError(
+                f"评测题目 {case_id!r} 的 turns 必须是非空字符串列表"
+            )
+        normalized = [item.strip() for item in raw_turns]
+        if normalized[0] != question.strip():
+            raise ValueError(
+                f"评测题目 {case_id!r} 的 turns 首项必须与 question 一致"
+            )
+        return normalized
+
+    return [question]
+
+
+def _extract_state_fields(state: object) -> dict[str, Any]:
+    """从图最终状态中提取单轮评测字段（不含 id/category/question）。"""
+    if not isinstance(state, Mapping):
+        state = {}
+    raw_answer = state.get("answer")
+    raw_intent = state.get("intent")
+    return {
+        "intent": raw_intent if isinstance(raw_intent, str) else "",
+        "answer": raw_answer if isinstance(raw_answer, str) else "",
+        "citations": _coerce_citations(state.get("citations")),
+        "verify_passed": bool(state.get("verify_passed")),
+        "verify_errors": _coerce_str_list(state.get("verify_errors")),
+        "retry_count": _coerce_non_negative_int(state.get("retry_count")),
+        "notices": _coerce_str_list(state.get("notices")),
+        "usage": _coerce_usage(state.get("usage")),
+    }
+
+
+def _build_turn_record(
+    turn_index: int,
+    question: str,
+    *,
+    status: str,
+    error: str | None,
+    fields: Mapping[str, Any],
+    elapsed_ms: float,
+) -> dict[str, Any]:
+    """构造多轮题中的单轮记录。"""
+    return {
+        "turn": turn_index,
+        "question": question,
+        "status": status,
+        "error": error,
+        "intent": fields.get("intent", ""),
+        "answer": fields.get("answer", ""),
+        "citations": fields.get("citations", []),
+        "verify_passed": fields.get("verify_passed", False),
+        "verify_errors": fields.get("verify_errors", []),
+        "retry_count": fields.get("retry_count", 0),
+        "notices": fields.get("notices", []),
+        "usage": fields.get("usage", {}),
+        "elapsed_ms": elapsed_ms,
+    }
+
+
+def _run_multi_turn_case(
+    *,
+    case_id: str,
+    category: str,
+    question: str,
+    turns: list[str],
+    graph_factory: Callable[[], Any] | None,
+    thread_id: str,
+) -> dict[str, Any]:
+    """在同一图实例与 thread_id 上顺序执行多轮问答。
+
+    参数
+    ----
+    case_id / category / question:
+        题目基础元数据；``question`` 保留首轮问题。
+    turns:
+        完整轮次问题列表，长度 >= 2。
+    graph_factory:
+        图工厂；None 时使用默认真实工作流图。
+    thread_id:
+        与单轮题一致的 ``e2e-{case_id}``，多轮共享同一 thread 以保留上下文。
+
+    返回
+    ----
+    dict[str, Any]
+        最终结果顶层字段沿用单轮记录结构（取最后一轮答案/引用/校验等），
+        额外增加 ``turn_count`` 与 ``turns``（每轮记录列表）；顶层
+        ``retry_count`` 为各轮之和，``elapsed_ms`` 为整体耗时，``usage``
+        取最后一轮成功 invoke 的状态快照（同一 thread 内跨轮累计）。
+    """
+    factory = graph_factory if graph_factory is not None else _build_default_graph
+    started = time.perf_counter()
+    turn_records: list[dict[str, Any]] = []
+
+    def _failure_record(error_text: str) -> dict[str, Any]:
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+        last_usage = {}
+        for record in reversed(turn_records):
+            if record.get("status") == "ok":
+                last_usage = record.get("usage", {})
+                break
+        return {
+            "id": case_id,
+            "category": category,
+            "question": question,
+            "status": "error",
+            "error": error_text,
+            "intent": "",
+            "answer": "",
+            "citations": [],
+            "verify_passed": False,
+            "verify_errors": [],
+            "retry_count": sum(
+                _coerce_non_negative_int(record.get("retry_count"))
+                for record in turn_records
+            ),
+            "notices": [],
+            "usage": last_usage,
+            "elapsed_ms": elapsed_ms,
+            "turn_count": len(turns),
+            "turns": turn_records,
+        }
+
+    try:
+        graph = factory()
+    except Exception as exc:
+        return _failure_record(_format_exception(exc))
+
+    for turn_index, turn_question in enumerate(turns, start=1):
+        turn_started = time.perf_counter()
+        try:
+            state = graph.invoke(
+                {"question": turn_question},
+                config={"configurable": {"thread_id": thread_id}},
+            )
+        except Exception as exc:
+            turn_elapsed = round(
+                (time.perf_counter() - turn_started) * 1000.0, 3
+            )
+            turn_records.append(
+                _build_turn_record(
+                    turn_index,
+                    turn_question,
+                    status="error",
+                    error=_format_exception(exc),
+                    fields={},
+                    elapsed_ms=turn_elapsed,
+                )
+            )
+            return _failure_record(_format_exception(exc))
+
+        turn_elapsed = round((time.perf_counter() - turn_started) * 1000.0, 3)
+        fields = _extract_state_fields(state)
+        turn_records.append(
+            _build_turn_record(
+                turn_index,
+                turn_question,
+                status="ok",
+                error=None,
+                fields=fields,
+                elapsed_ms=turn_elapsed,
+            )
+        )
+
+    elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+    final_fields = {
+        key: turn_records[-1][key]
+        for key in (
+            "intent",
+            "answer",
+            "citations",
+            "verify_passed",
+            "verify_errors",
+            "notices",
+            "usage",
+        )
+    }
+    return {
+        "id": case_id,
+        "category": category,
+        "question": question,
+        "status": "ok",
+        "error": None,
+        **final_fields,
+        "retry_count": sum(
+            _coerce_non_negative_int(record.get("retry_count"))
+            for record in turn_records
+        ),
+        "elapsed_ms": elapsed_ms,
+        "turn_count": len(turns),
+        "turns": turn_records,
+    }
+
+
 def run_case(
     case: dict[str, Any],
     *,
@@ -353,7 +598,7 @@ def run_case(
     ----
     case:
         单条金标题目，至少包含非空字符串 ``id`` 与 ``question``；可选
-        ``category`` 会写入结果记录。
+        ``category``、``follow_up_questions``（追问列表）或完整 ``turns``。
     graph_factory:
         可选的图工厂（无参可调用对象，返回具有 ``invoke`` 方法的图）；
         为 None 时使用 ``app.agent.graph.build_graph`` 创建真实工作流图。
@@ -365,17 +610,19 @@ def run_case(
         单题评测记录，包含 ``id``、``category``、``question``、``status``、
         ``error``、``intent``、``answer``、``citations``、``verify_passed``、
         ``verify_errors``、``retry_count``、``notices``、``usage`` 与
-        ``elapsed_ms``。
+        ``elapsed_ms``；多轮题额外包含 ``turn_count`` 与 ``turns``。
 
     异常
     ----
     ValueError
-        ``case`` 不是字典，或缺少非空字符串 ``id``/``question`` 时抛出。
+        ``case`` 不是字典，缺少非空字符串 ``id``/``question``，或
+        ``follow_up_questions`` / ``turns`` 结构非法时抛出。
 
     说明
     ----
     - 每道题调用一次 ``graph_factory`` 创建独立图实例，并使用
-      ``thread_id = f"e2e-{case_id}"`` 执行单轮问答，避免跨题状态污染；
+      ``thread_id = f"e2e-{case_id}"`` 执行；多轮题在同一图实例与同一
+      thread 上顺序 invoke，保留会话上下文；
     - 图执行抛出的任意 ``Exception`` 会被捕获并记录为
       ``status="error"``、``error="{异常类型}: {异常信息}"``，不向上抛出，
       保证批量评测可以继续执行后续题目；
@@ -396,9 +643,20 @@ def run_case(
 
     raw_category = case.get("category")
     category = raw_category if isinstance(raw_category, str) else ""
+    turns = _normalize_turns(case, case_id, question)
+    thread_id = f"e2e-{case_id}"
+
+    if len(turns) > 1:
+        return _run_multi_turn_case(
+            case_id=case_id,
+            category=category,
+            question=question,
+            turns=turns,
+            graph_factory=graph_factory,
+            thread_id=thread_id,
+        )
 
     factory = graph_factory if graph_factory is not None else _build_default_graph
-    thread_id = f"e2e-{case_id}"
 
     started = time.perf_counter()
     try:
@@ -427,25 +685,14 @@ def run_case(
         }
 
     elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
-    if not isinstance(state, Mapping):
-        state = {}
-
-    raw_answer = state.get("answer")
-    raw_intent = state.get("intent")
+    fields = _extract_state_fields(state)
     return {
         "id": case_id,
         "category": category,
         "question": question,
         "status": "ok",
         "error": None,
-        "intent": raw_intent if isinstance(raw_intent, str) else "",
-        "answer": raw_answer if isinstance(raw_answer, str) else "",
-        "citations": _coerce_citations(state.get("citations")),
-        "verify_passed": bool(state.get("verify_passed")),
-        "verify_errors": _coerce_str_list(state.get("verify_errors")),
-        "retry_count": _coerce_non_negative_int(state.get("retry_count")),
-        "notices": _coerce_str_list(state.get("notices")),
-        "usage": _coerce_usage(state.get("usage")),
+        **fields,
         "elapsed_ms": elapsed_ms,
     }
 

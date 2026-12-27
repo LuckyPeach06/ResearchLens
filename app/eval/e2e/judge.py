@@ -464,6 +464,34 @@ def _json_text(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2)
 
 
+def _format_turns_context(result_record: Mapping[str, Any]) -> str:
+    """把多轮结果中的每轮问题整理为 Judge Prompt 可读的对话轮次文本。
+
+    参数
+    ----
+    result_record:
+        单题端到端结果；读取可选 ``turns`` 列表中的每轮 ``question``。
+
+    返回
+    ----
+    str
+        多轮题返回按顺序排列的 ``第1轮：...`` 文本行；单轮题或缺少
+        有效轮次时返回 ``"单轮问答"``。
+    """
+    turns = result_record.get("turns")
+    if isinstance(turns, (list, tuple)) and len(turns) > 1:
+        lines: list[str] = []
+        for index, turn in enumerate(turns, start=1):
+            if not isinstance(turn, Mapping):
+                continue
+            turn_question = turn.get("question")
+            if isinstance(turn_question, str) and turn_question.strip():
+                lines.append(f"第{index}轮：{turn_question.strip()}")
+        if lines:
+            return "\n".join(lines)
+    return "单轮问答"
+
+
 def _render_judge_prompt(
     gold_case: Mapping[str, Any],
     result_record: Mapping[str, Any],
@@ -478,12 +506,14 @@ def _render_judge_prompt(
 
     return JUDGE_V1.render(
         question=_case_text(gold_case, result_record, "question"),
+        turns_context=_format_turns_context(result_record),
         category=_case_text(gold_case, result_record, "category") or "未分类",
         difficulty=gold_case.get("difficulty") or "未知",
         reference_answer=gold_case.get("reference_answer") or "",
         key_points=_json_text(gold_case.get("key_points") or []),
         expected_numbers=_json_text(gold_case.get("expected_numbers") or []),
         expected_codes=_json_text(gold_case.get("expected_codes") or []),
+        expected_periods=_json_text(gold_case.get("expected_periods") or []),
         reference_citations=_json_text(
             gold_case.get("reference_citations") or []
         ),

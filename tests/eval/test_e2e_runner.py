@@ -133,13 +133,13 @@ def write_gold_set(path: Path, cases: list[Any]) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def test_load_gold_set_reads_default_23_cases() -> None:
-    """默认金标集可读取，包含 23 条且首条为 e01、末条为 e23。"""
+def test_load_gold_set_reads_default_40_cases() -> None:
+    """默认金标集可读取，包含 40 条且首条为 e01、末条为 e40。"""
     cases = load_gold_set()
 
-    assert len(cases) == 23
+    assert len(cases) == 40
     assert cases[0]["id"] == "e01"
-    assert cases[-1]["id"] == "e23"
+    assert cases[-1]["id"] == "e40"
     assert all(isinstance(case["question"], str) and case["question"] for case in cases)
 
 
@@ -316,6 +316,133 @@ def test_run_case_rejects_invalid_case() -> None:
         run_case({"question": "缺少 id"})
     with pytest.raises(ValueError, match="缺少非空字符串 question"):
         run_case({"id": "e01", "question": ""})
+
+
+class SequentialFakeGraph:
+    """按调用顺序返回不同状态的多轮假图，并记录每次 invoke。"""
+
+    def __init__(self, responses: list[dict[str, Any] | Exception]) -> None:
+        self.responses = list(responses)
+        self.calls: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    def invoke(
+        self,
+        payload: dict[str, Any],
+        config: dict[str, Any],
+    ) -> dict[str, Any]:
+        """记录入参并返回下一次预置状态或抛出异常。"""
+        self.calls.append((payload, config))
+        index = len(self.calls) - 1
+        response = self.responses[index]
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+def test_run_case_multi_turn_reuses_graph_and_thread_and_records_turns() -> None:
+    """多轮题只建一个图、同一 thread 顺序 invoke，记录每轮与最终结果。"""
+    first_state = {
+        "intent": "analyze",
+        "answer": "第一轮答案：2025 年 ROE 10.32%，毛利率 35.08%。",
+        "citations": [{"doc_id": "doc-1", "page": 9}],
+        "verify_passed": True,
+        "verify_errors": [],
+        "retry_count": 1,
+        "notices": [],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+    }
+    second_state = {
+        "intent": "analyze",
+        "answer": "第二轮答案：2020-2025 年 ROE 分别为 10.87%、13.30%、17.68%、14.61%、13.30%、10.32%。",
+        "citations": [{"doc_id": "doc-2", "page": 12}],
+        "verify_passed": True,
+        "verify_errors": [],
+        "retry_count": 2,
+        "notices": ["提示A"],
+        "usage": {"prompt_tokens": 260, "completion_tokens": 60, "total_tokens": 320},
+    }
+    graph = SequentialFakeGraph([first_state, second_state])
+    factory_calls: list[int] = []
+
+    def factory() -> SequentialFakeGraph:
+        factory_calls.append(1)
+        return graph
+
+    case = make_case("e39", category="诊股")
+    case["follow_up_questions"] = ["那它 2020-2025 年的 ROE 趋势呢？"]
+
+    record = run_case(case, graph_factory=factory)
+
+    assert len(factory_calls) == 1
+    assert [call[0]["question"] for call in graph.calls] == [
+        case["question"],
+        "那它 2020-2025 年的 ROE 趋势呢？",
+    ]
+    assert all(
+        call[1] == {"configurable": {"thread_id": "e2e-e39"}}
+        for call in graph.calls
+    )
+    assert record["status"] == "ok"
+    assert record["turn_count"] == 2
+    assert record["answer"] == second_state["answer"]
+    assert record["citations"] == second_state["citations"]
+    assert record["usage"] == second_state["usage"]
+    assert record["retry_count"] == 3
+    assert record["notices"] == ["提示A"]
+    assert [turn["turn"] for turn in record["turns"]] == [1, 2]
+    assert record["turns"][0]["answer"] == first_state["answer"]
+    assert record["turns"][0]["usage"] == first_state["usage"]
+    assert record["turns"][1]["answer"] == second_state["answer"]
+    assert record["turns"][1]["usage"] == second_state["usage"]
+    assert all(turn["status"] == "ok" for turn in record["turns"])
+
+
+def test_run_case_multi_turn_error_records_failed_turn_without_raising() -> None:
+    """多轮中间某轮异常时记录该轮错误并返回整体 error，不向上抛出。"""
+    graph = SequentialFakeGraph(
+        [{**FULL_STATE, "answer": "第一轮答案"}, RuntimeError("second boom")]
+    )
+    case = make_case("e40", category="对比")
+    case["follow_up_questions"] = ["那毛利率呢？"]
+
+    record = run_case(case, graph_factory=lambda: graph)
+
+    assert record["status"] == "error"
+    assert record["error"] == "RuntimeError: second boom"
+    assert record["turn_count"] == 2
+    assert record["answer"] == ""
+    assert len(record["turns"]) == 2
+    assert record["turns"][0]["status"] == "ok"
+    assert record["turns"][0]["answer"] == "第一轮答案"
+    assert record["turns"][1]["status"] == "error"
+    assert record["turns"][1]["error"] == "RuntimeError: second boom"
+    assert record["usage"] == FULL_STATE["usage"]
+
+
+def test_run_case_multi_turn_accepts_turns_alias_and_rejects_invalid() -> None:
+    """turns 作为完整轮次别名可用；非法 follow_up_questions/turns 抛 ValueError。"""
+    graph = SequentialFakeGraph([FULL_STATE, {**FULL_STATE, "answer": "第二轮"}])
+    case = make_case("e41")
+    case["turns"] = [case["question"], "第二轮问题"]
+
+    record = run_case(case, graph_factory=lambda: graph)
+
+    assert record["status"] == "ok"
+    assert record["turn_count"] == 2
+    assert [call[0]["question"] for call in graph.calls] == [
+        case["question"],
+        "第二轮问题",
+    ]
+
+    bad_follow = make_case("e42")
+    bad_follow["follow_up_questions"] = ["", "有效"]
+    with pytest.raises(ValueError, match="follow_up_questions"):
+        run_case(bad_follow, graph_factory=FakeFactory([FULL_STATE]))
+
+    bad_turns = make_case("e43")
+    bad_turns["turns"] = ["问题", "第二轮"]
+    with pytest.raises(ValueError, match="首项必须与 question 一致"):
+        run_case(bad_turns, graph_factory=FakeFactory([FULL_STATE]))
 
 
 # ---------------------------------------------------------------------------

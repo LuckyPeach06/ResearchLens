@@ -521,6 +521,146 @@ def _auxiliary(
     }
 
 
+def _category_breakdown(
+    result_records: list[dict[str, Any]],
+    judge_by_id: dict[str, dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """按题目类别统计执行、质量、延迟、Token 与幻觉率辅助指标。
+
+    参数
+    ----
+    result_records:
+        端到端结果记录列表；优先读取记录中的 ``category``，缺失时从对应
+        Judge 记录读取，仍缺失归入 ``"未分类"``。
+    judge_by_id:
+        题目 id 到 Judge 记录的映射。
+
+    返回
+    ----
+    dict[str, dict[str, Any]]
+        类别名到统计块的映射，类别按名称排序；每个统计块包含
+        ``total / execution_success_rate / judge_coverage /
+        average_weighted_total / pass_rate / hallucination_rate /
+        average_tokens / average_elapsed_ms``。
+
+    说明
+    ----
+    计算口径与整体四项指标一致：质量均值只在 judge_status=ok 且分数齐全
+    的记录上求平均；合格率分母为该类别全部题目；幻觉率只在有效答案
+    （status=ok 且非空答案）上统计；无数据的类别返回 None/0。
+    """
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for record in result_records:
+        if not isinstance(record, Mapping):
+            continue
+        raw_category = record.get("category")
+        category = (
+            raw_category.strip()
+            if isinstance(raw_category, str) and raw_category.strip()
+            else ""
+        )
+        if not category:
+            case_id = str(record.get("id") or "")
+            judge_record = judge_by_id.get(case_id, {})
+            raw_judge_category = judge_record.get("category")
+            if isinstance(raw_judge_category, str) and raw_judge_category.strip():
+                category = raw_judge_category.strip()
+        category = category or "未分类"
+        buckets.setdefault(category, []).append(dict(record))
+
+    breakdown: dict[str, dict[str, Any]] = {}
+    for category in sorted(buckets):
+        records = buckets[category]
+        total = len(records)
+        execution_success = 0
+        evaluable = 0
+        hallucination_failed = 0
+        total_tokens = 0
+        elapsed_values: list[float] = []
+        judged_ok = 0
+        pass_count = 0
+        weighted_sum = 0.0
+
+        for record in records:
+            if record.get("status") == "ok":
+                execution_success += 1
+            answer = record.get("answer")
+            if (
+                record.get("status") == "ok"
+                and isinstance(answer, str)
+                and answer.strip()
+            ):
+                evaluable += 1
+                if (
+                    record.get("verify_passed") is not True
+                    or bool(record.get("verify_errors"))
+                ):
+                    hallucination_failed += 1
+
+            _, _, record_tokens = _usage_parts(record.get("usage"))
+            total_tokens += record_tokens
+            raw_elapsed = record.get("elapsed_ms")
+            if _is_finite_number(raw_elapsed) and float(raw_elapsed) >= 0:
+                elapsed_values.append(float(raw_elapsed))
+
+            case_id = record.get("id")
+            judge_record = (
+                judge_by_id.get(case_id, {})
+                if isinstance(case_id, str)
+                else {}
+            )
+            scores = judge_record.get("scores")
+            weighted = _score_value(scores, "weighted_total")
+            correctness = _score_value(scores, "correctness")
+            completeness = _score_value(scores, "completeness")
+            citation = _score_value(scores, "citation")
+            valid = (
+                judge_record.get("judge_status") == "ok"
+                and weighted is not None
+                and correctness is not None
+                and completeness is not None
+                and citation is not None
+            )
+            if valid:
+                judged_ok += 1
+                weighted_sum += weighted
+                if (
+                    weighted >= QUALITY_PASS_SCORE
+                    and correctness >= QUALITY_PASS_CORRECTNESS
+                ):
+                    pass_count += 1
+
+        breakdown[category] = {
+            "total": total,
+            "execution_success_rate": (
+                round(execution_success / total, 4) if total else 0.0
+            ),
+            "judge_coverage": (
+                round(judged_ok / total, 4) if total else 0.0
+            ),
+            "average_weighted_total": (
+                round(weighted_sum / judged_ok, 2) if judged_ok else None
+            ),
+            "pass_rate": (
+                round(pass_count / total, 4) if total else 0.0
+            ),
+            "hallucination_rate": (
+                round(hallucination_failed / evaluable, 4)
+                if evaluable
+                else 0.0
+            ),
+            "average_tokens": (
+                round(total_tokens / total, 2) if total else None
+            ),
+            "average_elapsed_ms": (
+                round(sum(elapsed_values) / len(elapsed_values), 2)
+                if elapsed_values
+                else None
+            ),
+        }
+    return breakdown
+
+
 def compute_metrics(
     results_data: dict[str, Any],
     judge_data: dict[str, Any],
@@ -603,6 +743,10 @@ def compute_metrics(
         judge_by_id,
         ordered_ids,
         quality_aux,
+    )
+    auxiliary["by_category"] = _category_breakdown(
+        result_records,
+        judge_by_id,
     )
 
     return {

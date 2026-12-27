@@ -872,3 +872,66 @@ def test_real_v4_and_judge_v1_metrics_match_expected_baseline() -> None:
     assert computed["auxiliary"]["citation_hard_zero_count"] == 0
     assert computed["auxiliary"]["low_correctness_count"] == 2
     assert computed["auxiliary"]["low_correctness_rate"] == 0.1
+
+
+def test_compute_metrics_breaks_down_auxiliary_metrics_by_category() -> None:
+    """auxiliary.by_category 按类别统计执行成功率、质量均值、合格率与幻觉率。"""
+    results = {
+        "results": [
+            {
+                **make_result("e01", usage={"prompt_tokens": 20, "completion_tokens": 10}),
+                "category": "诊股",
+            },
+            {
+                **make_result("e02", verify_passed=False, verify_errors=["bad"]),
+                "category": "诊股",
+            },
+            {
+                **make_result("e03"),
+                "category": "选股",
+            },
+        ]
+    }
+    judges = {
+        "records": [
+            make_judge_record(
+                "e01", correctness=5, completeness=5, citation=5, weighted_total=100.0
+            ),
+            make_judge_record(
+                "e02", correctness=3, completeness=3, citation=3, weighted_total=60.0
+            ),
+            make_judge_record(
+                "e03", correctness=4, completeness=5, citation=4, weighted_total=86.0
+            ),
+        ]
+    }
+
+    computed = compute_metrics(results, judges)
+    by_category = computed["auxiliary"]["by_category"]
+
+    assert list(by_category) == ["诊股", "选股"]
+    assert by_category["诊股"] == {
+        "total": 2,
+        "execution_success_rate": 1.0,
+        "judge_coverage": 1.0,
+        "average_weighted_total": 80.0,
+        "pass_rate": 0.5,
+        "hallucination_rate": 0.5,
+        "average_tokens": 15.0,
+        "average_elapsed_ms": 1000.0,
+    }
+    assert by_category["选股"]["total"] == 1
+    assert by_category["选股"]["average_weighted_total"] == 86.0
+    assert by_category["选股"]["pass_rate"] == 1.0
+    assert by_category["选股"]["hallucination_rate"] == 0.0
+
+
+def test_compute_metrics_category_breakdown_empty_and_fallback() -> None:
+    """空记录时 by_category 为空字典；记录缺 category 时归入未分类。"""
+    empty = compute_metrics({"results": []}, {"records": []})
+    assert empty["auxiliary"]["by_category"] == {}
+
+    results = {"results": [make_result("e01")]}
+    judges = {"records": [make_judge_record("e01")]}
+    computed = compute_metrics(results, judges)
+    assert list(computed["auxiliary"]["by_category"]) == ["未分类"]

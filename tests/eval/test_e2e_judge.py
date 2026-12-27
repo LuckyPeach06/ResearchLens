@@ -550,12 +550,34 @@ def test_judge_case_success_extracts_scores_usage_and_prompt() -> None:
     assert gold["question"] in prompt
     assert gold["reference_answer"] in prompt
     assert "3.321 亿吨" in prompt
+    assert "2025-12-31" in prompt
+    assert "单轮问答" in prompt
     assert '"hard_zero": false' in prompt
     assert '"answer_marker_indices": [' in prompt
     # 链路内部诊断字段不传给 Judge，避免影响评分。
     assert "verify_passed" not in prompt
     assert "retry_count" not in prompt
     assert "SECRET_CHAIN_NOTE" not in prompt
+
+
+def test_judge_case_prompt_includes_multi_turn_questions() -> None:
+    """多轮题 Judge Prompt 包含每一轮问题，供正确理解最终轮答案。"""
+    caller = FakeCaller([make_response(4, 5, 4)])
+    gold = make_gold(question="分析中国神华 2025 年的 ROE 和毛利率。")
+    result = make_result(
+        question=gold["question"],
+        answer="第二轮答案：中国神华 2020-2025 年 ROE 趋势下降。",
+        turns=[
+            {"turn": 1, "question": "分析中国神华 2025 年的 ROE 和毛利率。"},
+            {"turn": 2, "question": "那它 2020-2025 年的 ROE 趋势呢？"},
+        ],
+    )
+
+    judge_case(gold, result, llm_caller=caller)
+
+    prompt = caller.prompts[0]
+    assert "第1轮：分析中国神华 2025 年的 ROE 和毛利率。" in prompt
+    assert "第2轮：那它 2020-2025 年的 ROE 趋势呢？" in prompt
 
 
 def test_judge_case_hard_zero_overrides_citation_score() -> None:
@@ -968,12 +990,14 @@ def test_judge_prompt_template_contract_and_render() -> None:
     assert JUDGE_V1.version == "v1"
     assert JUDGE_V1.variables == (
         "question",
+        "turns_context",
         "category",
         "difficulty",
         "reference_answer",
         "key_points",
         "expected_numbers",
         "expected_codes",
+        "expected_periods",
         "reference_citations",
         "citation_required",
         "answer",
@@ -989,12 +1013,14 @@ def test_judge_prompt_template_contract_and_render() -> None:
 
     prompt = JUDGE_V1.render(
         question="中国神华 2025 年商品煤产量是多少？",
+        turns_context="单轮问答",
         category="公告",
         difficulty="easy",
         reference_answer="3.321 亿吨",
         key_points="[]",
         expected_numbers="[]",
         expected_codes='["601088"]',
+        expected_periods='["2025-12-31"]',
         reference_citations='[{"doc_id":"doc-1","page":9}]',
         citation_required="true",
         answer="商品煤产量为 3.321 亿吨 [1]。",
@@ -1003,6 +1029,8 @@ def test_judge_prompt_template_contract_and_render() -> None:
     )
     assert "中国神华 2025 年商品煤产量是多少？" in prompt
     assert "商品煤产量为 3.321 亿吨 [1]。" in prompt
+    assert '"2025-12-31"' in prompt
+    assert "单轮问答" in prompt
     assert '{"hard_zero": false}' in prompt
     assert '"correctness": {"score": 0, "reason": "评分理由"}' in prompt
     for placeholder in (
