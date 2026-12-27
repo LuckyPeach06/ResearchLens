@@ -461,20 +461,22 @@ def _build_prompt(state: ResearchState) -> str:
     ----
     state:
         LangGraph 共享状态；读取 ``question``、``time_scope.assumption``、
-        ``docs``、``citations``、``tool_results``、``notices``、
-        ``memory_summary`` 和 ``messages``。
+        ``long_term_memory``、``docs``、``citations``、``tool_results``、
+        ``notices``、``memory_summary`` 和 ``messages``。
 
     返回
     ----
     str
         由注册表中 ``compose`` 模板（默认版本）填充后的完整 Prompt，
-        包含角色规则、用户问题、时间口径、会话历史上下文、带引用编号
-        的公告片段、工具结果和系统提示。
+        包含角色规则、用户问题、时间口径、会话历史上下文、长期记忆上下文、
+        带引用编号的公告片段、工具结果和系统提示。
 
     说明
     ----
     - Prompt 文本由 ``app.agent.prompts`` 统一管理，节点只负责准备
       模板变量并调用注册表渲染；
+    - 长期记忆直接读取 ``state.long_term_memory``，缺失/空白时渲染为
+      ``"无"``；Prompt 明确其只作偏好与上下文，不作为本轮数字或引用证据；
     - 会话历史上下文复用 ``_build_memory_context``，只包含更早轮次与
       滚动摘要；
     - 公告片段上下文复用 ``_build_docs_context``，确保片段编号与
@@ -491,6 +493,13 @@ def _build_prompt(state: ResearchState) -> str:
     )
     assumption = _extract_assumption(state) or "无特殊说明"
     memory_context = _build_memory_context(state)
+    raw_long_term_memory = state.get("long_term_memory")
+    long_term_memory = (
+        raw_long_term_memory.strip()
+        if isinstance(raw_long_term_memory, str)
+        and raw_long_term_memory.strip()
+        else "无"
+    )
     docs_context = _build_docs_context(
         state.get("docs"),
         state.get("citations"),
@@ -503,6 +512,7 @@ def _build_prompt(state: ResearchState) -> str:
         question=question,
         assumption=assumption,
         memory_context=memory_context,
+        long_term_memory=long_term_memory,
         docs_context=docs_context,
         tool_results=tool_results,
         notices=notices,

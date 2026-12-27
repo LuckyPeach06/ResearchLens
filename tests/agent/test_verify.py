@@ -1844,3 +1844,29 @@ def test_check_numbers_keeps_unit_conversion_error_blocked():
     assert _check_numbers(state) == [
         NUMBER_ERROR_TEMPLATE.format(raw="512.016亿元")
     ]
+
+
+def test_verify_does_not_treat_long_term_memory_as_number_evidence():
+    """长期记忆中的旧数字不能作为本轮数字依据：未出现在本轮证据时被拦截。"""
+    state = {
+        "question": "中国神华 2025 年 ROE 是多少？",
+        "answer": "ROE 为 12.3%。",
+        "long_term_memory": (
+            "历史分析摘要：\n"
+            "- 中国神华(601088) 2025-12-31：结论：ROE 为 12.3%。"
+        ),
+        "tool_results": [
+            {
+                "tool": "calc_metrics",
+                "status": "ok",
+                "result": {"roe": {"value": 0.2003}},
+            }
+        ],
+        "docs": [],
+    }
+
+    result = verify(state)
+
+    assert result["verify_passed"] is False
+    assert result["verify_errors"] == [NUMBER_ERROR_TEMPLATE.format(raw="12.3%")]
+    assert result["retry_target"] == "act"

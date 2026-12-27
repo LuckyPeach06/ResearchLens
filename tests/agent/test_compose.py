@@ -423,6 +423,9 @@ def test_build_prompt_includes_rules_context_and_notices():
     assert "中国神华 2025 年 ROE 是多少？" in prompt
     assert "未指定时间范围，默认使用最新年报期 2025-12-31" in prompt
     assert "历史对话（仅用于理解上下文和指代）：\n无" in prompt
+    assert (
+        "长期记忆（仅用于用户偏好与历史分析上下文，禁止作为本轮数字、事实或引用证据）：\n无"
+    ) in prompt
     assert "[1] 中国神华 2025年 第42页（第三节 管理层讨论与分析）" in prompt
     assert "原文一：公司 2025 年 ROE 为 20.03%。" in prompt
     assert "没有对应引用的片段" not in prompt
@@ -438,10 +441,14 @@ def test_build_prompt_uses_placeholders_for_missing_optional_fields():
     assert "（无）" in prompt
     assert "无特殊说明" in prompt
     assert "历史对话（仅用于理解上下文和指代）：\n无" in prompt
+    assert (
+        "长期记忆（仅用于用户偏好与历史分析上下文，禁止作为本轮数字、事实或引用证据）：\n无"
+    ) in prompt
     assert "无可用公告片段" in prompt
     assert "系统提示：\n无" in prompt
     assert "{question}" not in prompt
     assert "{memory_context}" not in prompt
+    assert "{long_term_memory}" not in prompt
     assert "{docs_context}" not in prompt
     assert "{notices}" not in prompt
 
@@ -953,3 +960,22 @@ def test_compose_stream_llm_error_propagates_and_does_not_write_answer(
     with capture_answer_stream(lambda event: None):
         with pytest.raises(RuntimeError, match="LLM 流式调用失败"):
             compose(_compose_state())
+
+
+def test_build_prompt_injects_long_term_memory_as_context_only():
+    """长期记忆文本进入 Prompt 的专属变量区域，不改变最终答案结构。"""
+    state = _compose_state(
+        long_term_memory=(
+            "用户偏好：\n- 输出格式：回答先给结论，保持简洁\n\n"
+            "历史分析摘要：\n- 中国神华(601088) 2025-12-31：结论：历史 ROE 为 9.99%。"
+        )
+    )
+
+    prompt = _build_prompt(state)
+
+    assert "长期记忆（仅用于用户偏好与历史分析上下文，禁止作为本轮数字、事实或引用证据）：" in prompt
+    assert "输出格式：回答先给结论，保持简洁" in prompt
+    assert "历史 ROE 为 9.99%" in prompt
+    # 本轮证据区域仍只来自本轮 docs / tool_results，历史记忆不会混入。
+    assert "[1] 中国神华 2025年 第42页" in prompt
+    assert "长期记忆" in prompt and "不得把长期记忆中的旧数字" in prompt

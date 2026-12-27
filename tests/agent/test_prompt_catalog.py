@@ -24,6 +24,7 @@ from app.agent.prompts import (
     COMPOSE_V6,
     COMPOSE_V7,
     COMPOSE_V8,
+    COMPOSE_V9,
     MEMORY_SUMMARY_V1,
     ROUTER_V1,
     ROUTER_V2,
@@ -52,7 +53,7 @@ def _response(content: str, usage: dict | None = None) -> LLMResponse:
 # ---------------------------------------------------------------------------
 
 def test_default_registry_contains_builtin_templates():
-    """默认注册表装配 router（v1/v2）、compose（v1~v8）与 memory_summary 模板。"""
+    """默认注册表装配 router（v1/v2）、compose（v1~v9）与 memory_summary 模板。"""
     assert list_prompt_names() == ("router", "compose", "memory_summary")
     assert list_prompt_versions("router") == ("v1", "v2")
     assert list_prompt_versions("compose") == (
@@ -64,14 +65,15 @@ def test_default_registry_contains_builtin_templates():
         "v6",
         "v7",
         "v8",
+        "v9",
     )
     assert list_prompt_versions("memory_summary") == ("v1",)
     assert default_registry.default_version("router") == "v2"
-    assert default_registry.default_version("compose") == "v8"
+    assert default_registry.default_version("compose") == "v9"
     assert default_registry.default_version("memory_summary") == "v1"
     assert get_template("router") is ROUTER_V2
     assert get_template("router", "v1") is ROUTER_V1
-    assert get_template("compose") is COMPOSE_V8
+    assert get_template("compose") is COMPOSE_V9
     assert get_template("compose", "v1") is COMPOSE_V1
     assert get_template("compose", "v2") is COMPOSE_V2
     assert get_template("compose", "v3") is COMPOSE_V3
@@ -80,6 +82,7 @@ def test_default_registry_contains_builtin_templates():
     assert get_template("compose", "v6") is COMPOSE_V6
     assert get_template("compose", "v7") is COMPOSE_V7
     assert get_template("compose", "v8") is COMPOSE_V8
+    assert get_template("compose", "v9") is COMPOSE_V9
     assert get_template("memory_summary") is MEMORY_SUMMARY_V1
 
 
@@ -333,13 +336,38 @@ def test_router_prompt_renders_question_and_labels():
     assert "{context}" not in prompt
 
 
+def test_compose_v9_template_adds_long_term_memory_variable_and_rules():
+    """compose:v9 在 v8 基础上增加长期记忆变量与“只作上下文”约束。"""
+    assert COMPOSE_V9.variables == (
+        "question",
+        "assumption",
+        "memory_context",
+        "long_term_memory",
+        "docs_context",
+        "tool_results",
+        "notices",
+    )
+    assert "11. 长期记忆（用户偏好与历史分析摘要）仅用于理解用户偏好和延续历史分析上下文" in COMPOSE_V9.template
+    assert "不得把长期记忆中的旧数字、旧结论或旧引用当作本轮数字、事实或引用证据" in COMPOSE_V9.template
+    assert "与本轮问题、本轮公告片段或工具结果冲突时，以本轮证据为准" in COMPOSE_V9.template
+    assert (
+        "长期记忆（仅用于用户偏好与历史分析上下文，禁止作为本轮数字、事实或引用证据）：\n"
+        "{long_term_memory}"
+    ) in COMPOSE_V9.template
+
+    diff = diff_prompt("compose", "v8", "v9")
+    assert diff.startswith("--- compose:v8\n+++ compose:v9\n")
+    assert "+{long_term_memory}" in diff
+
+
 def test_compose_prompt_renders_all_variables():
-    """通过默认注册表渲染 compose v4 Prompt，替换全部六个变量。"""
+    """通过默认注册表渲染 compose v9 Prompt，替换全部七个变量。"""
     prompt = render_prompt(
         "compose",
         question="中国神华 ROE 多少？",
         assumption="按最新年报",
         memory_context="最近对话：\n用户：它的毛利率呢？",
+        long_term_memory="用户偏好：\n- 输出格式：回答先给结论",
         docs_context="[1] 中国神华 2025年 第42页\n<原文>",
         tool_results='{"calc_metrics": {"roe": 0.12}}',
         notices="- 检索结果有限",
@@ -348,6 +376,7 @@ def test_compose_prompt_renders_all_variables():
     assert "中国神华 ROE 多少？" in prompt
     assert "按最新年报" in prompt
     assert "最近对话：\n用户：它的毛利率呢？" in prompt
+    assert "用户偏好：\n- 输出格式：回答先给结论" in prompt
     assert "[1] 中国神华 2025年 第42页" in prompt
     assert '{"calc_metrics": {"roe": 0.12}}' in prompt
     assert "- 检索结果有限" in prompt
@@ -355,6 +384,7 @@ def test_compose_prompt_renders_all_variables():
         "{question}",
         "{assumption}",
         "{memory_context}",
+        "{long_term_memory}",
         "{docs_context}",
         "{tool_results}",
         "{notices}",
@@ -408,7 +438,7 @@ def test_router_node_renders_prompt_through_registry(monkeypatch):
 
 
 def test_compose_node_renders_prompt_through_registry(monkeypatch):
-    """compose 节点通过注册表渲染 Prompt，并传入整理后的五个变量。"""
+    """compose 节点通过注册表渲染 Prompt，并传入整理后的七个变量。"""
     captured: dict[str, object] = {}
     invoke_prompts: list[str] = []
 
@@ -442,6 +472,7 @@ def test_compose_node_renders_prompt_through_registry(monkeypatch):
             "question": "中国神华 ROE 多少？",
             "assumption": "按最新年报",
             "memory_context": "无",
+            "long_term_memory": "无",
             "docs_context": "无可用公告片段",
             "tool_results": "无",
             "notices": "- 检索结果有限",
