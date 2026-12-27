@@ -84,6 +84,24 @@ def test_masks_dates_years_and_page_references():
     assert _extract_raw_claims(text) == []
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ROE 在 2023—2025 年呈持续下降趋势。",
+        "2023-2025 年 ROE 变化 -4.28 个百分点。",
+        "2020至2022年 ROE 上升。",
+        "对比 2021 年～2025 年的趋势。",
+    ],
+)
+def test_masks_year_ranges_without_extracting_start_year(text):
+    """年份区间首尾年份都属于时间表述，不应被误提取为财务数字。"""
+    claims = _extract_raw_claims(text)
+    if "个百分点" in text:
+        assert [claim["raw"] for claim in claims] == ["-4.28 个百分点"]
+    else:
+        assert claims == []
+
+
 def test_masks_citation_markers_and_stock_codes():
     """引用编号和独立 6 位股票代码不被提取。"""
     text = "参见 [1][2] 与 [1,2]，股票代码 601088、000725 的数据。"
@@ -1870,3 +1888,94 @@ def test_verify_does_not_treat_long_term_memory_as_number_evidence():
     assert result["verify_passed"] is False
     assert result["verify_errors"] == [NUMBER_ERROR_TEMPLATE.format(raw="12.3%")]
     assert result["retry_target"] == "act"
+
+
+def _series_tool_result() -> dict:
+    """构造 calc_metrics_series 工具结果，模拟有缺失期的多年度 ROE 序列。"""
+    return {
+        "code": "601088",
+        "company_name": "中国神华",
+        "periods": ["2020-12-31", "2021-12-31", "2022-12-31"],
+        "status": "partial",
+        "metrics": {
+            "roe": {
+                "formula": "net_profit / equity",
+                "unit": "ratio",
+                "status": "partial",
+                "points": [
+                    {"period": "2020-12-31", "value": 0.1, "status": "ok", "reason": None},
+                    {"period": "2021-12-31", "value": 0.12, "status": "ok", "reason": None},
+                    {
+                        "period": "2022-12-31",
+                        "value": None,
+                        "status": "missing",
+                        "reason": "financial_report 中不存在 601088 在 2022-12-31 的报告期数据",
+                    },
+                ],
+                "start": {"period": "2020-12-31", "value": 0.1},
+                "end": {"period": "2021-12-31", "value": 0.12},
+                "change": 0.02,
+                "direction": "up",
+                "avg": 0.11,
+                "high": {"period": "2021-12-31", "value": 0.12},
+                "low": {"period": "2020-12-31", "value": 0.1},
+                "CAGR": 0.2,
+                "CAGR_reason": None,
+                "missing_periods": ["2022-12-31"],
+                "issues": ["以下报告期指标缺失或不可计算：2022-12-31"],
+            }
+        },
+    }
+
+
+def test_verify_accepts_numbers_from_calc_metrics_series_result():
+    """趋势工具结果中的年度值、变化、均值与 CAGR 均可作为答案数字依据。"""
+    state = {
+        "question": "分析中国神华 2020-2022 年 ROE 趋势",
+        "answer": (
+            "2020 年 ROE 为 10.00%，2021 年 ROE 为 12.00%，"
+            "上升 2.00 个百分点，均值 11.00%，CAGR 为 20.00%；"
+            "2022 年 ROE 数据缺失，不可计算。"
+        ),
+        "tool_results": [
+            {
+                "tool": "calc_metrics_series",
+                "status": "ok",
+                "result": _series_tool_result(),
+            }
+        ],
+        "docs": [],
+    }
+
+    assert _check_numbers(state) == []
+    assert verify(state)["verify_passed"] is True
+
+
+@pytest.mark.parametrize(
+    ("answer", "raw"),
+    [
+        ("2022 年 ROE 为 5.00%。", "5.00%"),
+        ("2021 年 ROE 为 15.00%。", "15.00%"),
+        ("CAGR 为 25.00%。", "25.00%"),
+        ("2022 年 ROE 为 0.00%。", "0.00%"),
+    ],
+    ids=["missing-year-value", "wrong-year-value", "wrong-cagr", "missing-year-zero"],
+)
+def test_verify_rejects_fabricated_or_zero_filled_series_numbers(answer, raw):
+    """编造某年数值、CAGR，或把缺失年补成 0 都会被校验拦截。"""
+    state = {
+        "question": "分析中国神华 2020-2022 年 ROE 趋势",
+        "answer": answer,
+        "tool_results": [
+            {
+                "tool": "calc_metrics_series",
+                "status": "ok",
+                "result": _series_tool_result(),
+            }
+        ],
+        "docs": [],
+    }
+
+    assert _check_numbers(state) == [NUMBER_ERROR_TEMPLATE.format(raw=raw)]
+    assert verify(state)["verify_passed"] is False
+    assert verify(state)["retry_target"] == "act"

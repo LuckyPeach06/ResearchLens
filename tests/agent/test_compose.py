@@ -979,3 +979,58 @@ def test_build_prompt_injects_long_term_memory_as_context_only():
     # 本轮证据区域仍只来自本轮 docs / tool_results，历史记忆不会混入。
     assert "[1] 中国神华 2025年 第42页" in prompt
     assert "长期记忆" in prompt and "不得把长期记忆中的旧数字" in prompt
+
+
+def test_format_tool_results_passes_through_series_result():
+    """calc_metrics_series 结果完整透传给 Prompt，不裁剪 points 或摘要字段。"""
+    series_result = {
+        "code": "601088",
+        "company_name": "中国神华",
+        "periods": ["2020-12-31", "2021-12-31", "2022-12-31"],
+        "status": "partial",
+        "metrics": {
+            "roe": {
+                "formula": "net_profit / equity",
+                "unit": "ratio",
+                "status": "partial",
+                "points": [
+                    {"period": "2020-12-31", "value": 0.1, "status": "ok", "reason": None},
+                    {"period": "2021-12-31", "value": 0.12, "status": "ok", "reason": None},
+                    {"period": "2022-12-31", "value": None, "status": "missing", "reason": "缺失"},
+                ],
+                "start": {"period": "2020-12-31", "value": 0.1},
+                "end": {"period": "2021-12-31", "value": 0.12},
+                "change": 0.02,
+                "direction": "up",
+                "avg": 0.11,
+                "high": {"period": "2021-12-31", "value": 0.12},
+                "low": {"period": "2020-12-31", "value": 0.1},
+                "CAGR": 0.2,
+                "CAGR_reason": None,
+                "missing_periods": ["2022-12-31"],
+                "issues": ["以下报告期指标缺失或不可计算：2022-12-31"],
+            }
+        },
+    }
+    formatted = _format_tool_results(
+        [{"tool": "calc_metrics_series", "status": "ok", "result": series_result}]
+    )
+
+    prefix = "calc_metrics_series："
+    assert formatted.startswith(prefix)
+    assert json.loads(formatted[len(prefix):]) == series_result
+
+    prompt = _build_prompt(
+        _compose_state(
+            tool_results=[
+                {
+                    "tool": "calc_metrics_series",
+                    "status": "ok",
+                    "result": series_result,
+                }
+            ]
+        )
+    )
+    assert "工具结果为 calc_metrics_series 时" in prompt
+    assert '"CAGR": 0.2' in prompt
+    assert "2022-12-31" in prompt

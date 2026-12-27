@@ -122,7 +122,7 @@ def test_backtest_question_runs_real_tool_and_skips_retrieve(
     assert '"rebalance_count": 4' in prompt
     assert '"excess_return": -0.001' in prompt
     assert '"nav_curve"' not in prompt
-    assert "回测与因子结果按以下规则解读" in prompt
+    assert "回测、因子与多年度趋势结果按以下规则解读" in prompt
 
     assert result["verify_passed"] is True
     assert result["verify_errors"] == []

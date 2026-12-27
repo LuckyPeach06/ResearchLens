@@ -25,6 +25,7 @@ from app.agent.prompts import (
     COMPOSE_V7,
     COMPOSE_V8,
     COMPOSE_V9,
+    COMPOSE_V10,
     MEMORY_SUMMARY_V1,
     ROUTER_V1,
     ROUTER_V2,
@@ -53,7 +54,7 @@ def _response(content: str, usage: dict | None = None) -> LLMResponse:
 # ---------------------------------------------------------------------------
 
 def test_default_registry_contains_builtin_templates():
-    """默认注册表装配 router（v1/v2）、compose（v1~v9）与 memory_summary 模板。"""
+    """默认注册表装配 router（v1/v2）、compose（v1~v10）与 memory_summary 模板。"""
     assert list_prompt_names() == ("router", "compose", "memory_summary")
     assert list_prompt_versions("router") == ("v1", "v2")
     assert list_prompt_versions("compose") == (
@@ -66,14 +67,15 @@ def test_default_registry_contains_builtin_templates():
         "v7",
         "v8",
         "v9",
+        "v10",
     )
     assert list_prompt_versions("memory_summary") == ("v1",)
     assert default_registry.default_version("router") == "v2"
-    assert default_registry.default_version("compose") == "v9"
+    assert default_registry.default_version("compose") == "v10"
     assert default_registry.default_version("memory_summary") == "v1"
     assert get_template("router") is ROUTER_V2
     assert get_template("router", "v1") is ROUTER_V1
-    assert get_template("compose") is COMPOSE_V9
+    assert get_template("compose") is COMPOSE_V10
     assert get_template("compose", "v1") is COMPOSE_V1
     assert get_template("compose", "v2") is COMPOSE_V2
     assert get_template("compose", "v3") is COMPOSE_V3
@@ -83,6 +85,7 @@ def test_default_registry_contains_builtin_templates():
     assert get_template("compose", "v7") is COMPOSE_V7
     assert get_template("compose", "v8") is COMPOSE_V8
     assert get_template("compose", "v9") is COMPOSE_V9
+    assert get_template("compose", "v10") is COMPOSE_V10
     assert get_template("memory_summary") is MEMORY_SUMMARY_V1
 
 
@@ -360,8 +363,31 @@ def test_compose_v9_template_adds_long_term_memory_variable_and_rules():
     assert "+{long_term_memory}" in diff
 
 
+def test_compose_v10_template_adds_series_trend_rules():
+    """compose:v10 保持 v9 变量，增加 calc_metrics_series 趋势解读与数字约束。"""
+    assert COMPOSE_V10.variables == COMPOSE_V9.variables
+    assert "工具结果为 calc_metrics_series 时" in COMPOSE_V10.template
+    assert "按年份升序展示逐年指标" in COMPOSE_V10.template
+    assert "只能直接引用工具返回值" in COMPOSE_V10.template
+    assert 'status="missing" 的年份必须明确写为“缺失/不可计算”' in COMPOSE_V10.template
+    assert "不得补 0" in COMPOSE_V10.template
+    assert "趋势方向以 direction（up 上升 / down 下降 / flat 持平）为准" in COMPOSE_V10.template
+    assert "CAGR 为 null 时按 CAGR_reason 说明原因" in COMPOSE_V10.template
+    assert "多公司问题先按公司分别列出各自年份的指标序列" in COMPOSE_V10.template
+    assert "公告引用只能用于对应年份、对应公司的原文句子" in COMPOSE_V10.template
+    assert "历史趋势不代表未来表现" in COMPOSE_V10.template
+
+    # v10 保留 v9 的长期记忆规则与安全边界。
+    assert "11. 长期记忆" in COMPOSE_V10.template
+    assert "10. 安全边界" in COMPOSE_V10.template
+
+    diff = diff_prompt("compose", "v9", "v10")
+    assert diff.startswith("--- compose:v9\n+++ compose:v10\n")
+    assert "+   - 工具结果为 calc_metrics_series 时" in diff
+
+
 def test_compose_prompt_renders_all_variables():
-    """通过默认注册表渲染 compose v9 Prompt，替换全部七个变量。"""
+    """通过默认注册表渲染 compose v10 Prompt，替换全部七个变量。"""
     prompt = render_prompt(
         "compose",
         question="中国神华 ROE 多少？",

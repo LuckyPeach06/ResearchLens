@@ -183,6 +183,7 @@ def test_planner_tool_whitelist_has_no_dangerous_tools():
         "search_disclosures",
         "get_financials",
         "calc_metrics",
+        "calc_metrics_series",
         "screen_stocks",
         "calc_factors",
         "calc_factor_panel",

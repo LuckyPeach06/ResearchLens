@@ -8,11 +8,12 @@
 --------------
 - ``router:v1`` / ``router:v2``：Router 节点 LLM 兜底分类；v2 增加范围/合规标签
   与最近对话上下文；
-- ``compose:v1`` / ``compose:v2`` / ``compose:v3`` / ``compose:v4`` / ``compose:v5`` / ``compose:v6`` / ``compose:v7`` / ``compose:v8`` / ``compose:v9``：
+- ``compose:v1`` / ``compose:v2`` / ``compose:v3`` / ``compose:v4`` / ``compose:v5`` / ``compose:v6`` / ``compose:v7`` / ``compose:v8`` / ``compose:v9`` / ``compose:v10``：
   Compose 节点答案生成，v2 增加历史对话上下文变量，v3 增加按指标类型的展示精度规则，
   v4 增加对比类问题差值输出要求，v5 增加因子与回测结果解读规则，v6 增加因子展示精度规则，
   v7 强制因子查询同时列出公式，v8 增加 Prompt 注入安全边界，v9 增加跨会话长期记忆变量
-  ``{long_term_memory}`` 与“仅作偏好/上下文、不作数字与引用证据”约束；
+  ``{long_term_memory}`` 与“仅作偏好/上下文、不作数字与引用证据”约束，v10 增加
+  ``calc_metrics_series`` 多年度趋势逐年展示、缺失不补 0、数字只取工具结果与引用年份约束；
 - ``memory_summary:v1``：会话内历史对话滚动摘要。
 
 后续新增版本时，只需在本包对应模块注册新版本并显式切换默认版本，
@@ -31,6 +32,7 @@ from app.agent.prompts.compose import (
     COMPOSE_V7,
     COMPOSE_V8,
     COMPOSE_V9,
+    COMPOSE_V10,
 )
 from app.agent.prompts.memory import MEMORY_SUMMARY_V1
 from app.agent.prompts.registry import PromptRegistry
@@ -53,11 +55,12 @@ default_registry.register(COMPOSE_V6)
 default_registry.register(COMPOSE_V7)
 default_registry.register(COMPOSE_V8)
 default_registry.register(COMPOSE_V9)
+default_registry.register(COMPOSE_V10)
 default_registry.register(MEMORY_SUMMARY_V1)
 # router v2 增加范围/合规标签与最近上下文，显式切换为默认版本。
 default_registry.set_default("router", "v2")
-# compose v9 在 v8 基础上增加跨会话长期记忆变量与约束，显式切换为默认版本。
-default_registry.set_default("compose", "v9")
+# compose v10 在 v9 基础上增加多年度趋势解读与数字约束，显式切换为默认版本。
+default_registry.set_default("compose", "v10")
 
 
 def get_template(name: str, version: str | None = None) -> PromptTemplate:
@@ -177,6 +180,7 @@ __all__ = [
     "COMPOSE_V7",
     "COMPOSE_V8",
     "COMPOSE_V9",
+    "COMPOSE_V10",
     "MEMORY_SUMMARY_V1",
     "ROUTER_V1",
     "ROUTER_V2",
