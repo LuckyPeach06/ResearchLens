@@ -1,12 +1,12 @@
 """下载并补录基准指数日线行情到 DuckDB。
 
 用法：
-    # 默认补录沪深300（000300），本地无数据时从 20230101 开始
+    # 默认补录沪深300（000300），本地无数据时从 20200101 开始
     python scripts/download_index.py
 
     # 指定指数、起止日期和数据库
     python scripts/download_index.py --index-code 000300 \
-        --start 20230101 --end 20261211 --db data/research_lens.duckdb
+        --start 20200101 --end 20261211 --db data/research_lens.duckdb
 
     # 忽略本地已有数据，从 --start 全量重抓（幂等 upsert）
     python scripts/download_index.py --full
@@ -45,7 +45,7 @@ from app.data.index_prices import (
 )
 
 # 与股票行情 download_data.PRICE_START 保持一致的默认起始日期。
-INDEX_START = "20230101"
+INDEX_START = "20200101"
 
 
 def parse_args() -> argparse.Namespace:

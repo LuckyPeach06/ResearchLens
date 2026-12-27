@@ -13,9 +13,14 @@
     # 只跑一家，便于调试
     python scripts/download_data.py --codes 601088 --limit 1 --sleep 0
 
+    # 本地已有行情但需要回补更早年度时，忽略本地最新交易日全量重抓
+    python scripts/download_data.py --codes 601088 --price-start 20200101 --price-full
+
 口径：
-- 行情首次从 20230101 开始；后续只补最后交易日之后的区间；
-- 财务从 20220101 开始，2022 年作为 2023 年同比基期；
+- 行情首次从 20200101 开始；后续只补最后交易日之后的区间；
+- 传 ``--price-full`` 时忽略本地最新交易日，从 ``--price-start`` 开始重抓，
+  用于给已有数据的公司回补更早历史行情（按 code + trade_date 幂等 upsert）；
+- 财务从 20200101 开始，覆盖 2020 年以来的年度与季度报告期；
 - 单只股票失败不中断整批；
 - 每次加载写一条 logs.data_load_log，便于追溯。
 """
@@ -51,16 +56,17 @@ from app.data.financials import (
 from app.data.load_log import insert_data_load_log, new_batch_id
 from app.data.pool import POOL_BY_CODE, STOCK_POOL
 
-# 行情只保留近 3 年；财务需要多一年作为同比基期。
-PRICE_START = "20230101"
+# 行情覆盖 2020 年至今，供多年度趋势与因子回测使用；
+# 财务与年报语料同样从 2020 年开始，保持年度口径一致。
+PRICE_START = "20200101"
 
 
 def parse_args() -> argparse.Namespace:
     """解析命令行参数。
 
     返回：
-        argparse.Namespace：包含 codes、limit、price_start、financial_start、
-        end、db、sleep、skip_eastmoney 等配置。
+        argparse.Namespace：包含 codes、limit、price_start、price_full、
+        financial_start、end、db、sleep、skip_eastmoney 等配置。
     """
     parser = argparse.ArgumentParser(description="批量加载 A 股行情与财务数据")
     parser.add_argument(
@@ -78,6 +84,11 @@ def parse_args() -> argparse.Namespace:
         "--price-start",
         default=PRICE_START,
         help="行情起始日期 YYYYMMDD",
+    )
+    parser.add_argument(
+        "--price-full",
+        action="store_true",
+        help="忽略本地已有行情，从 --price-start 全量重抓（幂等 upsert），用于回补更早历史",
     )
     parser.add_argument(
         "--financial-start",
@@ -148,19 +159,28 @@ def compute_price_window(
     latest: date | None,
     price_start: str,
     end: str | None,
+    full: bool = False,
 ) -> tuple[date, bool]:
     """计算本次行情实际起点，以及是否跳过请求。
 
     规则：
+    - full=True：忽略本地最新交易日，始终从 price_start 开始重抓，
+      用于给已有数据的公司回补更早历史（按 code + trade_date 幂等覆盖）；
     - 没有历史行情：从 price_start 开始；
     - 已有历史行情：从 latest 的下一天开始；
     - 实际起点晚于截止日期：skipped=True，不请求接口。
+
+    参数：
+        latest：本地已有行情的最后交易日；无数据时为 None。
+        price_start：请求的行情起始日期 YYYYMMDD。
+        end：截止日期 YYYYMMDD；None 表示今天。
+        full：是否忽略本地最新交易日全量回补；默认 False 保持增量语义。
 
     返回：
         (actual_start, skipped)
     """
     end_date = parse_ymd(end)
-    if latest is None:
+    if full or latest is None:
         actual_start = parse_ymd(price_start)
     else:
         actual_start = latest + timedelta(days=1)
@@ -193,7 +213,7 @@ def compute_financial_start(
     规则：
     - 显式传了 --financial-start：严格按用户起点，用于全量重跑；
     - 没传：本地有数据从最新报告期开始（重处理最新期，防止重述）；
-    - 没传且本地无数据：从 FINANCIAL_START（20220101）开始。
+    - 没传且本地无数据：从 FINANCIAL_START（20200101）开始。
     """
     if requested_start:
         return parse_ymd(requested_start)
@@ -209,6 +229,7 @@ def load_one(
     financial_start: str | None,
     end: str | None,
     use_eastmoney: bool = True,
+    price_full: bool = False,
 ) -> dict:
     """加载一家公司的股票信息、行情、财务，返回统计结果。
 
@@ -219,6 +240,7 @@ def load_one(
         financial_start：财务起始报告期；None 表示按本地最新报告期自动增量。
         end：截止日期；None 表示由接口使用当天。
         use_eastmoney：是否调用东财股票信息接口；False 时直接用股票池兜底。
+        price_full：是否忽略本地最新交易日、从 price_start 全量重抓行情。
 
     返回：
         dict，包含 code、name、status、stock_rows、price_rows、
@@ -272,7 +294,7 @@ def load_one(
     # 行情增量：没有历史数据从 price_start 开始；
     # 已有历史数据从最后交易日下一天开始；已最新则跳过请求。
     actual_price_start, price_skipped = compute_price_window(
-        latest, price_start, end
+        latest, price_start, end, full=price_full
     )
     if price_skipped:
         price_df = pd.DataFrame()
@@ -396,6 +418,7 @@ def main() -> int:
                     financial_start=args.financial_start,
                     end=args.end,
                     use_eastmoney=not args.skip_eastmoney,
+                    price_full=args.price_full,
                 )
             except Exception as exc:
                 # 单只股票异常不能中断整批；保留错误信息写日志。

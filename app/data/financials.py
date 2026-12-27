@@ -64,7 +64,7 @@ FINANCIAL_COLUMNS = [
     "balance_missing",      # TRUE：当期资产负债表缺失
 ]
 
-FINANCIAL_START = "20220101"
+FINANCIAL_START = "20200101"
 
 # 股票基础信息表的标准列
 STOCK_COLUMNS = ["code", "name", "industry", "list_date", "total_shares"]
@@ -636,7 +636,7 @@ def fetch_financials(code, start_date=FINANCIAL_START, end_date=None) -> pd.Data
     code:
         6 位股票代码。
     start_date:
-        起始报告期，默认 20220101（2022 年作为 2023 同比基期）。
+        起始报告期，默认 20200101（覆盖 2020 年以来的年度与季度报告期）。
     end_date:
         截止报告期，默认今天。
 

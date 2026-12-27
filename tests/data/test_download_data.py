@@ -132,8 +132,17 @@ def test_latest_financial_period(tmp_path):
 
 
 def test_compute_financial_start_defaults_to_financial_start():
-    """本地没有财务数据且未指定起点时，从 20220101 开始。"""
-    assert compute_financial_start(None, None) == date(2022, 1, 1)
+    """本地没有财务数据且未指定起点时，从默认起点 20200101 开始。"""
+    assert compute_financial_start(None, None) == date(2020, 1, 1)
+
+
+def test_compute_price_window_full_ignores_latest():
+    """full=True 时忽略本地已有历史，从 price_start 回补更早年度。"""
+    start, skipped = compute_price_window(
+        date(2023, 1, 3), "20200101", "20260101", full=True
+    )
+    assert start == date(2020, 1, 1)
+    assert skipped is False
 
 
 def test_compute_financial_start_uses_latest():
