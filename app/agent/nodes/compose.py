@@ -14,7 +14,11 @@
    ``AIMessage`` 进入对话历史；
 4. **会话历史**：会话内滚动摘要与最近对话经 ``app.agent.memory`` 格式化
    后注入 Prompt，仅用于理解指代、用户偏好和时间口径；Prompt 明确约束
-   历史不能作为本轮数字或事实依据，verify 的校验范围仍只认本轮证据。
+   历史不能作为本轮数字或事实依据，verify 的校验范围仍只认本轮证据；
+5. **流式正文**：当调用方通过 ``app.agent.streaming.capture_answer_stream``
+   注入答案流上下文时，compose 先用 ``reset`` 通知重新开始，再调用
+   ``stream_llm`` 把 LLM 结论正文逐块推送；未注入上下文时仍调用
+   ``invoke_llm``。流式只影响展示，最终 ``answer`` 与校验逻辑不变。
 """
 
 from __future__ import annotations
@@ -27,7 +31,8 @@ from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from app.agent.memory import format_memory_context, previous_turn_messages
 from app.agent.prompts import render_prompt
 from app.agent.state import ResearchState
-from app.llm import invoke_llm
+from app.agent.streaming import get_current_answer_stream
+from app.llm import invoke_llm, stream_llm
 
 
 __all__ = ["compose"]
@@ -638,18 +643,30 @@ def compose(state: ResearchState) -> dict[str, Any]:
     ValueError
         构造出的 Prompt 为空（正常情况下不会出现）。
     RuntimeError
-        透传自 ``invoke_llm`` 的配置缺失或模型调用失败。
+        透传自 ``invoke_llm`` / ``stream_llm`` 的配置缺失或模型调用失败。
 
     说明
     ----
     - LLM 只负责结论正文；参考引用、提示、口径说明和免责声明由
       ``_render_answer`` 用代码统一拼装，格式不依赖模型输出；
+    - 当前上下文存在 ``AnswerStream``（``/chat`` 流式请求）时，先发送
+      ``reset`` 清空旧草稿，再调用 ``stream_llm`` 逐块推送正文；不存在
+      时仍调用 ``invoke_llm``，demo / 评测 / 普通单测行为不变；
     - 本节点不修改传入的 state，不调用数据库或检索服务；
     - 重试时通过 ``_replace_draft_messages`` 替换本轮草稿消息，保证
       每轮对话只保留一条最终 ``AIMessage``。
     """
     prompt = _build_prompt(state)
-    response = invoke_llm(prompt)
+
+    # 流式展示是旁路能力：只有调用方显式捕获答案流时才走 stream_llm；
+    # 每次进入 compose（含 verify 失败后的重试）都先 reset，让上层丢弃
+    # 上一次生成但尚未校验通过的草稿文本。
+    answer_stream = get_current_answer_stream()
+    if answer_stream is not None:
+        answer_stream.reset()
+        response = stream_llm(prompt, on_delta=answer_stream.emit)
+    else:
+        response = invoke_llm(prompt)
 
     citations = state.get("citations")
     assumption = _extract_assumption(state)

@@ -804,3 +804,152 @@ def test_build_prompt_uses_backtest_summary_not_full_curve():
     assert '"metrics"' in prompt
     assert '"excess_return": 0.2268' in prompt
     assert '"nav_curve"' not in prompt
+
+
+# ---------------------------------------------------------------------------
+# 流式答案接入
+# ---------------------------------------------------------------------------
+
+def test_compose_with_answer_stream_uses_stream_llm_and_emits_deltas(
+    monkeypatch,
+):
+    """存在答案流上下文时：先 reset，再走 stream_llm 逐块推送，最终答案不变。"""
+    from app.agent.streaming import (
+        AnswerStreamEvent,
+        capture_answer_stream,
+        get_current_answer_stream,
+    )
+
+    events: list[AnswerStreamEvent] = []
+    stream_calls: list[dict] = []
+
+    def fake_stream_llm(prompt: str, *, on_delta=None) -> LLMResponse:
+        stream_calls.append({"prompt": prompt, "on_delta": on_delta})
+        assert callable(on_delta)
+        on_delta("第一段正文")
+        on_delta("")
+        on_delta("第二段正文")
+        return LLMResponse(
+            content="第一段正文第二段正文",
+            model="stream-model",
+            usage={
+                "prompt_tokens": 30,
+                "completion_tokens": 10,
+                "total_tokens": 40,
+            },
+            latency_ms=5.5,
+        )
+
+    def fail_invoke_llm(prompt: str) -> LLMResponse:
+        raise AssertionError("流式上下文不应调用 invoke_llm")
+
+    monkeypatch.setattr(compose_module, "stream_llm", fake_stream_llm)
+    monkeypatch.setattr(compose_module, "invoke_llm", fail_invoke_llm)
+    state = _compose_state()
+    original_state = deepcopy(state)
+
+    with capture_answer_stream(events.append):
+        result = compose(state)
+
+    assert get_current_answer_stream() is None
+    assert events == [
+        AnswerStreamEvent(kind="reset"),
+        AnswerStreamEvent(kind="delta", text="第一段正文"),
+        AnswerStreamEvent(kind="delta", text="第二段正文"),
+    ]
+    assert len(stream_calls) == 1
+    assert "中国神华 2025 年 ROE 是多少？" in stream_calls[0]["prompt"]
+
+    expected_answer = _render_answer(
+        "第一段正文第二段正文",
+        citations=state["citations"],
+        assumption=state["time_scope"]["assumption"],
+        notices=state["notices"],
+    )
+    assert result["answer"] == expected_answer
+    assert result["answer"].endswith(DEFAULT_DISCLAIMER)
+    assert "**参考引用**" in result["answer"]
+    assert result["usage"] == {
+        "prompt_tokens": 30,
+        "completion_tokens": 10,
+        "total_tokens": 40,
+    }
+    assert len(result["messages"]) == 1
+    assert isinstance(result["messages"][0], AIMessage)
+    assert result["messages"][0].content == expected_answer
+    assert state == original_state
+
+
+def test_compose_without_answer_stream_keeps_invoke_llm(monkeypatch):
+    """没有流式上下文时仍走 invoke_llm，不调用 stream_llm。"""
+    def fake_invoke_llm(prompt: str) -> LLMResponse:
+        return LLMResponse(
+            content="非流式正文",
+            model="test-model",
+            usage={},
+            latency_ms=1.0,
+        )
+
+    def fail_stream_llm(prompt: str, *, on_delta=None) -> LLMResponse:
+        raise AssertionError("非流式上下文不应调用 stream_llm")
+
+    monkeypatch.setattr(compose_module, "invoke_llm", fake_invoke_llm)
+    monkeypatch.setattr(compose_module, "stream_llm", fail_stream_llm)
+
+    result = compose(_compose_state())
+
+    assert "非流式正文" in result["answer"]
+    assert result["answer"].endswith(DEFAULT_DISCLAIMER)
+
+
+def test_compose_retry_emits_reset_before_each_streaming_attempt(monkeypatch):
+    """模拟 verify 重试：连续两次 compose 各发一次 reset，旧草稿被重置。"""
+    from app.agent.streaming import (
+        AnswerStreamEvent,
+        capture_answer_stream,
+    )
+
+    answers = iter(["旧草稿正文", "最终正文"])
+    events: list[AnswerStreamEvent] = []
+
+    def fake_stream_llm(prompt: str, *, on_delta=None) -> LLMResponse:
+        content = next(answers)
+        on_delta(content)
+        return LLMResponse(
+            content=content,
+            model="stream-model",
+            usage={},
+            latency_ms=1.0,
+        )
+
+    monkeypatch.setattr(compose_module, "stream_llm", fake_stream_llm)
+
+    with capture_answer_stream(events.append):
+        first = compose(_compose_state())
+        second = compose(_compose_state())
+
+    assert events == [
+        AnswerStreamEvent(kind="reset"),
+        AnswerStreamEvent(kind="delta", text="旧草稿正文"),
+        AnswerStreamEvent(kind="reset"),
+        AnswerStreamEvent(kind="delta", text="最终正文"),
+    ]
+    assert "旧草稿正文" in first["answer"]
+    assert "最终正文" in second["answer"]
+    assert "旧草稿正文" not in second["answer"]
+
+
+def test_compose_stream_llm_error_propagates_and_does_not_write_answer(
+    monkeypatch,
+):
+    """stream_llm 抛异常时 compose 原样抛出，且不会写出脏 answer。"""
+    from app.agent.streaming import capture_answer_stream
+
+    def fail_stream_llm(prompt: str, *, on_delta=None) -> LLMResponse:
+        raise RuntimeError("LLM 流式调用失败（model=test）：TimeoutError")
+
+    monkeypatch.setattr(compose_module, "stream_llm", fail_stream_llm)
+
+    with capture_answer_stream(lambda event: None):
+        with pytest.raises(RuntimeError, match="LLM 流式调用失败"):
+            compose(_compose_state())
