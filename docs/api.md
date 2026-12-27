@@ -79,6 +79,10 @@ python -m app.main
 | `query_transform_llm_enabled` | `QUERY_TRANSFORM_LLM_ENABLED` | `false` | 是否对模糊/复合问题启用 LLM 改写（失败自动回退规则） |
 | `query_transform_cache_size` | `QUERY_TRANSFORM_CACHE_SIZE` | `256` | 查询改写进程内缓存容量（条目数，>= 1） |
 | `query_transform_cache_ttl_seconds` | `QUERY_TRANSFORM_CACHE_TTL_SECONDS` | `1800` | 查询改写缓存 TTL（秒，> 0） |
+| `memory_enabled` | `MEMORY_ENABLED` | `true` | 是否启用跨会话长期记忆 |
+| `memory_max_preferences` | `MEMORY_MAX_PREFERENCES` | `20` | 每用户偏好条数上限（>= 1） |
+| `memory_max_analysis` | `MEMORY_MAX_ANALYSIS` | `50` | 每用户历史分析摘要条数上限（>= 1） |
+| `memory_ttl_seconds` | `MEMORY_TTL_SECONDS` | `7776000` | 长期记忆过期时间（秒，默认 90 天，> 0） |
 
 配置约定：
 
@@ -87,8 +91,8 @@ python -m app.main
 - `APP_PORT` 超出 1-65535、`CHAT_*` 非正数、`API_*` 越界或
   `SESSION_TTL_SECONDS <= 0` / `SESSION_MAX_SESSIONS < 1` 时在创建 `Settings`
   阶段由 Pydantic 校验拒绝；
-- `.env.example` 已补充 `APP_*`、`CHAT_*`、`API_*`、`SESSION_*`、`TRACE_*` 与
-  `QUERY_TRANSFORM_*` 示例值，可按需复制到 `.env` 修改；
+- `.env.example` 已补充 `APP_*`、`CHAT_*`、`API_*`、`SESSION_*`、`TRACE_*`、
+  `MEMORY_*` 与 `QUERY_TRANSFORM_*` 示例值，可按需复制到 `.env` 修改；
 - 若本机存在“DNS 返回 AAAA 记录但 IPv6 出口不通”（外部调用每次先等 IPv6
   超时再回退 IPv4，导致检索/LLM 很慢），可在 `.env` 设置
   `NETWORK_PREFER_IPV4=true`：只让本项目创建的 httpx 客户端绑定本地 IPv4
@@ -274,6 +278,10 @@ data: {"status": "ok", "thread_id": "chat-ab12cd34ef56"}
 - **重试表现**：重试会产生重复的 `progress`（如 `act`、`answer`、`verify` 出现
   两次）以及 `prepare_retry` 事件，但 `answer` / `done` 只发送一次；重试期间的
   草稿通过新的 `reset` 清除；
+- **长期记忆**：`MEMORY_ENABLED=true` 时，问题开头为显式“记住/忘记/清空记忆”
+  指令会在路由层执行并由 `direct_reply=true` 返回固定回复（不进入 router / 检索 /
+  工具）；普通投研问题每轮注入当前用户长期记忆上下文供 compose:v9 参考，成功且
+  通过校验的回答自动保存分析摘要。详细行为与边界见 [memory.md](memory.md)；
 - **心跳**：超过 `chat_heartbeat_seconds` 没有新事件时输出 `: keep-alive` 注释，
   防止代理/客户端把长时间运行的检索或 LLM 调用误判为连接卡死；
 - **断连**：服务端在等待事件期间检查客户端是否断开；断连后停止向队列写入并
@@ -543,6 +551,37 @@ FastAPI 自动提供 Swagger UI（`/docs`）与 OpenAPI 描述（`/openapi.json`
 标题与版本来自配置中的 `app_name` / `app_version`，`/health`、`/`、`/chat`
 与会话管理路由均会自动出现在文档中。
 
+### 4.10 长期记忆管理（`/memory`）
+
+全部接口都需要登录（Cookie 鉴权），按当前登录用户 `user_id` 隔离；详细规则见
+[memory.md](memory.md)。
+
+| 方法与路径 | 请求体 | 说明 |
+|---|---|---|
+| `GET /memory` | — | 返回 `{"preferences": [...], "analysis": [...], "total": n}`；只返回当前用户未过期记忆 |
+| `POST /memory/preferences` | `{"content": "...", "key": "可选"}` | 新增或更新偏好；`key` 不传时按规则自动分类；同 key 覆盖为最新内容（纠错）；返回记录 |
+| `DELETE /memory/{memory_id}` | — | 删除当前用户一条记忆；不存在或属于其他用户返回 404 `memory_not_found` |
+| `DELETE /memory` | — | 清空当前用户全部记忆，返回 `{"deleted": n}` |
+
+请求示例：
+
+```bash
+curl -b cookies.txt -X POST http://127.0.0.1:8000/memory/preferences \
+  -H "Content-Type: application/json" \
+  -d '{"content": "回答先给结论，保持简洁"}'
+
+curl -b cookies.txt http://127.0.0.1:8000/memory
+```
+
+行为约定：
+
+- `PreferenceCreateRequest` 启用 `extra="forbid"`；`content` 去除空白后不能为空且
+  最多 300 字；`key` 只允许 `[a-z0-9_:-]{1,64}`；
+- 字段非法、空白、超长或非法 key 返回 422；`MEMORY_ENABLED=false` 时全部接口返回
+  503 `memory_disabled`；存储未初始化返回 503 `memory_store_unavailable`；
+- 记忆记录文本已清洗、截断并脱敏疑似密钥；分析摘要的 `citations` 只返回定位字段，
+  不保存公告原文。
+
 ## 5. 启动流程
 
 ```text
@@ -564,7 +603,8 @@ create_app()：设置 title/version，构建图实例，安装会话存储（绑
         ├── GET  /docs        → Swagger UI
         ├── GET  /ui          → 纯文本聊天页面（/ui/static/* 本地静态资源）
         ├── POST /chat        → 先过守卫（Content-Type/大小/限流），再进入 SSE 流
-        └── /sessions*        → 会话创建 / 列表 / 详情 / 删除（会话 ID 即 thread_id）
+        ├── /sessions*        → 会话创建 / 列表 / 详情 / 删除（会话 ID 即 thread_id）
+        └── /memory*          → 长期记忆查看 / 偏好新增更新 / 删除 / 清空（按用户隔离）
 ```
 
 ## 6. 测试与验证
@@ -581,7 +621,12 @@ pytest -q
 `tests/test_chat.py` 覆盖：请求校验（422）、SSE 文本格式与安全摘要、成功事件
 顺序与响应头、`thread_id` 生成/透传、重试重复 progress 但单次 answer、图异常
 `error(stream_error)`、心跳注释、超时 `error(timeout)`、客户端断连提前结束、
-OpenAPI 路由与真实 `build_graph` 流式集成。
+OpenAPI 路由与真实 `build_graph` 流式集成；流式 `reset` / `delta` 与长期记忆
+指令/上下文注入/分析摘要自动保存。
+
+`tests/test_memory_api.py` 覆盖：`/memory` 未登录 401、偏好新增/自动分类/同 key
+更新/删除/清空、分析摘要列表字段、过期过滤、请求校验 422、用户隔离、记忆禁用
+503 与管理员删除用户级联清理。
 
 `tests/test_api_guard.py` 覆盖：question / thread_id 语义校验（含不可见 Unicode、未知字段拒绝）、错误文本脱敏、RateLimiter
 滑动窗口与并发安全、415/413/429 中间件行为、关闭限流与假时钟窗口恢复、

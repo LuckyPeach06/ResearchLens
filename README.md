@@ -28,6 +28,7 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 - [x] 用户管理与持久化（账号密码注册/登录/退出，首个注册用户为管理员，管理员用户增删改查，用户间会话隔离；SQLite `data/app_state.db` 保存用户、令牌、会话与多轮上下文，重启后恢复）
 - [x] 会话管理（`/sessions` 创建/列表/详情/删除，默认 30 天空闲过期、每用户最多 1000 个；删除/淘汰联动清理 checkpointer；历史消息保存引用元信息）
 - [x] 简单 UI（`/ui`：首页态 + 工作台态、右侧用户气泡、安全 Markdown 渲染、侧栏会话日期、会话列表/搜索、研究过程、引用与校验展示）
+- [x] 跨会话长期记忆（用户偏好 + 历史分析摘要，按用户隔离存 SQLite；显式“记住/忘记/清空”指令、成功回答自动保存分析摘要、compose:v9 注入且仅作上下文不作数字证据；`/memory` 查看/新增/删除/清空 API）
 - [x] 参考文献与原文（按公司分组的引用卡片、正文 `[n]` 角标、原页图片 / 提取文本悬浮弹窗、PDF 预览与下载）
 - [x] 安全与输入校验（Prompt 注入 / 越权 / 引用伪造离线测试；问题不可见字符与未知字段白名单；错误文本密钥脱敏；`scripts/check_secrets.py` 密钥扫描；`scripts/load_test.py` 离线并发限流压测）
 
@@ -35,6 +36,7 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 
 - 项目文档入口：[docs/README.md](docs/README.md)
 - 编排层说明：[docs/agent-orchestration.md](docs/agent-orchestration.md)
+- 跨会话长期记忆：[docs/memory.md](docs/memory.md)
 - 可观测性说明：[docs/observability.md](docs/observability.md)
 - API 服务说明：[docs/api.md](docs/api.md)
 - 脚本说明：[scripts/README.md](scripts/README.md)
@@ -55,7 +57,7 @@ A 股投研分析 Agent：财报与公告 RAG、财务指标、因子回测、�
 ```text
 ResearchLens/
 ├── app/
-│   ├── agent/          # LangGraph 状态、图、节点、Prompt 与会话记忆
+│   ├── agent/          # LangGraph 状态、图、节点、Prompt 与会话/长期记忆
 │   │   ├── nodes/      # router / planner / params / retrieve / act / compose / verify
 │   │   ├── prompts/    # 版本化 Prompt 模板与命令行
 │   │   ├── graph.py    # 工作流编排、checkpointer、重试路由
@@ -67,8 +69,8 @@ ResearchLens/
 │   ├── data/           # AkShare/巨潮数据接入与 DuckDB
 │   ├── eval/           # 评测：retrieval/ 检索评测与 reports/；e2e/ 端到端金标、runner、Judge、指标与报告
 │   ├── observe/        # 可观测性：Trace、工具审计、Token/成本与 P95 延迟统计（W9）
-│   ├── api/            # FastAPI 路由与守卫：/chat SSE、/sessions 会话、/auth 登录、/admin 用户管理、/reports 原文与下载、/ui 聊天页面、请求守卫（guard）
-│   ├── storage/        # SQLite 应用状态库（用户 / 登录令牌 / 会话元数据与多轮上下文快照）
+│   ├── api/            # FastAPI 路由与守卫：/chat SSE、/sessions 会话、/auth 登录、/admin 用户管理、/memory 长期记忆、/reports 原文与下载、/ui 聊天页面、请求守卫（guard）
+│   ├── storage/        # SQLite 应用状态库（用户 / 登录令牌 / 会话元数据与多轮上下文 / 长期记忆）
 │   ├── common/         # 公共参数校验与错误文案
 │   ├── llm.py          # LLM 统一调用封装
 │   ├── mcp_server.py   # 可选 MCP 适配层
