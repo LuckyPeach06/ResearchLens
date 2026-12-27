@@ -12,7 +12,7 @@
 - 延迟统计：[`app/observe/latency.py`](../app/observe/latency.py)
 - 建表 DDL：[`app/data/db.py`](../app/data/db.py)（`TRACE_SCHEMA_SQL` / `ensure_trace_schema`、`USAGE_SCHEMA_SQL` / `ensure_usage_schema`）
 - 图入口：[`app/agent/graph.py`](../app/agent/graph.py)（`build_graph`）
-- LLM 调用出口：[`app/llm.py`](../app/llm.py)（`invoke_llm` 调用 `record_llm_usage`）
+- LLM 调用出口：[`app/llm.py`](../app/llm.py)（`invoke_llm` / `stream_llm` 调用 `record_llm_usage`）
 - 工具守卫：[`app/tools/guard.py`](../app/tools/guard.py)（`tool_guard` 的审计入口）
 - 演示 / 冒烟入口：[`scripts/demo/demo_chat.py`](../scripts/demo/demo_chat.py)、[`scripts/smoke/smoke_graph.py`](../scripts/smoke/smoke_graph.py)
 - 测试：[`tests/observe/test_trace.py`](../tests/observe/test_trace.py)、[`tests/observe/test_usage.py`](../tests/observe/test_usage.py)、[`tests/observe/test_latency.py`](../tests/observe/test_latency.py)
@@ -345,7 +345,8 @@ result = cleanup_traces(keep_latest=200)                    # 只保留最新 20
 
 ### 8.1 记录链路与归属
 
-- `app.llm.invoke_llm()` 成功拿到上游响应后，在返回前调用
+- `app.llm.invoke_llm()` / `app.llm.stream_llm()` 成功拿到上游响应（流式在
+  全部 chunk 消费、usage 汇总完成后）在返回前调用
   `app.observe.usage.record_llm_usage(model=actual_model, usage=usage,
   latency_ms=latency_ms)`；
 - `record_llm_usage()` 只在当前存在 Trace 会话时工作：读取当前 `trace_id` 与

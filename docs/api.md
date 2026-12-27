@@ -208,6 +208,8 @@ data: <单行 JSON>
 |---|---|---|
 | `start` | 请求开始、图执行前 | `{"thread_id":"chat-ab12cd34ef56"}` |
 | `progress` | 每个节点执行完成 | `{"node":"router","status":"ok","summary":{"intent":"fact"}}` |
+| `reset` | compose 开始生成正文（verify 重试时再次发送） | `{"scope":"answer"}`：客户端清空已显示的草稿文本 |
+| `delta` | 模型每返回一块正文增量 | `{"seq":1,"text":"..."}`：每个 `reset` 后 `seq` 从 1 递增；只含结论正文，不含口径说明/引用/免责声明 |
 | `answer` | 整张图结束、verify 流程结束后 | `{"answer":"...","citations":[...],"notices":[...],"verify_passed":true,"retry_count":0,"intent":"fact","thread_id":"..."}` |
 | `done` | 正常结束 | `{"status":"ok","thread_id":"..."}` |
 | `error` | 超时或图执行异常 | `{"status":"error","code":"timeout" 或 "stream_error","message":"..."}` |
@@ -244,6 +246,15 @@ data: {"node": "retrieve", "status": "ok", "summary": {"docs_count": 5, "citatio
 event: progress
 data: {"node": "verify", "status": "ok", "summary": {"verify_passed": true, "verify_errors_count": 0, "retry_target": ""}}
 
+event: reset
+data: {"scope": "answer"}
+
+event: delta
+data: {"seq": 1, "text": "中国神华 2025 年 ROE 为 "}
+
+event: delta
+data: {"seq": 2, "text": "10.32% [1]。"}
+
 event: answer
 data: {"answer": "……", "citations": [{"doc_id": "1225114741", "page": 8}], "notices": [], "verify_passed": true, "retry_count": 0, "intent": "fact", "thread_id": "chat-ab12cd34ef56"}
 
@@ -254,10 +265,15 @@ data: {"status": "ok", "thread_id": "chat-ab12cd34ef56"}
 行为约定：
 
 - **答案只在最终状态发送一次**：`compose` 可能在 `verify` 失败后重试，进度事件
-  只报告 `answer_length`，`answer` 事件统一从整张图结束后的最终状态读取，
-  避免把未通过校验的草稿当成最终答案；
+  只报告 `answer_length`，`delta` 只是未校验草稿；`answer` 事件统一从整张图
+  结束后的最终状态读取，是权威结果，会替换之前展示的草稿并附带校验结果；
+- **流式草稿与重置**：`reset` 表示新一轮正文生成开始（首次 compose 和 verify
+  重试都会发送），客户端应清空旧草稿；`delta` 的 `seq` 在每次 `reset` 后从 1
+  重新计数；`reset` / `delta` 不写入状态与历史消息，断连或超时后服务端不再
+  入队新事件；
 - **重试表现**：重试会产生重复的 `progress`（如 `act`、`answer`、`verify` 出现
-  两次）以及 `prepare_retry` 事件，但 `answer` / `done` 只发送一次；
+  两次）以及 `prepare_retry` 事件，但 `answer` / `done` 只发送一次；重试期间的
+  草稿通过新的 `reset` 清除；
 - **心跳**：超过 `chat_heartbeat_seconds` 没有新事件时输出 `: keep-alive` 注释，
   防止代理/客户端把长时间运行的检索或 LLM 调用误判为连接卡死；
 - **断连**：服务端在等待事件期间检查客户端是否断开；断连后停止向队列写入并
@@ -266,11 +282,12 @@ data: {"status": "ok", "thread_id": "chat-ab12cd34ef56"}
 - **超时**：超过 `chat_timeout_seconds` 时发送 `error`（`code="timeout"`）并
   关闭流；图执行异常时发送 `error`（`code="stream_error"`），错误信息截断到
   500 字符且不返回 traceback；
-- **当前边界**：本接口暂不提供逐字 Token 流式（未来 `delta` 事件，已记录为
-  扩展任务）；默认 `TRACE_ENABLED=true` 时 `create_app()` 使用 `TracedGraph`，
-  流式 `graph.stream` 调用会记录节点 / 工具 span 与 LLM 用量，`answer` 事件会
-  附带 `trace_id`，可用 `python -m app.observe.trace show <trace_id>` 查看；
-  设置 `TRACE_ENABLED=false` 可关闭。
+- **当前边界**：本接口不输出模型原始思维链 / reasoning，也不在流式阶段提供
+  额外过程面板（研究过程仍由 `progress` 事件驱动）；默认 `TRACE_ENABLED=true`
+  时 `create_app()` 使用 `TracedGraph`，流式 `graph.stream` 调用会记录节点 /
+  工具 span 与 LLM 用量，`answer` 事件会附带 `trace_id`，可用
+  `python -m app.observe.trace show <trace_id>` 查看；设置 `TRACE_ENABLED=false`
+  可关闭。
 
 ### 4.4 请求守卫（校验 / 限流 / 超时 / 重试）
 
@@ -492,7 +509,7 @@ curl -N -X POST http://127.0.0.1:8000/chat \
 | 侧栏收起顶栏 | 桌面端点击侧栏收起按钮（或窄屏抽屉关闭）后，主区域顶部显示 logo 图标 + 胶囊三按钮（展开侧栏 / 搜索 / 新对话）+ 当前会话标题，与 DeepSeek 折叠侧栏样式一致；搜索弹窗与新建对话行为不变 |
 | 多轮对话 | 同一会话后续问题自动携带 `thread_id`，复用 checkpointer 历史（如省略公司名的追问）；历史会话通过 `GET /sessions/{id}` 的 `messages` 还原用户 / 助手文本 |
 | 研究过程卡片 | 消费 `/chat` 的 `progress` 事件，按节点展示中文步骤：准备对话、理解问题（意图标签）、规划步骤（工具中文名）、解析参数（股票代码 / 年份 / 报告期）、检索公告（片段数 / 引用数）、查询数据（工具名与成功 / 失败）、生成回答（字数）、校验答案（通过 / 错误数 / 重试目标）、调整重试（重试次数）；流式时展开，完成后折叠为摘要，可点击展开 |
-| 答案展示 | `answer` 事件的正文（`pre-wrap` 纯文本，不做 Markdown 渲染）、意图标签、校验徽标（“已通过数字与引用校验”或“校验未通过” + 重试次数）、参考引用（`company_name` / `report_year` / `page` / `doc_id`）、`notices` 提示、复制按钮；开启 Trace 时状态中存在 `trace_id`，前端显示 Trace 标签；范围/合规固定回复（`direct_reply=true`：寒暄 / 非投研问题 / 合规限制）只展示意图标签与固定文案，不显示校验徽标与引用区 |
+| 答案展示 | 流式阶段消费 `reset` / `delta`，以纯文本逐字展示未校验正文草稿（带闪烁光标，不解析 Markdown）；收到 `answer` 后清空草稿并用安全 Markdown 渲染最终正文，同时展示意图标签、校验徽标（“已通过数字与引用校验”或“校验未通过” + 重试次数）、参考引用（`company_name` / `report_year` / `page` / `doc_id`）、`notices` 提示与复制按钮；异常/超时清空草稿，用户停止生成保留部分草稿并标记已停止；开启 Trace 时状态中存在 `trace_id`，前端显示 Trace 标签；范围/合规固定回复（`direct_reply=true`：寒暄 / 非投研问题 / 合规限制）只展示意图标签与固定文案，不显示校验徽标与引用区 |
 | 请求守卫错误 | HTTP 错误体 `{status, code, message}` 映射为可读提示：429 展示 `Retry-After` 秒数，413 / 422 / 5xx 对应中文说明；SSE `error` 事件（`timeout` / `stream_error`）在消息内显示错误卡片并提供“重试”按钮 |
 | 发送控制 | 输入框自动增高、2000 字计数、`Enter` 发送 / `Shift+Enter` 换行；发送中可点“停止”通过 `AbortController` 断开请求；请求进行中禁止重复发送 |
 
@@ -501,8 +518,8 @@ curl -N -X POST http://127.0.0.1:8000/chat \
 - 所有来自接口 / 模型 / 会话列表的文本都通过 `textContent` 写入 DOM，不拼接
   HTML 字符串，不执行动态脚本；
 - 页面对应的 `/ui` 与 `/ui/static/*` 不经过 `/chat` 的请求守卫中间件；
-- 当前边界：纯文本聊天，不支持逐字 Token 流式（SSE `delta`，后续扩展）、Markdown
-  渲染、附件 / 语音 / 多模态、模型切换、登录鉴权；历史会话只还原文本消息，当轮的
+- 当前边界：文本聊天（支持逐字流式草稿与最终 Markdown 渲染），不支持模型原始
+  思维链展示、附件 / 语音 / 多模态、模型切换；历史会话只还原文本消息，当轮的
   研究过程 / 引用 / 校验信息不落库；
 - 范围/合规前置判定：router 会把寒暄、非投研请求、买卖建议/目标价/股价预测等
   合规红线路由到 `direct_reply` 固定回复（不进入检索、工具、compose、verify），

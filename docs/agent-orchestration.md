@@ -225,7 +225,13 @@ verify ── 数字回查 + 引用校验
 - 同一轮因 verify 失败重新进入 compose 时，`_replace_draft_messages` 从 `messages` 末尾向前扫描到
   本轮 `HumanMessage`，对已有的本轮草稿 `AIMessage` 生成 `RemoveMessage` 后再追加新的最终
   `AIMessage`，保证每轮只保留一条 AI 消息；
-- `LLMResponse.usage` 非空时返回 `usage` 增量；LLM 异常向上透传。
+- **流式正文**：调用方通过 `app.agent.streaming.capture_answer_stream(on_event)` 注入当前线程的
+  答案流上下文时，compose 先 `reset()` 再调用 `app.llm.stream_llm(prompt, on_delta=stream.emit)`
+  逐块推送 LLM 结论正文；不存在上下文时仍调用 `invoke_llm()`，demo / 评测 / 普通单测行为不变。
+  流式只输出 LLM 正文草稿，口径说明 / 提示 / 引用 / 免责声明仍由代码在最终 `answer` 拼装，verify
+  校验逻辑不变；`/chat` 后台线程把 `reset` / `delta` 转成同名 SSE 事件；
+- `LLMResponse.usage` 非空时返回 `usage` 增量（`invoke_llm` 与 `stream_llm` 都会通过
+  `record_llm_usage` 记录 `logs.llm_usage`）；LLM 异常向上透传。
 
 ### 3.8 `verify`
 
@@ -330,7 +336,9 @@ verify ── 数字回查 + 引用校验
 | `tests/agent/test_retrieve.py` | 年份下推、docs 透传、citations 去重与空结果提示、查询改写接入、子查询合并/失败降级、LLM usage 与开关 |
 | `tests/rag/test_query_transform.py`、`tests/eval/test_query_transform_eval.py` | 查询改写规则与子查询拆解、LLM 防漂移校验/回退、缓存与合并；模糊问法对比评测与报告 |
 | `tests/agent/test_act.py` | 步骤分发、失败隔离、降级提示、ToolResult |
-| `tests/agent/test_compose.py` | 引用/工具/公告格式化、Prompt、答案结构、草稿替换 |
+| `tests/agent/test_compose.py` | 引用/工具/公告格式化、Prompt、答案结构、草稿替换、流式正文与 reset/重试 |
+| `tests/agent/test_streaming.py` | 答案流上下文设置/恢复/嵌套、reset/delta 事件分发、回调异常隔离与线程隔离 |
+| `tests/agent/test_llm.py` | LLM 配置/客户端缓存、`invoke_llm` 与 `stream_llm` 的增量/usage/异常/回退与用量记录 |
 | `tests/agent/test_verify.py` | 数字屏蔽/提取/归一/容差、引用校验、重试目标 |
 | `tests/agent/test_prompts.py`、`test_prompt_catalog.py`、`test_prompt_cli.py` | 模板模型、版本注册、内置模板、diff、CLI |
 | `tests/agent/test_memory.py` | token 估算、格式化和混合压缩、兜底 |
@@ -341,7 +349,7 @@ verify ── 数字回查 + 引用校验
 | `tests/observe/test_trace.py` | Trace 表、会话、节点/工具 span、图链路与重试链路、CLI |
 | `tests/observe/test_usage.py` | LLM 用量表、费用计算、调用记录、按请求/节点聚合与 CLI |
 | `tests/observe/test_latency.py` | 端到端与节点级 P50/P95 聚合、统计窗口、异常耗时过滤与 CLI |
-| `tests/test_main.py`、`tests/test_chat.py` | FastAPI 骨架、`/health`、`/chat` SSE 事件流/心跳/超时/断连 |
+| `tests/test_main.py`、`tests/test_chat.py` | FastAPI 骨架、`/health`、`/chat` SSE 事件流（含 `reset` / `delta` 流式正文、重试重置）/心跳/超时/断连 |
 | `tests/test_api_guard.py` | 请求校验、滑动窗口限流、415/413/429、Deadline/RetryPolicy 与首次进度前重试 |
 | `tests/test_sessions.py` | 会话存储生命周期、`/sessions` 接口、`/chat` 自动注册与真实图多轮连续/隔离 |
 | `tests/test_ui.py` | `/ui` 页面结构与文案、本地静态资源、脚本接口/SSE/中文映射契约、安全渲染与 id 一致性 |

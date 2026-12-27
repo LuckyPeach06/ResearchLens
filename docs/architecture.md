@@ -25,7 +25,7 @@ LangGraph 工作流（当前已实现）
          └─ 回测/因子计划 → 跳过 retrieve 直接进入 act
     → act（工具执行：get_financials / calc_metrics / screen_stocks /
            calc_factors / calc_factor_panel / run_factor_backtest）
-    → compose（Prompt v8 + LLM 正文 + 代码拼装答案结构；回测/因子结果使用摘要，安全边界约束）
+    → compose（Prompt v8 + LLM 正文 + 代码拼装答案结构；流式上下文存在时 stream_llm 逐块输出正文；回测/因子结果使用摘要，安全边界约束）
     → verify（数字回查 + 引用校验）
          ├─ pass / give_up → END
          └─ retry → prepare_retry → retrieve | act（最多 2 次重试）
@@ -66,7 +66,7 @@ LangGraph 工作流（当前已实现）
 | `parse_params` | 解析公司、年份/报告期、指标、筛选条件、因子与回测日期并补齐 `plan.args` | 缺失字段保持缺失，由后续工具校验/降级 |
 | `retrieve` | 检索前查询改写（规则补全/口语扩展/子查询拆解，可选 LLM 改写与缓存）；混合检索公告/年报，合并多查询结果并派生去重引用；回测/因子计划不包含 retrieve 步骤时由条件边跳过 | 子查询失败降级并告警；空结果不伪造文档，写 `notices` 提示；主查询异常上抛 |
 | `act` | 顺序执行计划中的工具步骤，记录 `tool_results`（含因子与回测工具） | 单步失败记 `error` 并继续独立步骤，汇总提示 |
-| `compose` | 渲染 Prompt v8、LLM 生成正文、拼装口径/提示/引用/免责声明；回测/因子结果向 LLM 提供精简摘要，Prompt 声明数据与指令安全边界 | LLM 异常向上抛出；正文不依赖工具/引用由 Prompt 约束 |
+| `compose` | 渲染 Prompt v8、LLM 生成正文、拼装口径/提示/引用/免责声明；存在答案流上下文时用 `stream_llm` 逐块推送正文草稿（每次先 reset）；回测/因子结果向 LLM 提供精简摘要，Prompt 声明数据与指令安全边界 | LLM 异常向上抛出；正文与引用由最终 `answer` 及 verify 约束 |
 | `verify` | 数字回查 + 引用校验，写入校验结果与重试目标 | 不通过按 `retry_target` 重试，最多 2 次 |
 
 详细字段读写关系、Prompt 版本化、记忆压缩与演示脚本见 [agent-orchestration.md](agent-orchestration.md)。
@@ -121,7 +121,7 @@ run_factor_backtest(factor: str = "momentum", top_n: int = 3, start_date=None, e
 | P95 延迟统计（W9，RL-063） | 已实现；基于 `logs.trace_run` / `logs.trace_span` 只读聚合端到端与节点级 P50/P95，`python -m app.observe.latency summary` 查询 |
 | 看板（W9，RL-064） | 延后到 W10 页面阶段；见私有 BACKLOG EXT-007 |
 | FastAPI 服务骨架（W10，RL-065） | 已实现；`create_app()` 工厂、配置加载、`/health` 与 `/`，`uvicorn app.main:app` 或 `python -m app.main` 启动，见 `docs/api.md` |
-| `/chat` SSE 流式接口（W10，RL-066） | 已实现；`start / progress / answer / done / error` 事件 + 心跳/断连/超时，见 `docs/api.md` |
+| `/chat` SSE 流式接口（W10，RL-066） | 已实现；`start / progress / reset / delta / answer / done / error` 事件（逐字正文草稿 + 最终 Markdown）+ 心跳/断连/超时，见 `docs/api.md` |
 | 请求校验/限流/超时/重试守卫（W10，RL-067） | 已实现；Content-Type/请求体大小校验、按 IP 内存滑动窗口限流、SSE 首次进度前重试，见 `docs/api.md` |
 | 会话管理（W10，RL-068） | 已实现；`app/api/sessions.py` 提供 `/sessions` 创建 / 列表 / 详情 / 删除，会话 ID 即 `thread_id`，默认 24h 空闲过期与 1000 上限 LRU 淘汰，删除 / 过期 / 淘汰联动清理 checkpointer，见 `docs/api.md` |
 | 简单 UI（W10，RL-069） | 已实现；`app/api/ui.py` 与 `app/api/static/` 提供 `/ui` 纯文本聊天页面（首页态 + 工作台态、会话分组列表、研究过程、引用与校验展示、错误提示与停止生成），无外部 CDN 依赖，见 `docs/api.md` |
