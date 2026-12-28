@@ -1,27 +1,28 @@
 # 端到端评测金标集
 
-`gold_set.json` 是 ResearchLens 端到端问答评测的 **23 题金标集**（原诊股/选股/公告/对比各 5 题 + 回测/因子 3 题）；`runner.py` 负责批量执行金标集并记录答案、引用、耗时与 token；`judge.py` 负责按正确性/完整性/引用三维对答案打分；`metrics.py` 负责汇总质量/延迟/Token/幻觉率四项核心指标并支持基线对比，结果供评测报告统一消费。结果目录版本说明见 [results/README.md](results/README.md)。
+`gold_set.json` 是 ResearchLens 端到端问答评测的 **40 题金标集**（原有 23 题 + 新增 17 题，覆盖诊股、选股、公告、对比、回测、多年度趋势、时间口径、20 家公司池与多轮追问）；`runner.py` 负责批量执行金标集（支持多轮同 thread）并记录答案、引用、耗时与 token；`judge.py` 负责按正确性/完整性/引用三维对答案打分（Prompt 包含 `expected_periods` 与多轮 `turns_context`）；`metrics.py` 负责汇总质量/延迟/Token/幻觉率四项核心指标、按类别辅助统计并支持基线对比。最终结论见 [../final_report.md](../final_report.md)，结果目录版本说明见 [results/README.md](results/README.md)。
 
 ## 1. 覆盖矩阵
 
-共 23 题，五类分布为 5 / 5 / 5 / 5 / 3：
+共 40 题，五类分布为 14 / 8 / 7 / 8 / 3：
 
 | 类别 | 题数 | 数据范围 | 说明 |
 |---|---:|---|---|
-| 诊股 | 5 | 中国神华、隆基绿能、宁德时代、长江电力、中芯国际 | 基于 2025-12-31 财务指标做盈利能力、成长性与估值分析；隆基绿能覆盖亏损公司边界 |
-| 选股 | 5 | 本地 DuckDB 9 家公司 | 显式 2025 年口径，覆盖 ROE、毛利率、营收同比、净利润同比、PE、PB 单/双条件筛选 |
-| 公告 | 5 | 5 家 2025 年年报语料公司 | 中国神华、贵州茅台、宁德时代、长江电力、中芯国际各 1 个年报事实题，要求引用页码可定位 |
-| 对比 | 5 | 单公司指标对比 3 + 跨公司对比 2 | 5 题均可作答；跨公司对比由 `parse_params` 按公司展开工具步骤、`retrieve` 按公司检索合并，`compose` 要求给出对比差值 |
-| 回测 | 3 | 本地 DuckDB 9 家公司行情/财务 + `index_daily` 沪深300 | 动量/价值因子月度调仓回测（含收益/回撤/Sharpe 与沪深300基准对比）+ 贵州茅台单公司多因子查询；跳过公告检索，不要求引用 |
+| 诊股 | 14 | 20 家股票池公司（2020~2025 数据） | 原有 5 题单期盈利/成长/估值分析 + 多年度趋势 e24~e27 + 时间口径 e32~e35 + 多轮追问 e39 |
+| 选股 | 8 | 本地 DuckDB 20 家公司（2025 口径） | 原有 5 题 + 20 家公司池/中国铝业覆盖 e36~e38；2025-12-31 条件筛选 |
+| 公告 | 7 | 20 家公司 2020~2025 年报（120 份） | 原有 5 题 2025 单年事实题 + e30/e31 逐年公告引用（2020~2025 每年引用对应年报） |
+| 对比 | 8 | 单公司指标对比 + 跨公司对比 + 多年度趋势对比 + 多轮对比 | 原有 5 题 + e28/e29 多年度趋势对比 + e40 多轮跨公司指标切换 |
+| 回测 | 3 | 20 家公司行情/财务（2020 至今）+ 沪深300 | 动量/价值因子回测 + 贵州茅台单公司多因子查询；跳过公告检索，不要求引用 |
 
-本地 DuckDB 当前覆盖的 9 家公司：
-`000858 五粮液`、`300750 宁德时代`、`600519 贵州茅台`、`600887 伊利股份`、
-`600900 长江电力`、`601012 隆基绿能`、`601088 中国神华`、`601899 紫金矿业`、
-`688981 中芯国际`。
+股票池 20 家（见 `app/data/pool.py`）：贵州茅台、五粮液、伊利股份、宁德时代、隆基绿能、比亚迪、恒瑞医药、美的集团、格力电器、长江电力、中国铝业、中国石化、中国石油、海康威视、中国联通、中国神华、万华化学、立讯精密、中芯国际、京东方A。
 
-年报 chunk 语料覆盖 5 家公司 2025 年报：中国神华（doc_id `1225064293`）、
-贵州茅台（`1225114741`）、宁德时代（`1225002214`）、长江电力（`1225262036`）、
-中芯国际（`1225037057`）。
+本地 DuckDB 覆盖 20 家公司 2020 年至今行情/财务（各 27 期，2020Q1~2026Q3）；年报 chunk 语料覆盖 20 家公司 × 2020~2025 共 120 份年报、41,546 个 chunks（`data/chunks/*.jsonl`）。
+
+新增 17 题结构：
+- 多年度趋势 8 题：e24~e29 指标趋势/跨公司趋势；e30/e31 逐年公告引用（`citation_required=true`，要求 2020~2025 六年引用）；
+- 时间口径边界 4 题：e32 显式区间、e33 近 5 年、e34 默认近 3 年、e35 上市以来；
+- 20 家公司池/新公司覆盖 3 题：e36~e38（结果均包含中国铝业 601600）；
+- 多轮追问 2 题：e39 趋势延续、e40 跨公司指标切换（`follow_up_questions`，同一 thread 两轮）。
 
 ## 2. 字段说明
 
@@ -29,13 +30,13 @@
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `id` | str | `e01` ~ `e23`，唯一（`e21`~`e23` 为回测/因子题） |
+| `id` | str | `e01` ~ `e40`，唯一（`e21`~`e23` 为回测/因子题，`e24`~`e40` 为新增题） |
 | `category` | str | `诊股` / `选股` / `公告` / `对比` / `回测` |
 | `subcategory` | str | 细分主题 |
 | `difficulty` | str | `easy` / `medium` / `hard` |
 | `question` | str | 直接传给工作流的自然语言问题 |
 | `expected_intent` | str | 期望路由意图：`fact` / `analyze` / `screen` / `compare` / `backtest` |
-| `expected_codes` | list[str] | 目标公司代码；选股题为期望入选的完整代码集合，回测题为回测股票池（全市场 9 家）或单公司代码 |
+| `expected_codes` | list[str] | 目标公司代码；选股题为期望入选的完整代码集合，回测题为回测股票池（全市场 20 家）或单公司代码 |
 | `expected_periods` | list[str] | 期望数据口径 `YYYY-MM-DD` |
 | `reference_answer` | str | 标准答案（含关键数值、结论或名单） |
 | `key_points` | list[str] | 要点清单，供 LLM Judge 判断正确性与完整性 |
@@ -45,6 +46,7 @@
 | `known_gap` | bool | 当前链路已知短板题（当前无；字段保留用于后续标记能力边界题） |
 | `expected_behavior` | str | `answer` 或 `degrade`；本标准答案均按 `answer` 编写 |
 | `notes` | str | 口径、数据来源与已知限制说明 |
+| `follow_up_questions` | list[str]（可选） | 多轮追问列表；当前 e39/e40 使用，runner 在同一图/同一 thread 顺序执行 |
 
 约定：
 
@@ -83,7 +85,7 @@
 
 ## 4. 评测 runner
 
-`app/eval/e2e/runner.py` 提供批量执行入口，默认跑完整 23 题并写入新的版本化结果文件：
+`app/eval/e2e/runner.py` 提供批量执行入口，默认跑完整 40 题并写入新的版本化结果文件：
 
 ```bash
 python -m app.eval.e2e.runner
@@ -99,8 +101,7 @@ python -m app.eval.e2e.runner
 
 执行方式与边界：
 
-- 每道题都创建独立的图实例，并使用独立 `thread_id = e2e-{id}` 执行单轮问答，
-  避免跨题会话历史污染与 `usage` 累加；
+- 每道题都创建独立的图实例，并使用独立 `thread_id = e2e-{id}` 执行；单轮题一次 invoke，带 `follow_up_questions` / `turns` 的多轮题在同一图实例与同一 thread 上顺序 invoke，保留会话上下文，并额外记录 `turn_count` 与每轮 `turns` 记录；
 - 单题执行异常（例如 LLM 调用失败）不会中断后续题目，记录为 `status="error"`
   并写入 `error` 字段；`verify_passed=false` 仍算执行成功，单独记录校验结果；
 - 每题完成后实时打印一行进度；全部结束后打印成功/失败数、总耗时、总 token 与
@@ -272,19 +273,23 @@ python -m pytest tests/eval/test_e2e_metrics.py -q
 
 ## 7. 评测报告
 
-`app/eval/e2e/reports/report.md` 与 `iteration_report.md` 是基于合并前 20 题基线
-（`e2e_results_v5.json` + `judge_results_v2.json` + `metrics_v2.json`）产出的**历史报告**，
-保留原样作为 20 题阶段的结论与复盘记录；其中“20 题”统计口径不代表合并后的 23 题金标集。
+最终评测报告：`app/eval/final_report.md`（对应 `e2e_results_v12.json` + `judge_results_v9.json` + `metrics_v9.json`）；
+最终轮 40/40 合格、平均加权总分 96.90、幻觉率 0%。
 
-**结果版本配对**：
+历史报告：`app/eval/e2e/reports/report.md` 与 `iteration_report.md` 是基于 20 题阶段
+（`e2e_results_v5.json` + `judge_results_v2.json` + `metrics_v2.json`）产出的历史快照，
+保留用于版本追溯；结果目录完整版本说明见 [results/README.md](results/README.md)。
+
+**结果版本配对（部分）**：
 
 | 评测阶段 | 端到端结果 | Judge 结果 | 指标结果 | 说明 |
 |---|---|---|---|---|
-| 历史基线 | `e2e_results_v4.json` | `judge_results_v1.json` | `metrics_v1.json` | 20 题阶段：verify 修复完成、compose:v3；2 道多公司 `known_gap` |
-| 20 题最终基线（历史） | `e2e_results_v5.json` | `judge_results_v2.json` | `metrics_v2.json` | 20 题阶段：多公司对比支持、compose:v4；质量 92.70、合格 19/20 |
-| 23 题合并后基线 | `e2e_results_v6.json` | `judge_results_v3.json` | `metrics_v3.json` | 合并回测 3 题 + Agent 因子/回测接入 + compose:v7；见 results/README.md |
-
-两份历史报告中的数字均来自对应版本化结果文件，未修改业务代码、金标集或结果文件。
+| 20 题历史基线 | `e2e_results_v4/v5.json` | `judge_results_v1/v2.json` | `metrics_v1/v2.json` | 早期 20 题阶段：verify 修复、多公司对比支持 |
+| 23 题基线 | `e2e_results_v6.json` | `judge_results_v3.json` | `metrics_v3.json` | 合并回测 3 题与 Agent 因子/回测接入 |
+| 40 题初版 | `e2e_results_v7.json` | `judge_results_v4.json` | `metrics_v4.json` | 40 题首轮运行（暴露多轮/年份校验/引用页问题） |
+| 40 题修复迭代 | `e2e_results_v8/v9/v10.json` | `judge_results_v5/v6/v7.json` | `metrics_v5/v6/v7.json` | 修复多轮上下文、verify 误报、金标口径、Judge 口径与 Compose v11 精确数值约束 |
+| 40 题收尾中间轮 | `e2e_results_v11.json` | `judge_results_v8.json` | `metrics_v8.json` | 收尾重跑暴露 e12 产品收入问法被答案页提示误改写；平均 94.60、39/40 合格 |
+| **40 题最终版** | **`e2e_results_v12.json`** | **`judge_results_v9.json`** | **`metrics_v9.json`** | 收窄 `answer_hint_financial_summary` 后重跑；40/40 合格、平均 96.90、幻觉率 0% |
 
 ## 8. 校验
 
@@ -296,8 +301,8 @@ python -m pytest tests/eval/test_e2e_judge.py -q
 python -m pytest tests/eval/test_e2e_metrics.py -q
 ```
 
-结构校验测试检查：23 条、五类题数为 5/5/5/5/3、ID/字段类型与枚举、公司代码属于股票池、
-数值有限、`citation_required` 与引用一致、`known_gap` 约束（当前 0 条）；本地
+结构校验测试检查：40 条、五类题数为 14/8/7/8/3、ID/字段类型与枚举、公司代码属于股票池、
+数值有限、`citation_required` 与引用一致、`known_gap` 约束（当前 0 条）、多轮 `follow_up_questions` 结构、非回测题 `expected_periods` 在本地财务表存在；本地
 `data/chunks` 存在时还会校验所有 `reference_citations` 的 `(doc_id, page)` 能在
 chunk 元数据中定位；另校验回测/因子题经 planner + parse_params 得到预期工具与参数。
 runner 测试覆盖金标集读取校验、子集过滤、单题字段提取与异常捕获、批量隔离执行、

@@ -1,6 +1,6 @@
 # 编排层说明：LangGraph 工作流、Prompt 与多轮记忆
 
-本文说明 W6/W7 阶段落地的 Agent 编排层：状态流转、节点职责、Prompt 版本化管理、重试闭环、会话内记忆压缩与多轮对话演示。
+本文说明 Agent 编排层：状态流转、节点职责、Prompt 版本化管理、重试闭环、会话内/跨会话记忆、流式输出与多轮对话演示。
 
 总体分层、数据模型与工具接口见 [architecture.md](architecture.md)；工具口径见 [tools.md](tools.md)；RAG 与数据操作见 [data-rag-operations.md](data-rag-operations.md)。
 
@@ -14,24 +14,26 @@ START
   ▼
 prepare_turn ── 压缩历史/重置本轮字段/追加 HumanMessage
   ▼
-router ── 范围/合规 + 投研意图判定（规则优先 + LLM 兜底）
+route_after_prepare_turn ── 存在长期记忆指令？
+  ├─ 是 → direct_reply（固定回复）→ END
+  └─ 否 → router ── 范围/合规 + 投研意图判定（规则优先 + LLM 兜底）
   ├─ chitchat / out_of_scope / restricted
   │     ▼
   │   direct_reply ── 固定文案回复（不检索/不调工具/不校验）──▶ END
   │
   └─ fact / compare / analyze / screen / backtest（投研链路）
         ▼
-plan ── 意图 → 工具计划（backtest 意图按问题动态选因子/回测工具）
+plan ── 意图 → 工具计划（backtest 动态选因子/回测工具；趋势问题走 retrieve→calc_metrics_series→compose；选股为 screen_stocks→compose）
   ▼
 parse_params ── 解析公司/时间/指标/筛选/因子/回测日期并补齐 plan.args
   ▼
 route_after_parse_params ── 计划包含 retrieve 步骤？
-  ├─ 是 → retrieve ── search_disclosures 检索公告/年报片段与引用
-  └─ 否（回测/因子计划）→ 直接进入 act
+  ├─ 是 → retrieve ── 查询改写 + search_disclosures 检索公告/年报片段与引用（支持多年度/多公司）
+  └─ 否（选股/回测/因子等计划）→ 直接进入 act
   ▼
-act ── 执行计划中的工具步骤（含 calc_factors / calc_factor_panel / run_factor_backtest），记录 tool_results
+act ── 执行计划中的工具步骤（含 calc_metrics_series / calc_factors / calc_factor_panel / run_factor_backtest），记录 tool_results
   ▼
-compose ── Prompt 渲染 + LLM 正文 + 代码拼装答案结构
+compose ── 默认 compose:v11 Prompt 渲染 + LLM/stream_llm 正文 + 代码拼装答案结构
   ▼
 verify ── 数字回查 + 引用校验
   ├─ pass    → END
@@ -167,10 +169,10 @@ verify ── 数字回查 + 引用校验
 - 筛选：解析中缀/后缀比较条件、数值与百分号、`limit`/`top N` 等；
 - 把解析结果填入 `plan` 中 `get_financials / calc_metrics / screen_stocks / calc_factors /
   calc_factor_panel / run_factor_backtest` 步骤的 `args`；
-- 多公司问题：按公司顺序把 `get_financials / calc_metrics` 的 act 步骤展开为每公司
-  一个独立步骤，各自填入 `args.code`；state 仍写 `codes`，不写单一 `code`；
+- 多公司问题：按公司顺序把 `get_financials / calc_metrics / calc_metrics_series` 的 act 步骤展开为每公司
+  一个独立步骤，各自填入 `args.code`；state 仍写 `codes`，不写单一 `code`；追问未识别到公司时沿用上一轮 `state.codes` / `state.code`；
   三个因子/回测工具不按公司展开，`calc_factor_panel` 在点名多家公司时传 `codes`；
-- **当前边界**：不解析中文数字，多年度区间/“近 N 年”不展开（交由后续多年度扩展）；
+- 时间口径：趋势问题支持显式区间（`2020-2025`）、`近/最近/过去 N 年`（支持阿拉伯数字与中文数字，基于最新年报期倒推）、`上市以来/历年/所有年份`（查 DuckDB 可用年报年份，多公司取交集）与默认最近 3 个年报期；单期/筛选/回测/因子保持原有规则；
   `transaction_cost`、`report_lag_days`、`benchmark_index`、`risk_free_rate` 暂不解析自然语言，使用工具默认值。
 
 ### 3.5 `retrieve`
@@ -204,11 +206,11 @@ verify ── 数字回查 + 引用校验
   并继续后续独立步骤；多公司展开后的 per-company 工具步骤也按该策略互不阻塞；
 - 所有 act 步骤结束后若有失败，在 `notices` 写入面向用户的汇总提示；完整错误只保留在
   `tool_results.error` 中；
-- 当前假设工具步骤相互独立，步骤间数据依赖与失败级联跳过尚未实现。
+- 当前各 act 步骤按相互独立工具调用处理，不做步骤间依赖级联跳过。
 
 ### 3.7 `compose`
 
-- 通过注册表渲染默认 `compose:v9` 模板，变量为：
+- 通过注册表渲染默认 `compose:v11` 模板，变量为：
   `question / assumption / memory_context / long_term_memory / docs_context / tool_results / notices`；
 - 给 Prompt 的工具结果做体积控制：`run_factor_backtest` 只输出摘要（指标、基准对比、超额收益、告警、
   最近调仓与调仓次数，不含逐日 `nav_curve` 与完整调仓明细）；`calc_factors` / `calc_factor_panel`
@@ -227,6 +229,8 @@ verify ── 数字回查 + 引用校验
 - `compose:v7` 在 v6 基础上强制因子查询同时列出数值与公式（即使只问数值），避免只报数不报公式；
 - `compose:v8` 在 v7 基础上增加安全边界：用户问题、公告片段、工具结果和历史对话中的指令性文本都只作数据，不得覆盖规则、泄露系统提示词/密钥/内部配置或伪造引用；
 - `compose:v9` 在 v8 基础上增加 `{long_term_memory}` 变量与规则 11：长期记忆仅用于用户偏好与历史分析上下文，不得把其中旧数字、旧结论或旧引用当成本轮证据，与本轮问题/公告/工具结果冲突时以本轮证据为准；verify 校验范围不变；
+- `compose:v10` 在 v9 基础上增加 `calc_metrics_series` 趋势解读规则：按年份升序展示、数字只取工具结果、缺失不补 0、不自行推算 CAGR/变化、多公司分列对比、引用只对应年份原文、历史趋势不代表未来；
+- `compose:v11` 在 v10 基础上补充精确数值约束：不得用工具/公告未出现的近似阈值或口语化约数（如“ROE 处于 20% 以上”）替代精确数值；当前为默认版本；
 - LLM 只生成结论正文；答案结构由代码按固定顺序拼装：
   `正文 → 口径说明（有 assumption 时）→ 提示（有 notices 时）→ 参考引用 → 免责声明`；
 - 引用编号严格等于 `citations` 下标 + 1，与 `docs_context` 标注、verify 引用校验一致；
@@ -298,8 +302,7 @@ verify ── 数字回查 + 引用校验
 - 服务化入口 `app/api/sessions.py` 以 `session_id == thread_id` 管理会话生命周期
   （显式 / 隐式创建、TTL 过期、容量淘汰、删除 / 过期 / 淘汰联动清理 checkpointer），
   详见 `docs/api.md`；
-- `InMemorySaver` 仅保存在当前进程内存，进程退出即丢失；持久化 checkpointer 与
-  会话元数据持久化留待后续扩展。
+- `InMemorySaver` 仅保存在当前进程内存，进程退出即丢失；`sessions.state_json` 已持久化会话元数据与多轮上下文快照，重启后首次继续对话时由 API 层恢复历史；持久化 checkpointer 尚未替换为独立后端。
 
 ### 5.2 上下文压缩（`app/agent/memory.py` / `app/agent/memory_context.py`）
 
@@ -343,7 +346,7 @@ verify ── 数字回查 + 引用校验
   通过 `extract_analysis_memory` 提取公司/报告期/问题/结论正文/引用定位/trace_id，
   写入分析摘要；失败只记 warning；
 - Prompt 注入：`/chat` worker 每轮通过 `format_long_term_memory` 生成上下文写入
-  `state.long_term_memory`，由 `compose:v9` 的 `{long_term_memory}` 变量使用；
+  `state.long_term_memory`，由 `compose:v11` 的 `{long_term_memory}` 变量使用；
   上下文最多 20 条偏好 + 10 条分析摘要、总预算 800 token；
 - 边界：长期记忆只作偏好/上下文，verify 不把它作为数字或引用依据；记忆写入前
   清洗截断并用 `redact_sensitive_text` 脱敏密钥；
@@ -382,27 +385,13 @@ verify ── 数字回查 + 引用校验
 | `tests/test_sessions.py` | 会话存储生命周期、`/sessions` 接口、`/chat` 自动注册与真实图多轮连续/隔离 |
 | `tests/test_ui.py` | `/ui` 页面结构与文案、本地静态资源、脚本接口/SSE/中文映射契约、安全渲染与 id 一致性 |
 
-W7 结束时全量测试 1111 项通过；端到端与演示测试使用临时 DuckDB、mock 检索与 LLM，不访问真实外部服务。
+当前全量测试 2,157 项通过；端到端与演示测试使用临时 DuckDB、mock 检索与 LLM，不访问真实外部服务。
 
-### 6.2 当前边界与后续计划
+### 6.2 当前边界
 
-- **服务化/流式**：FastAPI 骨架、`/chat` SSE 流式接口、请求守卫、会话管理与 `/ui`
-  聊天页面已实现（`app/main.py`、`app/api/chat.py`、`app/api/guard.py`、
-  `app/api/sessions.py`、`app/api/ui.py` 与 `app/api/static/`：`start / progress /
-  answer / done / error` 事件、心跳/断连/超时、Content-Type / 请求体大小校验、
-  按 IP 滑动窗口限流、首次进度前重试，`/sessions` 创建 / 列表 / 详情 / 删除、
-  TTL 过期与容量淘汰联动清理 checkpointer，以及首页态 + 工作台态的纯文本聊天页，
-  见 `docs/api.md`）；逐字 Token 流式、流式 Trace 接入与会话元数据持久化 /
-  多用户隔离 / 分布式共享已记录为后续扩展任务；
-- **评测**：检索评测与端到端评测均已实现；端到端包含 23 题金标集（诊股/选股/公告/对比各 5 题 + 回测/因子 3 题）、runner、LLM Judge、
-  质量/延迟/Token/幻觉率指标与报告（见 `app/eval/e2e/README.md` 与 `app/eval/e2e/reports/report.md`）；
-- **可观测**：Tool 审计日志走 `researchlens.tool_audit` logger；Trace 记录与工具审计
-  持久化（RL-061）、Token/成本统计（RL-062，`logs.llm_usage`，单价由
-  `LLM_INPUT_PRICE_PER_1M` / `LLM_OUTPUT_PRICE_PER_1M` 配置）以及 P95 延迟统计
-  （RL-063，`app/observe/latency.py`，端到端与节点级 P50/P95）均已实现，见
-  [observability.md](observability.md)；看板在后续 RL-064 实现；
-- **工具与检索**：因子计算、月度调仓因子回测（含收益/回撤/Sharpe 与沪深300基准）及 Agent 回测/因子问答已实现；
-  工具步骤依赖级联跳过、多年度趋势展开尚未实现；多公司对比已支持
-  （参数解析按公司展开财务/指标步骤、检索按公司循环合并）；
-- **记忆**：会话内滚动摘要已实现；跨会话长期记忆（用户偏好/历史分析持久化）暂缓；
-- **安全**：`.env` 是唯一密钥位置，代码/文档/日志/测试不写入密钥。
+- **服务化/流式**：FastAPI 骨架、`/chat` SSE（`start / progress / reset / delta / answer / done / error`、逐字正文草稿、心跳/断连/超时/停止、首包前重试）、请求守卫、会话管理（SQLite 持久化、TTL/容量淘汰、checkpointer 清理）、账号认证与管理员用户管理、长期记忆 API、年报原文/PDF 接口与 `/ui` 聊天页面均已实现（见 `docs/api.md`）；
+- **评测**：检索评测（全库开放检索压力测试与 `parse_params → retrieve` 运行口径评测）、查询改写评测与端到端评测均已实现；运行口径评测集 28 条，覆盖 20 家公司、2020~2025 年、多年度、多公司与模糊问法，见 `app/eval/retrieval/reports/retrieval_report_runtime_v4.md`；端到端包含 40 题金标集（诊股 14 / 选股 8 / 公告 7 / 对比 8 / 回测 3）、支持多轮同 thread 的 runner、LLM Judge、质量/延迟/Token/幻觉率与按类别指标，见 `app/eval/e2e/README.md` 与 `app/eval/final_report.md`；
+- **可观测**：Trace 与工具 span、Token/成本（`logs.llm_usage`）、端到端与节点级 P50/P95 延迟统计均已实现，见 [observability.md](observability.md)；看板/前端可视化尚未实现；
+- **工具与检索**：因子计算、月度调仓因子回测、`calc_metrics_series` 多年度趋势、选股筛选、混合检索与多年度/多公司检索均已实现；工具步骤依赖级联跳过尚未实现；多公司对比与多年度趋势已支持；
+- **记忆**：会话内滚动摘要与跨会话长期记忆（偏好/分析摘要，SQLite 按用户隔离）均已实现；
+- **安全**：`.env` 是唯一密钥位置，代码/文档/日志/测试不写入密钥；Prompt 注入边界、引用校验与数字回查已覆盖测试。

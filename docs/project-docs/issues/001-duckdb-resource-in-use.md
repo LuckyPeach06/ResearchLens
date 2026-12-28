@@ -1,7 +1,7 @@
 # DuckDB 未消费结果导致 ResourceInUseException
 
 - 日期：2026-12-10
-- 阶段：W1 行情入库与测试
+- 场景：行情入库与测试
 - 关键词：DuckDB, fetchone, fetchall, register, ResourceInUseException
 - 状态：已解决
 

@@ -1,7 +1,7 @@
 # Qdrant 按 code 过滤时报 payload index 缺失
 
 - 日期：2026-12-16
-- 阶段/场景：RAG dense 检索按股票代码过滤
+- 场景：RAG dense 检索按股票代码过滤
 - 关键词：Qdrant, payload index, code filter, 400, keyword
 - 状态：已解决
 

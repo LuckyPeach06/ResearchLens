@@ -1,9 +1,9 @@
 # API 服务说明
 
-本文说明 W10 服务化阶段已落地的 HTTP 接口与页面：FastAPI 启动骨架、配置加载、
-健康检查、`POST /chat` SSE 流式问答、请求守卫（参数校验、限流、超时与首次进度
-前重试）、会话管理（`/sessions` 创建 / 列表 / 详情 / 删除、生命周期与
-checkpointer 清理）以及 `/ui` 纯文本聊天页面。逐字 Token 流式属于后续扩展任务。
+本文说明当前已落地的 HTTP 接口与页面：FastAPI 启动骨架、配置加载、健康检查、
+`POST /chat` SSE 流式问答（含逐字正文草稿 `reset` / `delta`）、请求守卫（参数校验、限流、超时与首次进度前重试）、
+会话管理（`/sessions` 创建 / 列表 / 详情 / 删除、生命周期与 checkpointer 清理）、
+账号认证与管理员用户管理、长期记忆、年报原文/下载以及 `/ui` 聊天页面。
 
 相关代码与文档：
 
@@ -280,7 +280,7 @@ data: {"status": "ok", "thread_id": "chat-ab12cd34ef56"}
   草稿通过新的 `reset` 清除；
 - **长期记忆**：`MEMORY_ENABLED=true` 时，问题开头为显式“记住/忘记/清空记忆”
   指令会在路由层执行并由 `direct_reply=true` 返回固定回复（不进入 router / 检索 /
-  工具）；普通投研问题每轮注入当前用户长期记忆上下文供 compose:v9 参考，成功且
+  工具）；普通投研问题每轮注入当前用户长期记忆上下文供 compose:v11 参考，成功且
   通过校验的回答自动保存分析摘要。详细行为与边界见 [memory.md](memory.md)；
 - **心跳**：超过 `chat_heartbeat_seconds` 没有新事件时输出 `: keep-alive` 注释，
   防止代理/客户端把长时间运行的检索或 LLM 调用误判为连接卡死；
@@ -429,7 +429,7 @@ curl -N -X POST http://127.0.0.1:8000/chat \
 - **活跃**：每次 `/chat` 通过校验进入路由后刷新 `updated_at`、`turn_count += 1`、
   `last_question`，空标题由本次问题生成；SSE 事件格式不变（`start` 仍只返回
   `thread_id`）；
-- **过期**：默认空闲 24 小时（`SESSION_TTL_SECONDS=86400`）未使用即过期，
+- **过期**：默认空闲 30 天（`SESSION_TTL_SECONDS=2592000`）未使用即过期，
   采用惰性清理（`get / list / ensure / create / delete` 时顺带清理）；
 - **容量淘汰**：默认最多保留 1000 个会话（`SESSION_MAX_SESSIONS=1000`），
   新建导致超限时按最久未活跃（`updated_at` 最旧）淘汰；
@@ -490,7 +490,7 @@ curl -N -X POST http://127.0.0.1:8000/chat \
 
 ### 4.8 `/ui` 聊天页面
 
-`/ui` 是一个纯文本聊天页面，参考 DeepSeek / ChatGPT / Claude 等 AI 网页版的简洁
+`/ui` 是一个聊天式交互页面（支持逐字流式草稿、最终 Markdown 渲染、正文引用角标、参考文献原文弹窗与 PDF 下载），参考 DeepSeek / ChatGPT / Claude 等 AI 网页版的简洁
 两态布局；由 `app/api/ui.py` 返回 HTML，所有 CSS / JS / 图标都在 `/ui/static/`
 下本地提供，不使用任何外部 CDN、字体或前端构建工具。
 
@@ -601,7 +601,7 @@ create_app()：设置 title/version，构建图实例，安装会话存储（绑
         ├── GET  /health      → 健康检查
         ├── GET  /            → 服务入口提示
         ├── GET  /docs        → Swagger UI
-        ├── GET  /ui          → 纯文本聊天页面（/ui/static/* 本地静态资源）
+        ├── GET  /ui          → 聊天页面（/ui/static/* 本地静态资源，含 Markdown 渲染、引用原文弹窗与 PDF 下载）
         ├── POST /chat        → 先过守卫（Content-Type/大小/限流），再进入 SSE 流
         ├── /sessions*        → 会话创建 / 列表 / 详情 / 删除（会话 ID 即 thread_id）
         └── /memory*          → 长期记忆查看 / 偏好新增更新 / 删除 / 清空（按用户隔离）
@@ -664,18 +664,7 @@ curl -N -X POST http://127.0.0.1:8000/chat \
 > `/chat` 与页面里的问答会调用真实的 LLM / 检索 / DuckDB，需要外部服务可用；
 > 离线自动化测试使用假图，不访问外部服务。
 
-## 7. 当前边界与后续计划
+## 7. 当前边界与已知限制
 
-- 已实现：应用工厂、配置加载、`/health`、`/`、`/chat` SSE 基础事件流
-  （`start / progress / answer / done / error` + 心跳/断连/超时）、请求守卫
-  （Content-Type / 请求体大小校验、按 IP 内存滑动窗口限流、首次进度前重试、
-  `Deadline` 超时预算）、会话管理（`/sessions` 创建 / 列表 / 详情 / 删除、
-  默认 24h 闲置过期与 1000 上限 LRU 淘汰、删除 / 过期 / 淘汰联动清理
-  checkpointer、进程内存存储）、`/ui` 纯文本聊天页面（首页态 / 工作台态、
-  会话分组列表、研究过程、引用与校验展示、错误提示与停止生成）、`uvicorn` /
-  `python -m` 启动；
-- 后续服务化任务：部署/启动脚本（RL-070）；
-- 后续扩展任务：逐字 Token 流式（SSE `delta` 事件，涉及 `app/llm.py` 与
-  `app/agent/nodes/compose.py`）、网页版可观测看板；会话元数据持久化 / 多用户
-  鉴权隔离 / 分布式共享会话；多进程/分布式限流（Redis 等）与并发压测留待部署/
-  压测阶段。
+- 已实现：应用工厂、配置加载、`/health`、`/`、`/chat` SSE（`start / progress / reset / delta / answer / done / error`、逐字正文草稿、心跳/断连/超时/停止、首包前重试）、请求守卫（Content-Type / 请求体大小校验、按 IP 内存滑动窗口限流、`Deadline` 超时预算）、会话管理（`/sessions` 创建 / 列表 / 详情 / 删除、默认 30 天空闲过期与每用户 1000 上限 LRU 淘汰、删除 / 过期 / 淘汰联动清理 checkpointer、SQLite 持久化与重启恢复）、账号认证与管理员用户管理（`/auth`、`/admin/users`、PBKDF2 密码哈希、Cookie 与 SHA-256 令牌、用户隔离）、长期记忆（`/memory`）、年报原文与 PDF（`/reports`）、`/ui` 聊天页面（登录、首页/工作台、Markdown 渲染、参考文献原文弹窗、PDF 下载）、`scripts/run.sh` 启动脚本与 `uvicorn` / `python -m` 启动；
+- 当前边界：单进程本地部署（SQLite + 本地 DuckDB + Qdrant Cloud），多进程/多机共享会话、分布式限流（Redis 等）与跨进程会话共享尚未实现；网页版可观测看板与独立用户/记忆管理前端尚未实现；本接口不输出模型原始思维链/reasoning。

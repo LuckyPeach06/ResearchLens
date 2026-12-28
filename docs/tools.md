@@ -19,10 +19,11 @@
 |---|---|---|---|---|
 | `get_financials` | `app/tools/financials.py` | 查询单只股票最近 N 期财务原始科目 | 本地 DuckDB | 10 秒 |
 | `calc_metrics` | `app/tools/metrics.py` | 计算单只股票单期六项财务/估值指标 | 本地 DuckDB | 10 秒 |
+| `calc_metrics_series` | `app/tools/metrics.py` | 计算单只股票多个报告期的指标序列与趋势摘要（变化/均值/高低点/CAGR） | 本地 DuckDB | 30 秒 |
 | `screen_stocks` | `app/tools/screener.py` | 按财务/估值条件筛选股票 | 本地 DuckDB | 10 秒 |
 | `calc_factors` / `calc_factor_panel` | `app/tools/factors.py` | 计算单股票 / 横截面动量、价值、质量因子 | 本地 DuckDB | 10 秒 |
 | `run_factor_backtest` | `app/tools/backtest.py` | 月度调仓因子回测，输出净值曲线与调仓记录 | 本地 DuckDB | 30 秒 |
-| `search_disclosures` | `app/tools/disclosures.py` | 检索带页码的公告/年报片段 | Qdrant、BM25、DashScope Embedding/Rerank | 30 秒 |
+| `search_disclosures` | `app/tools/disclosures.py` | 检索带页码的公告/年报片段 | Qdrant、BM25、DashScope Embedding/Rerank | 90 秒 |
 | `export_excel` | `app/tools/export.py` | 把筛选/财务/指标结果导出为 `.xlsx` | openpyxl、本地文件系统 | 30 秒 |
 
 统一约定：
@@ -224,6 +225,23 @@ calc_metrics(
 ```
 
 每个指标的 `inputs` 标注来源表、字段和报告期/交易日，便于数字回查和引用。
+
+### 3.2.1 `calc_metrics_series`
+
+```python
+calc_metrics_series(
+    code: str,
+    metrics: list[str],
+    periods: list[str] | None = None,
+    *,
+    db_path: str | Path | None = None,
+) -> dict
+```
+
+- 复用 `calc_metrics` 的指标公式，按报告期升序计算多期序列；`periods=None` 时自动取该股票财务表已有年报期（最多 12 期）；
+- 返回每个指标的 `points`（`period/value/status/reason`，缺失期 `status="missing"`、`value=None`、不补 0）、`start / end / change / direction / avg / high / low / CAGR / CAGR_reason / missing_periods / issues`；
+- `CAGR` 仅对 `roe / gross_margin / pe / pb` 等水平类指标且首尾值均大于 0 时计算；同比类指标不计算 CAGR 并在 `CAGR_reason` 说明；
+- 不返回 `inputs` 深层明细；`tool_guard` 超时 30 秒；参数、缺库、缺表异常规则与 `calc_metrics` 一致。
 
 ### 3.3 `screen_stocks`
 
@@ -568,7 +586,7 @@ python -m pytest -q
 
 - **LangGraph 节点 / 脚本**：直接导入 `app/tools/*.py` 中的函数在进程内调用，
   不需要启动 MCP Server；
-- **MCP 适配层**：可选扩展点，当前只注册了 `get_financials` 和 `calc_metrics`；
+- **MCP 适配层**：可选适配层，当前只注册了 `get_financials` 和 `calc_metrics`；
   `screen_stocks`、`search_disclosures`、`export_excel` 已在工具层实现但尚未注册，
   注册方式与注意事项见 [mcp.md](mcp.md)；
 - **因子回测**：因子计算工具 `calc_factors` / `calc_factor_panel` 与回测工具 `run_factor_backtest`（含收益/回撤/Sharpe 与沪深300基准对比）均已实现，并已接入 Agent planner/act（回测问题跳过公告检索，compose 读取精简摘要）；MCP 适配层暂未注册新工具；

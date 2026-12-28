@@ -1,7 +1,8 @@
 # RAG 检索优化记录
 
 > 记录时间：2026-12-18（2026-12-26 补充 3.5 查询改写的实现与实测对比）
-> 适用语料：5 家 A 股公司 2025 年年报，共 1625 个 chunk
+> 历史评测语料：5 家 A 股公司 2025 年年报，共 1625 个 chunk（本文 v1~v4 与查询改写 v1 的对比基于该历史语料）
+> 当前生产语料已扩展为 20 家公司 2020~2025 年报，共 41,546 个 chunks；最新检索评测见 retrieval_report_v5.md（全库开放检索压力测试）、retrieval_report_runtime_v1.md ~ retrieval_report_runtime_v4.md（运行口径）、retrieval_report_query_transform_v3.md 与 app/eval/final_report.md
 > 相关文档：[RAG 方案选型](rag-selection.md)、[系统架构](architecture.md)
 
 本文记录 ResearchLens 检索链路从第一版 baseline 到当前版本的优化过程、实现方法和评测结论。方案选型背景见 [rag-selection.md](rag-selection.md)，完整运行、重建和校验步骤见 [data-rag-operations.md](data-rag-operations.md)，本文只记录实际落地和评测驱动的优化。
@@ -38,7 +39,8 @@ PDF 结构感知切块
 - 每条查询标注期望的 `doc_id + page` 列表，同一答案在年报多页重复出现时全部列入 `expected`；
 - 评测参数：`top_k=5`、`candidate_k=20`、`code=None`（全库检索，测试跨公司干扰）；
 - 对比方法：dense、BM25、hybrid、rerank；
-- 评测报告由 `app/eval/retrieval/runner.py` 生成，按版本增量写入 `app/eval/retrieval/reports/retrieval_report_vN.md`，不覆盖历史版本。
+- 评测报告由 `app/eval/retrieval/runner.py` 生成，按版本增量写入 `app/eval/retrieval/reports/retrieval_report_vN.md`，不覆盖历史版本；
+- 说明：1.1~1.2 的语料与 `code=None` 口径对应历史 v1~v4；当前 20 家公司 2020~2025 语料下的全库压测结果见 v5，按 Agent 实际运行链路（公司/年份过滤、多年度/多公司分支）的评测见 3.6。
 
 ### 1.3 指标口径
 
@@ -260,7 +262,7 @@ v4 平均父块：1.82~1.88 页 / 1469~1556 字符
 
 #### 改写前后对比（v5，模糊问法评测集）
 
-评测集：`app/eval/retrieval/fuzzy_set.json`，12 条模糊问法（10 条单主题 + 2 条双主题复合问题），沿用 `retrieval_set.json` 已验证的期望页；带评测项 `code` 公司过滤，与 Agent 运行时一致；规则改写模式（LLM 默认关闭）。评测脚本：`app/eval/retrieval/query_transform_eval.py`，报告：`app/eval/retrieval/reports/retrieval_report_query_transform_v1.md`。
+评测集：`app/eval/retrieval/fuzzy_set.json`，12 条模糊问法（10 条单主题 + 2 条双主题复合问题），沿用 `retrieval_set.json` 已验证的期望页；带评测项 `code` 公司过滤，与 Agent 运行时一致；规则改写模式（LLM 默认关闭）。评测脚本：`app/eval/retrieval/query_transform_eval.py`，报告：`app/eval/retrieval/reports/retrieval_report_query_transform_v3.md`（v1/v2 为历史版本）。
 
 | 方法 | Top1 | Top3 | MRR |
 |---|---:|---:|---:|
@@ -278,6 +280,34 @@ v4 平均父块：1.82~1.88 页 / 1469~1556 字符
 - f11、f12 为复合问题，拆出 2 条子查询并完成合并；当前模糊集 Top1 已基本命中，merged 与 rewritten 首次命中排名一致。
 
 结论：规则改写把模糊问法集的 Top3 从 75.0% 提升到 100.0%（+25.0 个百分点），MRR 从 68.8% 提升到 77.8%（+9.0 个百分点），Top1 持平（58.3%）。改写对缺失公司名/口语术语的问题收益明显，但术语数量与顺序会影响 rerank 排序（f02、f08），后续扩展需配合对比评测避免过拟合。
+
+### 3.6 运行口径检索评测（当前项目）
+
+全库压测 `retrieval_report_v5.md` 使用 `code=None`、`year=None`，在 20 家公司、2020~2025 共 41,546 个 chunk 中测试四种检索方法的排序能力，属于算法压力测试，不代表 Agent 实际运行效果。Agent 实际运行会先由 `parse_params` 解析公司代码、年份或时间范围，再由 `retrieve` 按公司/年份过滤，并进入多年度、多公司分支和查询改写链路，因此新增一套运行口径评测：
+
+- 评测集：`app/eval/retrieval/runtime_set.json`，共 28 条，覆盖 20 家公司、2020~2025 年、单公司显式年份、默认最新年报、多年度趋势（显式区间、近 3 年、上市以来、默认趋势）、模糊问法和多公司对比；
+- 执行器：`app/eval/retrieval/runtime_runner.py`，按真实 `parse_params → retrieve` 链路执行，不把金标代码/年份强行注入检索；解析规则默认开启、LLM 改写默认关闭，只消耗 DashScope Embedding / Rerank 与 Qdrant；
+- 报告：`app/eval/retrieval/reports/retrieval_report_runtime_v4.md`（28 条最终评测，包含金标补全、简称解析、答案页提示和多年度 Top3/全局名额分配）；`retrieval_report_runtime_v3.md` 为金标核对后版本，`retrieval_report_runtime_v2.md` 为初版金标结果，`retrieval_report_runtime_v1.md` 为旧 10 条检索集在同一运行口径下的快速对照（Top1 80.0%、Top3 100.0%、MRR 88.3%）；
+- 金标核对：保留全部 28 条自然问法不变，逐题核对返回页面，将同一份年报中直接披露答案的其他有效页面（合并利润表、营业收入附注、经营情况讨论、产销表等）补入 `expected`；母公司报表、分部表、子公司业务附注等不能直接回答问题的页面不纳入金标。
+
+正式运行口径结果（28 条）：
+
+| 指标 | 结果 |
+|---|---:|
+| 公司代码解析正确率 / 年份解析正确率 / 两者均正确 | 100.0% / 100.0% / 100.0% |
+| 单公司单年题（22 条）：Top1 / Top3 / MRR@5 / 检索通过率 | 86.4% / 100.0% / 92.4% / 100.0% |
+| 多年度题（4 条）：逐年平均命中率 / 全部年份通过率 | 91.7% / 75.0% |
+| 多公司题（2 条）：逐公司平均命中率 / 全部公司通过率 | 100.0% / 100.0% |
+| 总体检索通过率 / 完整通过率（解析正确且检索通过） | 96.4% / 96.4% |
+
+失败与观察：
+
+- 简称解析（“神华”“长电”等受控别名）已补齐，28 题公司与年份解析正确率均为 100%；r25 解析和检索均通过；
+- 单公司单年题由答案页口径提示（通用“营业收入是多少”补充主要会计数据/合并利润表；“主要业务是什么”补充报告期内公司从事的主要业务/主营业务）与金标补全共同提升到 Top1 86.4%、Top3 100.0%、MRR 92.4%；剩余 3 道非 Top1 题目为 r03 第 2、r10 第 2、r11 第 3，检索均命中；
+- 多年度题 r23「长江电力上市以来营业收入是多少？」在 2022、2023 两个年份未在逐年检索结果中命中期望页（4/6）；原因是答案页提示词改变了当年排序，期望页排到第 3 后被更高分的全局备选页挤掉；其余三题多年度全部年份通过；
+- 多年度检索已调整为每年 Top3 候选，并在每年保底 1 条后按 rerank 分数全局选择剩余名额（总数上限仍为 8 条）；r23 保留为已知优化项，不为单题增加额外分支；
+- 运行口径与全库压测指标不可直接对比：前者按解析公司和年份过滤后衡量实际体验，后者保留为检索算法压力测试基线；
+- 全库压测与运行口径评测分开维护：压测保留 `retrieval_report_v{N}.md`，运行口径使用 `retrieval_report_runtime_v{N}.md`。
 
 ## 4. 优化结果总览
 
@@ -317,7 +347,8 @@ v3/v4 的 child-only 指标一致，v4 只改变父子回填的上下文窗口�
 
 ## 6. 后续可选优化
 
-- 扩充检索评测集到 20~30 条，覆盖更多公司、更多问题类型和困难否定/对比查询；
+- 运行口径评测集已扩充到 28 条；全库压测的 10 条清晰查询仍可继续扩充，覆盖更多问题类型和困难否定/对比查询；
+- 针对运行口径仍存在的 r23 长江电力多年度 2022、2023 年漏检问题，评估多年度问题的答案页提示策略；简称解析已补齐；
 - 评估 `dense_weight`、`bm25_weight`、`k`、`candidate_k`，或让 rerank 直接重排 `dense topN ∪ BM25 topN` 候选，解决 hybrid 丢掉单路第一名的问题；
 - Agent 拼接上下文时，对多个命中结果回填的局部父块按 `parent_id`/窗口去重，减少重复上下文；
 - 在更多模糊问法样本上评估 `QUERY_TRANSFORM_LLM_ENABLED=true` 的 LLM 改写效果，并与规则改写做对比。
@@ -329,8 +360,8 @@ v3/v4 的 child-only 指标一致，v4 只改变父子回填的上下文窗口�
 - 检索核心：`app/rag/retriever.py`、`app/rag/bm25.py`、`app/rag/hybrid.py`、`app/rag/reranker.py`、`app/rag/parent.py`、`app/rag/query_transform.py`、`app/rag/chunk_store.py`、`app/rag/chunker.py`、`app/rag/indexer.py`
 - 查询改写接入：`app/agent/nodes/retrieve.py`、`app/agent/state.py`、`app/agent/graph.py`、`app/config.py`
 - 元数据与下载：`app/data/annual_reports.py`、`app/data/disclosures.py`、`scripts/build_chunks.py`、`scripts/export_chunks.py`、`scripts/download_disclosure.py`
-- 评测与报告：`app/eval/retrieval/retrieval_set.json`、`app/eval/retrieval/runner.py`、`app/eval/retrieval/fuzzy_set.json`、`app/eval/retrieval/query_transform_eval.py`、`app/eval/retrieval/reports/retrieval_report_v1.md` ~ `app/eval/retrieval/reports/retrieval_report_v4.md`、`app/eval/retrieval/reports/retrieval_report_query_transform_v1.md`
-- 单元测试：`tests/rag/test_rag_chunk.py`、`tests/rag/test_retriever.py`、`tests/rag/test_reranker.py`、`tests/rag/test_indexer.py`、`tests/rag/test_bm25.py`、`tests/rag/test_hybrid.py`、`tests/rag/test_parent.py`、`tests/rag/test_query_transform.py`、`tests/eval/test_retrieval_runner.py`、`tests/eval/test_query_transform_eval.py`
+- 评测与报告：`app/eval/retrieval/retrieval_set.json`、`app/eval/retrieval/runner.py`、`app/eval/retrieval/runtime_set.json`、`app/eval/retrieval/runtime_runner.py`、`app/eval/retrieval/fuzzy_set.json`、`app/eval/retrieval/query_transform_eval.py`、`app/eval/retrieval/reports/retrieval_report_v1.md` ~ `app/eval/retrieval/reports/retrieval_report_v5.md`、`app/eval/retrieval/reports/retrieval_report_runtime_v1.md` ~ `retrieval_report_runtime_v4.md`、`app/eval/retrieval/reports/retrieval_report_query_transform_v1.md` ~ `retrieval_report_query_transform_v3.md`
+- 单元测试：`tests/rag/test_rag_chunk.py`、`tests/rag/test_retriever.py`、`tests/rag/test_reranker.py`、`tests/rag/test_indexer.py`、`tests/rag/test_bm25.py`、`tests/rag/test_hybrid.py`、`tests/rag/test_parent.py`、`tests/rag/test_query_transform.py`、`tests/eval/test_retrieval_runner.py`、`tests/eval/test_runtime_retrieval_runner.py`、`tests/eval/test_query_transform_eval.py`
 
 ### 复现命令
 
@@ -338,6 +369,14 @@ v3/v4 的 child-only 指标一致，v4 只改变父子回填的上下文窗口�
 
 ```bash
 python -m app.eval.retrieval.runner
+```
+
+运行口径检索评测（走真实 parse_params → retrieve 链路，会调用 DashScope embedding / rerank 并生成新的 runtime 版本报告）：
+
+```bash
+python -m app.eval.retrieval.runtime_runner
+# 用旧 10 条检索集做运行口径快速对照：
+python -m app.eval.retrieval.runtime_runner --set app/eval/retrieval/retrieval_set.json
 ```
 
 运行查询改写对比评测（模糊问法集，会调用 DashScope embedding / rerank 并生成下一个版本报告）：

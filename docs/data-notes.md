@@ -38,7 +38,7 @@ df = ak.stock_zh_a_hist_em(
 ```python
 df = ak.index_zh_daily_tx(
     symbol="sh000300",
-    start_date="20230101",
+    start_date="20200101",
     end_date="20261211",
 )
 ```
@@ -55,7 +55,7 @@ df = ak.index_zh_daily_tx(
 补录与增量命令：
 
 ```bash
-# 首次补录（本地无数据时从 20230101 开始）
+# 首次补录（本地无数据时从默认起点 20200101 开始）
 python scripts/download_index.py --index-code 000300 --end 20261211
 
 # 后续增量：自动从本地最新交易日的下一天开始，已最新则跳过
@@ -120,7 +120,7 @@ gross_profit          = 103,451,000,000
 - 财务：`latest_financial_period` + `compute_financial_start`，未显式指定起点时
   从最新报告期开始重处理；财务接口仍返回全部报告期，所以这是处理层增量，
   不是网络请求增量；
-- 全量重跑：`--financial-start 20220101`；
+- 全量重跑：`--financial-start 20200101`；
 - 增量状态写入 `logs.data_load_log`，见 [data-load-log.md](data-load-log.md)。
 
 **缺失值约定：**
@@ -154,14 +154,14 @@ gross_profit          = 103,451,000,000
 补数任务写入 `logs.data_load_log`，`task_type='backfill_stock'`、
 `stock_info_source='backfill'`。状态、失败查询和重跑方式见
 [data-load-log.md](data-load-log.md)；具体命令见
-[data-rag-operations.md](data-rag-operations.md)；定时重试、告警、死信队列属于后续扩展。
+[data-rag-operations.md](data-rag-operations.md)；定时重试、告警、死信队列当前未实现。
 
 ## Qdrant
 
 - 已使用项目 `.env` 连接 Qdrant Cloud；
 - 项目 collection：`research_lens_docs`，1024 维（DashScope `text-embedding-v4`），距离 Cosine；
 - `code` 字段建立了 keyword payload index，支持按股票代码过滤；
-- 当前 5 家公司共 1625 个 chunk 已写入；
+- 当前 20 家公司 2020~2025 年报共 41,546 个 chunk 已写入；
 - 学习阶段的测试集合已清空，不再使用；
 - 向量化、重建和校验步骤见 [data-rag-operations.md](data-rag-operations.md)。
 
@@ -233,7 +233,7 @@ python scripts/download_disclosure.py \
   --report-year 2025
 ```
 
-`--company-name`、`--report-year` 为可选参数；后续切块会要求 sidecar 包含这两个字段，建议下载年报时一并传入。
+`--company-name`、`--report-year` 为可选参数；切块要求 sidecar 包含这两个字段，建议下载年报时一并传入。
 
 规则：
 
@@ -254,5 +254,4 @@ python scripts/download_disclosure.py \
 SHA256：7068df1231922b8a2fcfd0336d9ae6550dabf7c7edc152d680089df8cc126bd2
 ```
 
-PDF 和 sidecar 都在 `data/` 下，已被 git 忽略；目前不写入 DuckDB，
-公告元数据入库留到后续任务。
+PDF 和 sidecar 都在 `data/` 下，已被 git 忽略；公告元数据保存在 PDF 同 stem 的 sidecar JSON 中，不写入 DuckDB。

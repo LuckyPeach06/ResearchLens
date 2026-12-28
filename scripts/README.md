@@ -102,7 +102,8 @@ python -m app.observe.latency summary
 |---|---|
 | `--codes` | 逗号分隔的股票代码，如 `601088,600519` |
 | `--limit` | 未指定 `--codes` 时取股票池前 N 家；`<=0` 表示全部 |
-| `--price-start` / `--financial-start` / `--end` | 行情/财务起始日期和结束日期 |
+| `--price-start` / `--financial-start` / `--end` | 行情/财务起始日期和结束日期（默认起点 20200101） |
+| `--price-full` | 忽略本地已有行情，从 `--price-start` 全量重抓（用于回补更早历史） |
 | `--db` | DuckDB 路径，默认 `data/research_lens.duckdb` |
 | `--sleep` | 每只股票请求间隔秒数 |
 | `--skip-eastmoney` | 跳过东财股票信息接口 |
@@ -112,7 +113,7 @@ python -m app.observe.latency summary
 | 参数 | 说明 |
 |---|---|
 | `--index-code` | 6 位指数代码，默认 `000300`（沪深300）；支持 `000` 开头上交所指数与 `399` 开头深交所指数 |
-| `--start` | 无本地数据或 `--full` 时的起始日期 `YYYYMMDD`，默认 `20230101` |
+| `--start` | 无本地数据或 `--full` 时的起始日期 `YYYYMMDD`，默认 `20200101` |
 | `--end` | 截止日期 `YYYYMMDD`，不传则使用今天 |
 | `--db` | DuckDB 路径，默认 `data/research_lens.duckdb` |
 | `--full` | 忽略本地已有数据，从 `--start` 全量重抓（幂等 upsert） |

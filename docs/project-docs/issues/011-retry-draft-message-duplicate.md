@@ -1,7 +1,7 @@
 # compose 重试时草稿 AIMessage 重复写入多轮消息历史
 
 - 日期：2026-12-24
-- 阶段/场景：W7 重试闭环与多轮消息历史
+- 场景：重试闭环与多轮消息历史
 - 关键词：LangGraph, add_messages, RemoveMessage, 重试, AIMessage, 草稿
 - 状态：已解决
 

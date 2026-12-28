@@ -143,7 +143,7 @@ build_chunks.py        查询巨潮年报 -> 下载 PDF -> 切块 -> data/chunks
   ↓
 index_jsonl_files()    重新 embedding -> upsert Qdrant
   ↓
-BM25                   每次检索时按 chunk JSONL 现场构建（无持久化索引）
+BM25                   首次检索时按 chunk JSONL 构建，进程级缓存复用（文件变化自动失效）
   ↓
 demo_retrieval.py / 评测 runner 验证 dense / hybrid / rerank / 父子回填
 ```
@@ -155,8 +155,11 @@ demo_retrieval.py / 评测 runner 验证 dense / hybrid / rerank / 父子回填
 常用命令：
 
 ```bash
-# 默认取股票池前 5 家
+# 默认取股票池前 5 家（完整股票池可用 --limit 0）
 python scripts/download_data.py
+
+# 20 家 2020 年至今全量（含行情历史回补）
+python scripts/download_data.py --limit 0 --price-start 20200101 --price-full --financial-start 20200101 --skip-eastmoney --sleep 0.2
 
 # 指定股票代码（逗号分隔）
 python scripts/download_data.py --codes 601088,600519,000858
@@ -172,8 +175,8 @@ python scripts/download_data.py --codes 601088 --limit 1 --sleep 0
 
 口径：
 
-- 行情首次从 `20230101` 开始，后续只补最后交易日之后的区间；
-- 财务从 `20220101` 开始，2022 年作为 2023 年同比基期；
+- 默认行情起点为 `20200101`，后续只补最后交易日之后的区间；`--price-full` 可用于已有公司回补 2020 年起的行情；
+- 财务默认从 `20200101` 开始（覆盖 2020 年以来年度与季度报告期）；
 - 单只股票失败不中断整批；
 - 每次加载都会写入 `logs.data_load_log`。
 
@@ -258,8 +261,14 @@ python scripts/download_disclosure.py \
 # 默认处理 5 家公司（代码用空格分隔）
 python scripts/build_chunks.py
 
-# 指定公司和年度
+# 指定公司和年度（示例：20 家股票池 2020~2025 年需按年度循环）
 python scripts/build_chunks.py --codes 601088 600519 --year 2025
+
+# 20 家 × 2020~2025 年报批量生成（Bash 示例）
+CODES="600519 000858 600887 300750 601012 002594 600276 000333 000651 600900 601600 600028 601857 002415 600050 601088 600309 002475 688981 000725"
+for year in 2020 2021 2022 2023 2024 2025; do
+  python scripts/build_chunks.py --codes $CODES --year $year
+done
 ```
 
 主要参数见 [scripts/README.md](../scripts/README.md)。
@@ -313,17 +322,17 @@ print('validated chunks:', total)
 "
 ```
 
-当前 5 家公司共 1625 个 chunk，预期全部通过。
+当前 20 家公司 2020~2025 年报共 41,546 个 chunk（120 个 JSONL），预期全部通过。
 
 ## 6. RAG 索引操作
 
 ### 6.1 BM25 索引
 
-BM25 没有单独的持久化索引文件：
+BM25 没有单独的持久化索引文件，但使用进程级缓存：
 
-- `app/rag/bm25.py` 的 `load_bm25_index()` 每次调用会读取 `data/chunks/*.jsonl`，用 `index_text` 分词并构建 `BM25Okapi`；
-- 修改 chunk JSONL 或 `finance_dict.txt` / `stopwords.txt` 后，不需要单独的“重建 BM25”脚本，下一次 BM25 / hybrid / rerank 检索会自动使用新数据；
-- 分词使用 `app/rag/finance_dict.txt` 和 `app/rag/stopwords.txt`。
+- `app/rag/bm25.py` 的 `load_bm25_index()` 首次调用读取 `data/chunks/*.jsonl`，用 `index_text` 分词并构建 `BM25Okapi`，之后相同文件集合（路径、mtime、大小）和参数在进程内复用缓存；文件变化会自动失效重建；
+- 修改 chunk JSONL 或 `finance_dict.txt` / `stopwords.txt` 后，不需要单独的“重建 BM25”脚本，下一次 BM25 / hybrid / rerank 检索会重建并使用新数据；
+- 分词使用 `app/rag/finance_dict.txt` 和 `app/rag/stopwords.txt`；需要手动清缓存时可调用 `clear_bm25_cache()`。
 
 离线验证 BM25：
 
@@ -343,7 +352,7 @@ for item in index.search('商品煤产量', top_k=3):
 
 - `.env` 已配置 `EMBED_API_KEY`、`EMBED_BASE_URL`、`QDRANT_URL`、`QDRANT_API_KEY`；
 - `data/chunks/*.jsonl` 已通过上节校验；
-- DashScope 账户有足够额度（全量 1625 chunk 约 0.5 元量级）。
+- DashScope 账户有足够额度（当前 41,546 chunks 全量 embedding 成本以实际账单为准，建议先小批量验证配置）。
 
 执行：
 
@@ -458,7 +467,27 @@ python -m app.eval.retrieval.runner
 - 调用 dense、BM25、hybrid、rerank 对 10 条查询评测；
 - 计算 Top1、Top3、MRR、Hit@5 和父子回填覆盖指标；
 - 每次运行生成新的版本化报告 `app/eval/retrieval/reports/retrieval_report_vN.md`，不覆盖历史版本；
+- 报告说明中的语料规模由实际 `data/chunks/*.jsonl` 动态统计；该口径为 `code=None`、`year=None` 的全库开放检索压力测试，不代表 Agent 实际运行效果；
 - 各版本优化内容、指标对比和结论见 [rag-optimization.md](rag-optimization.md)。
+
+运行口径检索评测（按 Agent 实际链路）：
+
+评测集 `app/eval/retrieval/runtime_set.json`（28 条查询，覆盖 20 家公司、2020~2025 年、单公司显式年份/默认最新年报、多年度趋势、模糊问法与多公司对比）。
+
+运行：
+
+```bash
+python -m app.eval.retrieval.runtime_runner
+# 用旧 10 条检索集做运行口径快速对照：
+python -m app.eval.retrieval.runtime_runner --set app/eval/retrieval/retrieval_set.json
+```
+
+行为：
+
+- 走真实 `parse_params → retrieve` 链路，使用实际解析出的公司代码与年份检索，不注入金标代码/年份；
+- 统计解析正确率、单公司单年 Top1/Top3/MRR@5、多年度逐年覆盖率、多公司覆盖率与总体通过率；
+- 每次运行生成新的版本化报告 `app/eval/retrieval/reports/retrieval_report_runtime_vN.md`，不覆盖历史版本；
+- 口径说明、当前结果和失败观察见 [rag-optimization.md](rag-optimization.md) 3.6。
 
 查询改写对比评测（模糊问法集）：
 
@@ -541,9 +570,9 @@ for item in backfill_results(results, parent_map):
 
 ### 8.5 修改评测集
 
-- 修改 `app/eval/retrieval/retrieval_set.json`；
-- 运行 `python -m app.eval.retrieval.runner` 生成新版本报告；
-- 评测报告默认 `code=None` 全库检索。
+- 修改 `app/eval/retrieval/retrieval_set.json`（全库压测）或 `app/eval/retrieval/runtime_set.json`（运行口径）；
+- 分别运行 `python -m app.eval.retrieval.runner` 或 `python -m app.eval.retrieval.runtime_runner` 生成新版本报告；
+- 全库压测默认 `code=None`、`year=None`；运行口径按 `parse_params` 解析出的公司/年份过滤。
 
 ## 9. 常见问题排查
 
@@ -583,4 +612,5 @@ python scripts/demo/demo_retrieval.py --top-k 5
 
 # 6. 完整检索评测（生成新的版本报告）
 python -m app.eval.retrieval.runner
+python -m app.eval.retrieval.runtime_runner
 ```

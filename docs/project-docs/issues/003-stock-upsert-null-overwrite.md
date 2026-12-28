@@ -1,7 +1,7 @@
 # stock upsert 用 NULL 覆盖已有字段
 
 - 日期：2026-12-12
-- 阶段/场景：数据层全量重建、`--skip-eastmoney` 批量加载
+- 场景：数据层全量重建、`--skip-eastmoney` 批量加载
 - 关键词：upsert, NULL, COALESCE, stock, list_date, total_shares
 - 状态：已解决
 

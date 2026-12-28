@@ -1,4 +1,4 @@
-# 跨会话长期记忆（EXT-005）
+# 跨会话长期记忆
 
 本文说明 ResearchLens 的跨会话长期记忆：保存什么、存在哪里、如何写入与
 注入 Prompt、有哪些安全边界，以及对应的配置项、管理接口与测试。
@@ -9,7 +9,7 @@
 - 存储：[`app/storage/memory_store.py`](../app/storage/memory_store.py)、[`app/storage/app_db.py`](../app/storage/app_db.py)
 - 图状态与路由：[`app/agent/state.py`](../app/agent/state.py)、[`app/agent/graph.py`](../app/agent/graph.py)、[`app/agent/nodes/direct_reply.py`](../app/agent/nodes/direct_reply.py)
 - `/chat` 接入：[`app/api/chat.py`](../app/api/chat.py)
-- Prompt 模板：[`app/agent/prompts/compose.py`](../app/agent/prompts/compose.py)（`compose:v9`）
+- Prompt 模板：[`app/agent/prompts/compose.py`](../app/agent/prompts/compose.py)（当前默认 `compose:v11`；长期记忆变量自 v9 引入）
 - 管理接口：[`app/api/memory.py`](../app/api/memory.py)、[`docs/api.md`](api.md)
 - 测试：[`tests/storage/test_memory_store.py`](../tests/storage/test_memory_store.py)、[`tests/agent/test_long_term_memory.py`](../tests/agent/test_long_term_memory.py)、[`tests/test_memory_api.py`](../tests/test_memory_api.py)、[`tests/test_chat.py`](../tests/test_chat.py)
 

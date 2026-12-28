@@ -1,7 +1,7 @@
 # verify 数字回查把 doc_id 与量词片段误判为无依据数字
 
 - 日期：2026-12-24
-- 阶段/场景：W7 verify 与 compose 真实链路联调
+- 场景：verify 与 compose 真实链路联调
 - 关键词：verify, 数字回查, doc_id, 个百分点, 屏蔽规则, 误报
 - 状态：已解决
 

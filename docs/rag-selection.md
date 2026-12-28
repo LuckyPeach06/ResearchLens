@@ -17,7 +17,7 @@
 
 暂不启用：
 
-- Query Transformation：当前主链路已完成首轮评测，后续扩充模糊/多跳问题评测集后再评估；
+- Query Transformation：已实现规则改写（公司全称/年份补全、口语术语扩展、子查询拆解）、可选 LLM 改写防漂移、进程内缓存，并完成模糊问法对比评测；更大规模评测集仍可继续扩充；
 - Semantic Chunking、Knowledge Graph、Self-RAG、CRAG、Feedback Loop 等更重的方案。
 
 一句话：
@@ -28,7 +28,7 @@
 
 - 5–30 家 A 股公司，每家约 3 年年报；
 - 单份年报约 300 页，当前 601088 年报 310 页、约 409 个 chunk；
-- 语料规模小，当前 5 家公司共 1625 个 chunk，不是百万级文档；
+- 语料规模较小，当前 20 家公司 2020~2025 年报共 41,546 个 chunk，不是百万级文档；
 - 需要页码引用，回答必须能回溯到原文；
 - 项目目标：可解释、可复现、可演示，不追求过度工程；
 - 已有技术栈：pdfplumber、DuckDB、Qdrant、BM25、LangGraph、DeepSeek、DashScope embedding / rerank。
@@ -47,7 +47,7 @@
 | 引用 | `doc_id + code + page + chunk_index` | 每个 chunk 可回溯到原文页码 |
 | 校验 | verify 数字/引用 | 防止编造数字和无效引用（已实现：verify 节点数字回查 + 引用校验） |
 | 父子回填 | 章节内局部父块窗口 | 以命中 child 为锚点，最多 2 页 / 2000 字符，避免整节回填过长 |
-| 查询改写 | 暂不实现 | 先用原问题跑评测；后续针对模糊/多跳问题再评估 |
+| 查询改写 | 已实现 | 规则补全/术语扩展/子查询拆解/可选 LLM/缓存；见 rag-optimization.md 3.5 |
 
 ### 3.1 切块策略
 
@@ -121,7 +121,7 @@ chunk.index_text
 | 4 | Context Enriched | 备选 | 邻居扩展成本低；当前局部父块窗口已覆盖该思路 |
 | 5 | Chunk Header | 采用 | 成本最低、收益直接；和公司名、代码、年份、`section` 元数据天然匹配 |
 | 6 | Document Augmentation | 暂不用 | 每个 chunk 生成问题，LLM 成本高、索引膨胀 |
-| 7 | Query Transformation | 评测后再用 | 对口语化问题有效；需要缓存和模糊问题评测集，等后续评估 |
+| 7 | Query Transformation | 已实现 | 对口语化/简称/多主题问题有效，已配缓存与模糊问法对比评测 |
 | 8 | Rerank | 采用 | 企业落地高性价比；初筛后精排，直接提升 TopK |
 | 9 | Sentence Window | 暂不用 | 和 #3/#4 重叠，当前不需要多套上下文扩展 |
 | 10 | Context Compression | 暂不用 | 多一次 LLM 调用；财务数字有被压缩丢失的风险 |
@@ -142,7 +142,7 @@ chunk.index_text
 - 更多评测维度；
 - 更难解释的失败原因。
 
-当前阶段优先保证：
+当前实现优先保证：
 
 1. 检索能返回正确页码；
 2. 回答能引用原文；
@@ -168,8 +168,8 @@ chunk.index_text
 - 检索集：10 条 query + 期望 `doc/page`；
 - 指标：Top1、Top3、MRR、Hit@5；父子回填另有父块覆盖口径；
 - 对比：dense / BM25 / hybrid / rerank / 父子回填；
-- 评测报告：`app/eval/retrieval/reports/retrieval_report_vN.md`（按版本增量生成，不覆盖历史版本）；
-- Query Transformation 后续单独对比“改写前/改写后”；
+- 评测报告：全库压测 `app/eval/retrieval/reports/retrieval_report_vN.md`、运行口径 `app/eval/retrieval/reports/retrieval_report_runtime_vN.md`（按版本增量生成，不覆盖历史版本）；
+- Query Transformation 已对比“改写前/改写后/多查询合并”，结果见 rag-optimization.md 3.5 与 retrieval reports；
 - 详细评测口径和当前结论见 [rag-optimization.md](rag-optimization.md)，操作步骤见 [data-rag-operations.md](data-rag-operations.md)。
 
 ## 8. 已知风险

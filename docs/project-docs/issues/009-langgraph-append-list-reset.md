@@ -1,7 +1,7 @@
 # LangGraph append_list 字段返回空列表无法清空旧值
 
 - 日期：2026-12-23
-- 阶段/场景：W6/W7 编排层 checkpointer 多轮记忆
+- 场景：编排层 checkpointer 多轮记忆
 - 关键词：LangGraph, append_list, Overwrite, reducer, 多轮状态
 - 状态：已解决
 

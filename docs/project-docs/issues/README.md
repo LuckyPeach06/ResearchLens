@@ -24,6 +24,8 @@
 | [010](010-verify-number-false-positive.md) | verify 数字回查把 doc_id 与量词片段误判为无依据数字 | verify, 数字回查, doc_id, 百分点, 屏蔽规则 | 已解决 |
 | [011](011-retry-draft-message-duplicate.md) | compose 重试时草稿 AIMessage 重复写入多轮消息历史 | LangGraph, RemoveMessage, 重试, AIMessage, 草稿 | 已解决 |
 | [012](012-verify-table-number-false-positive.md) | verify 数字回查未识别年报表格单位、跨行“个百分点”与括号负数导致误报 | verify, 数字回查, 表头单位, 个百分点, 括号负数, 派生数字 | 已解决 |
+| [013](013-retrieval-eval-drop-after-corpus-expansion.md) | 检索评测语料扩充后指标下降：全库检索对年份区分能力不足 | 检索评测, 语料扩充, 多年度, 年份区分, 全库检索, BM25, dense, hybrid, rerank, MRR | 已确认 |
+| [014](014-multi-year-retrieval-changjiang-power-miss.md) | 多年度检索 r23：长江电力 2022、2023 年营业收入期望页漏检 | 多年度检索, r23, 长江电力, MULTI_YEAR_TOP_K, MAX_MULTI_YEAR_DOCS, 查询改写, rerank, 已知限制 | 已确认 |
 
 > `000-template.md` 为模板，不列入索引。
 
