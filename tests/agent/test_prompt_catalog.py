@@ -26,6 +26,7 @@ from app.agent.prompts import (
     COMPOSE_V8,
     COMPOSE_V9,
     COMPOSE_V10,
+    COMPOSE_V11,
     MEMORY_SUMMARY_V1,
     ROUTER_V1,
     ROUTER_V2,
@@ -54,7 +55,7 @@ def _response(content: str, usage: dict | None = None) -> LLMResponse:
 # ---------------------------------------------------------------------------
 
 def test_default_registry_contains_builtin_templates():
-    """默认注册表装配 router（v1/v2）、compose（v1~v10）与 memory_summary 模板。"""
+    """默认注册表装配 router（v1/v2）、compose（v1~v11）与 memory_summary 模板。"""
     assert list_prompt_names() == ("router", "compose", "memory_summary")
     assert list_prompt_versions("router") == ("v1", "v2")
     assert list_prompt_versions("compose") == (
@@ -68,14 +69,15 @@ def test_default_registry_contains_builtin_templates():
         "v8",
         "v9",
         "v10",
+        "v11",
     )
     assert list_prompt_versions("memory_summary") == ("v1",)
     assert default_registry.default_version("router") == "v2"
-    assert default_registry.default_version("compose") == "v10"
+    assert default_registry.default_version("compose") == "v11"
     assert default_registry.default_version("memory_summary") == "v1"
     assert get_template("router") is ROUTER_V2
     assert get_template("router", "v1") is ROUTER_V1
-    assert get_template("compose") is COMPOSE_V10
+    assert get_template("compose") is COMPOSE_V11
     assert get_template("compose", "v1") is COMPOSE_V1
     assert get_template("compose", "v2") is COMPOSE_V2
     assert get_template("compose", "v3") is COMPOSE_V3
@@ -86,6 +88,7 @@ def test_default_registry_contains_builtin_templates():
     assert get_template("compose", "v8") is COMPOSE_V8
     assert get_template("compose", "v9") is COMPOSE_V9
     assert get_template("compose", "v10") is COMPOSE_V10
+    assert get_template("compose", "v11") is COMPOSE_V11
     assert get_template("memory_summary") is MEMORY_SUMMARY_V1
 
 
@@ -386,8 +389,20 @@ def test_compose_v10_template_adds_series_trend_rules():
     assert "+   - 工具结果为 calc_metrics_series 时" in diff
 
 
+def test_compose_v11_template_adds_precise_number_rule():
+    """compose:v11 保持 v10 变量与规则，增加禁止近似阈值/口语化约数约束。"""
+    assert COMPOSE_V11.variables == COMPOSE_V10.variables
+    assert "不得使用未在工具结果或公告原文中出现的近似阈值/区间或口语化约数" in COMPOSE_V11.template
+    assert "如“ROE 处于 20% 以上”“约三成”" in COMPOSE_V11.template
+    assert "需要概括时先给出工具精确值，再补充定性描述" in COMPOSE_V11.template
+    assert "工具结果为 calc_metrics_series 时" in COMPOSE_V11.template
+    diff = diff_prompt("compose", "v10", "v11")
+    assert diff.startswith("--- compose:v10\n+++ compose:v11\n")
+    assert "+   - 不得使用未在工具结果或公告原文中出现的近似阈值" in diff
+
+
 def test_compose_prompt_renders_all_variables():
-    """通过默认注册表渲染 compose v10 Prompt，替换全部七个变量。"""
+    """通过默认注册表渲染 compose v11 Prompt，替换全部七个变量。"""
     prompt = render_prompt(
         "compose",
         question="中国神华 ROE 多少？",

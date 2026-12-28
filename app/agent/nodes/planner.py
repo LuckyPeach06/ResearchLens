@@ -5,7 +5,7 @@ Planner 接收 router 写入的 ``intent``，输出结构化计划 ``plan``：
 工具名和选择理由。计划使用工具层真实存在的函数名，避免后续 act 节点
 按名称分发时找不到工具。
 
-当前阶段使用“意图 → 计划”的确定性映射，方便测试和解释；其中
+当前实现使用“意图 → 计划”的确定性映射，方便测试和解释；其中
 ``backtest`` 意图会根据问题是否含回测执行词、是否点名单家公司，动态
 选择 ``run_factor_backtest``、``calc_factors`` 或 ``calc_factor_panel``；
 非选股/回测类意图若识别为多年度趋势问题，则动态规划为
@@ -160,14 +160,9 @@ _INTENT_PLANS: dict[str, tuple[PlanStep, ...]] = {
             "按用户给出的财务/估值条件筛选股票",
         ),
         _step(
-            "retrieve",
-            "search_disclosures",
-            "为入选股票补充公告/年报证据（如有需要）",
-        ),
-        _step(
             "compose",
             None,
-            "整理筛选结果、引用和风险提示",
+            "整理筛选结果、关键指标与条件说明",
         ),
     ),
     "backtest": (
@@ -200,6 +195,7 @@ def _mentions_single_company(question: str) -> bool:
         未提到公司或提到多家公司时返回 False。
     """
     matched_codes: set[str] = set()
+    # 先识别股票池内的 6 位代码，再按公司全称补充；统一用集合去重。
     for match in _STOCK_CODE_RE.finditer(question):
         code = match.group(1)
         if code in _POOL_CODES:
@@ -232,6 +228,7 @@ def _build_backtest_plan(state: ResearchState) -> list[PlanStep]:
     )
     lowered = question.lower()
 
+    # 空问题或带“回测/夏普/最大回撤”等执行词时，执行完整回测。
     if not question or any(
         keyword in lowered for keyword in _BACKTEST_EXECUTION_KEYWORDS
     ):
@@ -248,6 +245,7 @@ def _build_backtest_plan(state: ResearchState) -> list[PlanStep]:
             ),
         ]
 
+    # 没有执行词时按公司范围分流：单公司查因子，多公司/未知查因子面板。
     if _mentions_single_company(question):
         return [
             _step(
@@ -329,6 +327,7 @@ def _clone_plan(intent: str) -> list[PlanStep]:
             "tool": item["tool"],
             "reason": item["reason"],
         }
+        # 复制可选的 args，避免后续节点填充参数时污染模块级计划常量。
         args = item.get("args")
         if args is not None:
             step["args"] = deepcopy(args)
@@ -367,10 +366,12 @@ def plan(state: ResearchState) -> dict[str, Any]:
     )
     if intent not in _INTENT_PLANS:
         intent = DEFAULT_INTENT
+    # 回测意图需要按是否点名单公司/是否执行回测动态选工具。
     if intent == "backtest":
         return {"plan": _build_backtest_plan(state)}
     raw_question = state.get("question")
     question = raw_question.strip() if isinstance(raw_question, str) else ""
+    # 趋势问题改走 retrieve → calc_metrics_series → compose；其余走固定计划。
     if question and is_trend_question(question, intent):
         return {"plan": _build_trend_plan()}
     return {"plan": _clone_plan(intent)}

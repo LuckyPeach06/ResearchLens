@@ -102,6 +102,22 @@ def test_masks_year_ranges_without_extracting_start_year(text):
         assert claims == []
 
 
+def test_masks_markdown_table_year_cells():
+    """Markdown 表格中的 | 2020 | 年份单元格不得被当作数字。"""
+    text = (
+        "| 年度 | ROE |\n"
+        "|---|---:|\n"
+        "| 2020 | 1.40% |\n"
+        "| 2021 | 9.52% |\n"
+        "| 2025 | 16.92% |\n"
+        "2020：起始值，2021: 次年起"
+    )
+
+    claims = _extract_raw_claims(text)
+
+    assert [claim["raw"] for claim in claims] == ["1.40%", "9.52%", "16.92%"]
+
+
 def test_masks_citation_markers_and_stock_codes():
     """引用编号和独立 6 位股票代码不被提取。"""
     text = "参见 [1][2] 与 [1,2]，股票代码 601088、000725 的数据。"

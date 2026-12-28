@@ -21,7 +21,7 @@ EXPECTED_TOOLS_BY_INTENT = {
     "fact": {"search_disclosures", "get_financials", "calc_metrics"},
     "compare": {"search_disclosures", "get_financials", "calc_metrics"},
     "analyze": {"search_disclosures", "get_financials", "calc_metrics"},
-    "screen": {"screen_stocks", "search_disclosures"},
+    "screen": {"screen_stocks"},
     "backtest": {"run_factor_backtest"},
 }
 
