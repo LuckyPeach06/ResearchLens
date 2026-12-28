@@ -1,0 +1,1944 @@
+{
+  "gold_set": "app/eval/e2e/gold_set.json",
+  "results_file": "app/eval/e2e/results/e2e_results_v11.json",
+  "created_at": "2026-12-27T11:09:51+00:00",
+  "judge": {
+    "prompt_name": "judge",
+    "prompt_version": "v1",
+    "temperature": 0.0,
+    "rubric": {
+      "dimensions": [
+        "correctness",
+        "completeness",
+        "citation"
+      ],
+      "weights": {
+        "correctness": 0.5,
+        "completeness": 0.3,
+        "citation": 0.2
+      },
+      "max_score": 5,
+      "total_scale": 100
+    }
+  },
+  "summary": {
+    "total": 40,
+    "judged": 40,
+    "skipped": 0,
+    "failed": 0,
+    "average_scores": {
+      "correctness": 4.78,
+      "completeness": 4.72,
+      "citation": 4.62,
+      "weighted_total": 94.6
+    },
+    "total_tokens": 130401,
+    "total_elapsed_ms": 160887.922
+  },
+  "records": [
+    {
+      "id": "e01",
+      "category": "诊股",
+      "question": "分析中国神华 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB）。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "核心结论与关键数字均与金标一致：ROE 10.32%、毛利率35.08%、营业收入2,949.16亿元及同比-13.21%、归母净利润528.49亿元及同比-5.30%、PE约15.23倍、PB约1.57倍；并正确指出营收和净利润同比承压。不同公告口径与工具口径的区分不影响核心结论。",
+        "completeness": "覆盖了题目要求的盈利能力、成长性和估值全部指标，并给出ROE、毛利率、营收及净利润同比、PE、PB，同时说明计算口径及公告口径差异，关键要点完整。",
+        "citation": "引用必需且答案使用了[n]标记；引用列表与工具结果一致，包含金标参考的第9、299、303页，且标注内容与公告数据及结论对应。自动检查未发现越界或伪造，hard_zero为false。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          5,
+          6,
+          4,
+          1,
+          2,
+          3,
+          7,
+          8
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225064293",
+            "page": 9
+          },
+          {
+            "doc_id": "1225064293",
+            "page": 299
+          },
+          {
+            "doc_id": "1225064293",
+            "page": 303
+          }
+        ],
+        "reference_overlap_count": 3,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 3165,
+        "completion_tokens": 669,
+        "total_tokens": 3834
+      },
+      "elapsed_ms": 3665.09,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"核心结论与关键数字均与金标一致：ROE 10.32%、毛利率35.08%、营业收入2,949.16亿元及同比-13.21%、归母净利润528.49亿元及同比-5.30%、PE约15.23倍、PB约1.57倍；并正确指出营收和净利润同比承压。不同公告口径与工具口径的区分不影响核心结论。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"覆盖了题目要求的盈利能力、成长性和估值全部指标，并给出ROE、毛利率、营收及净利润同比、PE、PB，同时说明计算口径及公告口径差异，关键要点完整。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"引用必需且答案使用了[n]标记；引用列表与工具结果一致，包含金标参考的第9、299、303页，且标注内容与公告数据及结论对应。自动检查未发现越界或伪造，hard_zero为false。\"}\n}"
+    },
+    {
+      "id": "e02",
+      "category": "诊股",
+      "question": "分析隆基绿能 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB），并说明其盈亏情况。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案准确给出了隆基绿能2025年ROE -11.83%、毛利率0.81%、营业收入703.47亿元及同比下降14.82%、归母净利润-64.20亿元、净利润同比-25.29%、PE不可用、PB约2.54倍，并明确说明公司处于亏损状态，关键结论和数字均与金标一致。",
+        "completeness": "完整覆盖了盈利能力、成长性、估值和盈亏情况等全部要求，并说明了负基期下净利润同比口径的经济含义有限、PE因亏损不可用、ROE工具口径与公告口径等必要限制，结论清晰。",
+        "citation": "citation_required为false，不强制引用；答案仍给出了有效且未越界的公告引用，[1][2][7]与营收、毛利率及行业影响等内容对应，引用列表来源真实且与结果引用一致，未发现伪造或完全无关引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          7,
+          2,
+          1,
+          3,
+          4,
+          5,
+          6,
+          8
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2768,
+        "completion_tokens": 1174,
+        "total_tokens": 3942
+      },
+      "elapsed_ms": 5558.91,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"答案准确给出了隆基绿能2025年ROE -11.83%、毛利率0.81%、营业收入703.47亿元及同比下降14.82%、归母净利润-64.20亿元、净利润同比-25.29%、PE不可用、PB约2.54倍，并明确说明公司处于亏损状态，关键结论和数字均与金标一致。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"完整覆盖了盈利能力、成长性、估值和盈亏情况等全部要求，并说明了负基期下净利润同比口径的经济含义有限、PE因亏损不可用、ROE工具口径与公告口径等必要限制，结论清晰。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"citation_required为false，不强制引用；答案仍给出了有效且未越界的公告引用，[1][2][7]与营收、毛利率及行业影响等内容对应，引用列表来源真实且与结果引用一致，未发现伪造或完全无关引用。\"}\n}"
+    },
+    {
+      "id": "e03",
+      "category": "诊股",
+      "question": "分析宁德时代 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB）。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 4,
+        "completeness": 4,
+        "citation": 4,
+        "weighted_total": 80.0
+      },
+      "reasons": {
+        "correctness": "ROE、毛利率、营收及同比、归母净利润及同比、PE、PB等关键数字均与金标一致，盈利能力和成长性较强的判断也正确；但对估值相对高低的结论未作判断，与金标“估值处于相对不低水平”的结论不完全一致，属于轻微结论遗漏。",
+        "completeness": "覆盖了题目要求的六类指标及必要口径说明，也说明了ROE口径差异和估值测算参数；主要缺少对估值相对水平的明确判断，仅说明无法判断相对高低。",
+        "citation": "引用标记有效且未越界，引用列表真实覆盖年报多个相关页面，与金标参考中的第25页、第30页有对应；但未覆盖金标中的第14页，且部分引用与具体结论的对应关系不够集中。工具计算指标未逐项引用不构成重大扣分。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          2,
+          6,
+          5,
+          1,
+          3,
+          4,
+          7,
+          8
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225002214",
+            "page": 25
+          },
+          {
+            "doc_id": "1225002214",
+            "page": 30
+          }
+        ],
+        "reference_overlap_count": 2,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2814,
+        "completion_tokens": 1773,
+        "total_tokens": 4587
+      },
+      "elapsed_ms": 8877.285,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 4,\n    \"reason\": \"ROE、毛利率、营收及同比、归母净利润及同比、PE、PB等关键数字均与金标一致，盈利能力和成长性较强的判断也正确；但对估值相对高低的结论未作判断，与金标“估值处于相对不低水平”的结论不完全一致，属于轻微结论遗漏。\"\n  },\n  \"completeness\": {\n    \"score\": 4,\n    \"reason\": \"覆盖了题目要求的六类指标及必要口径说明，也说明了ROE口径差异和估值测算参数；主要缺少对估值相对水平的明确判断，仅说明无法判断相对高低。\"\n  },\n  \"citation\": {\n    \"score\": 4,\n    \"reason\": \"引用标记有效且未越界，引用列表真实覆盖年报多个相关页面，与金标参考中的第25页、第30页有对应；但未覆盖金标中的第14页，且部分引用与具体结论的对应关系不够集中。工具计算指标未逐项引用不构成重大扣分。\"\n  }\n}"
+    },
+    {
+      "id": "e04",
+      "category": "诊股",
+      "question": "分析长江电力 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB）。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 4,
+        "citation": 4,
+        "weighted_total": 90.0
+      },
+      "reasons": {
+        "correctness": "答案给出的 ROE 15.59%、毛利率 61.67%、营收同比 2.07%、归母净利润约 345.03 亿元及同比 6.17%、PE 约 19.28 倍、PB 约 3.01 倍均与金标一致，关键数字准确；对公告口径加权平均 ROE 与工具口径差异的补充说明未影响核心结论。",
+        "completeness": "覆盖 ROE、毛利率、营收同比、净利润同比、PE、PB 等全部必需指标，并说明了主要计算口径及估值判断限制；但未明确归纳出“盈利能力稳定、毛利率较高、成长性温和”的总体结论，属于少量次要要点缺失。",
+        "citation": "正文使用了有效且未越界的 [n] 引用，营收及净利润增速、公告 ROE、分行业毛利率等公告事实均有对应来源，引用来源均来自长江电力 2025 年年度报告；但引用覆盖与金标参考仅部分重合，且存在未在正文实际使用的参考条目 [1]，标注精炼度略不足。自动检查 hard_zero 为 false。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          4,
+          5,
+          3,
+          2,
+          1
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225262036",
+            "page": 7
+          },
+          {
+            "doc_id": "1225262036",
+            "page": 12
+          }
+        ],
+        "reference_overlap_count": 2,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2510,
+        "completion_tokens": 1056,
+        "total_tokens": 3566
+      },
+      "elapsed_ms": 4969.417,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案给出的 ROE 15.59%、毛利率 61.67%、营收同比 2.07%、归母净利润约 345.03 亿元及同比 6.17%、PE 约 19.28 倍、PB 约 3.01 倍均与金标一致，关键数字准确；对公告口径加权平均 ROE 与工具口径差异的补充说明未影响核心结论。\"\n  },\n  \"completeness\": {\n    \"score\": 4,\n    \"reason\": \"覆盖 ROE、毛利率、营收同比、净利润同比、PE、PB 等全部必需指标，并说明了主要计算口径及估值判断限制；但未明确归纳出“盈利能力稳定、毛利率较高、成长性温和”的总体结论，属于少量次要要点缺失。\"\n  },\n  \"citation\": {\n    \"score\": 4,\n    \"reason\": \"正文使用了有效且未越界的 [n] 引用，营收及净利润增速、公告 ROE、分行业毛利率等公告事实均有对应来源，引用来源均来自长江电力 2025 年年度报告；但引用覆盖与金标参考仅部分重合，且存在未在正文实际使用的参考条目 [1]，标注精炼度略不足。自动检查 hard_zero 为 false。\"\n  }\n}"
+    },
+    {
+      "id": "e05",
+      "category": "诊股",
+      "question": "分析中芯国际 2025 年的盈利能力、成长性与估值（ROE、毛利率、营收同比、净利润同比、PE、PB）。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 4,
+        "weighted_total": 96.0
+      },
+      "reasons": {
+        "correctness": "答案给出的 ROE 3.34%、毛利率 21.62%、营业收入 67,323,192 千元、归母净利润 5,040,734 千元、营收同比 16.49%、净利润同比 36.29%、PE 5.532 倍、PB 0.1849 倍均与金标关键数字一致；对 ROE 偏低、毛利率同比改善、营收和利润增速较高等结论也表述准确，并正确区分了工具口径与公告口径。",
+        "completeness": "完整覆盖 ROE、毛利率、营业收入及同比、归母净利润及同比、PE、PB 等全部关键指标，并说明 ROE、毛利率等口径差异，以及缺少同业和历史估值对比的限制，主要结论与必要口径较齐全。",
+        "citation": "正文对公告披露的 ROE、毛利率、营业收入、归母净利润及经营数据使用了有效的 [n] 引用，引用列表均来自给定结果且无越界或伪造；工具直接计算指标未逐项标注公告引用符合口径。部分参考列表条目未在正文结论中实际使用，整体引用覆盖和对应性略有不足。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          1,
+          2,
+          4,
+          7,
+          3,
+          5,
+          6
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225037057",
+            "page": 6
+          },
+          {
+            "doc_id": "1225037057",
+            "page": 8
+          },
+          {
+            "doc_id": "1225037057",
+            "page": 9
+          }
+        ],
+        "reference_overlap_count": 3,
+        "result_citation_count": 7,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 3059,
+        "completion_tokens": 1629,
+        "total_tokens": 4688
+      },
+      "elapsed_ms": 7556.575,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案给出的 ROE 3.34%、毛利率 21.62%、营业收入 67,323,192 千元、归母净利润 5,040,734 千元、营收同比 16.49%、净利润同比 36.29%、PE 5.532 倍、PB 0.1849 倍均与金标关键数字一致；对 ROE 偏低、毛利率同比改善、营收和利润增速较高等结论也表述准确，并正确区分了工具口径与公告口径。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"完整覆盖 ROE、毛利率、营业收入及同比、归母净利润及同比、PE、PB 等全部关键指标，并说明 ROE、毛利率等口径差异，以及缺少同业和历史估值对比的限制，主要结论与必要口径较齐全。\"\n  },\n  \"citation\": {\n    \"score\": 4,\n    \"reason\": \"正文对公告披露的 ROE、毛利率、营业收入、归母净利润及经营数据使用了有效的 [n] 引用，引用列表均来自给定结果且无越界或伪造；工具直接计算指标未逐项标注公告引用符合口径。部分参考列表条目未在正文结论中实际使用，整体引用覆盖和对应性略有不足。\"\n  }\n}"
+    },
+    {
+      "id": "e06",
+      "category": "选股",
+      "question": "找出 2025 年 ROE 大于 15% 的股票",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案列出的9只股票、公司名称、股票代码及ROE数值均与金标参考一致，且明确采用2025-12-31口径，核心结论与关键数字全部正确。",
+        "completeness": "完整覆盖金标要求的全部9只股票及其代码、名称和ROE，并明确给出报告期口径与‘大于15%’条件，无关键要点遗漏。",
+        "citation": "citation_required为false，答案未给出引用不扣分；引用列表为空，无伪造、越界或无关引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [],
+        "out_of_range_indices": [],
+        "valid_marker_present": false,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 0,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2048,
+        "completion_tokens": 259,
+        "total_tokens": 2307
+      },
+      "elapsed_ms": 1350.198,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案列出的9只股票、公司名称、股票代码及ROE数值均与金标参考一致，且明确采用2025-12-31口径，核心结论与关键数字全部正确。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"完整覆盖金标要求的全部9只股票及其代码、名称和ROE，并明确给出报告期口径与‘大于15%’条件，无关键要点遗漏。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required为false，答案未给出引用不扣分；引用列表为空，无伪造、越界或无关引用。\"\n  }\n}"
+    },
+    {
+      "id": "e07",
+      "category": "选股",
+      "question": "找出 2025 年毛利率大于 30% 且 PE 小于 30 的股票",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案列出的 5 只股票、股票代码、2025-12-31 口径毛利率及 PE 数值均与金标参考完全一致，且结论准确。",
+        "completeness": "完整覆盖全部命中的股票及其关键指标，并明确说明同时满足 2025 年毛利率大于 30% 且 PE 小于 30，口径清晰。",
+        "citation": "citation_required 为 false，答案未提供引用，不存在伪造、越界或无关引用，符合引用要求。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [],
+        "out_of_range_indices": [],
+        "valid_marker_present": false,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 0,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2040,
+        "completion_tokens": 209,
+        "total_tokens": 2249
+      },
+      "elapsed_ms": 1131.817,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"答案列出的 5 只股票、股票代码、2025-12-31 口径毛利率及 PE 数值均与金标参考完全一致，且结论准确。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"完整覆盖全部命中的股票及其关键指标，并明确说明同时满足 2025 年毛利率大于 30% 且 PE 小于 30，口径清晰。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"citation_required 为 false，答案未提供引用，不存在伪造、越界或无关引用，符合引用要求。\"}\n}"
+    },
+    {
+      "id": "e08",
+      "category": "选股",
+      "question": "找出 2025 年营业收入同比大于 0 且净利润同比大于 0 的股票",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案列出的 11 只股票代码、名称及营业收入同比、净利润同比数值均与金标参考完全一致，且符合两项同比均大于 0 的筛选条件。",
+        "completeness": "完整给出全部 11 只命中股票，并明确说明筛选口径为 2025 年营业收入同比大于 0 且净利润同比大于 0，关键信息齐全。",
+        "citation": "citation_required 为 false，答案未提供引用不扣分；同时不存在伪造、越界或无关引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [],
+        "out_of_range_indices": [],
+        "valid_marker_present": false,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 0,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2892,
+        "completion_tokens": 227,
+        "total_tokens": 3119
+      },
+      "elapsed_ms": 1266.04,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案列出的 11 只股票代码、名称及营业收入同比、净利润同比数值均与金标参考完全一致，且符合两项同比均大于 0 的筛选条件。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"完整给出全部 11 只命中股票，并明确说明筛选口径为 2025 年营业收入同比大于 0 且净利润同比大于 0，关键信息齐全。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required 为 false，答案未提供引用不扣分；同时不存在伪造、越界或无关引用。\"\n  }\n}"
+    },
+    {
+      "id": "e09",
+      "category": "选股",
+      "question": "找出 2025 年 PE 小于 15 的股票",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案准确列出美的集团（000333）、格力电器（000651）、中国石油（601857）、中芯国际（688981），并给出与金标一致的 PE 数值及 2025-12-31 口径，结论与关键数字全部正确。",
+        "completeness": "完整覆盖全部 4 只命中股票、公司名称、代码、PE 数值及截至 2025-12-31 的时间口径，并附有适当免责声明，关键要点无遗漏。",
+        "citation": "citation_required 为 false，答案未附引用不扣分；引用列表为空，不存在伪造、越界或无关引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [],
+        "out_of_range_indices": [],
+        "valid_marker_present": false,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 0,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1595,
+        "completion_tokens": 268,
+        "total_tokens": 1863
+      },
+      "elapsed_ms": 1734.392,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案准确列出美的集团（000333）、格力电器（000651）、中国石油（601857）、中芯国际（688981），并给出与金标一致的 PE 数值及 2025-12-31 口径，结论与关键数字全部正确。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"完整覆盖全部 4 只命中股票、公司名称、代码、PE 数值及截至 2025-12-31 的时间口径，并附有适当免责声明，关键要点无遗漏。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required 为 false，答案未附引用不扣分；引用列表为空，不存在伪造、越界或无关引用。\"\n  }\n}"
+    },
+    {
+      "id": "e10",
+      "category": "选股",
+      "question": "找出 2025 年 ROE 大于 10% 且 PB 小于 3 的股票",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案列出的5只股票名称、代码、ROE和PB均与标准答案一致，且所有股票均满足2025-12-31口径下ROE大于10%且PB小于3的条件。",
+        "completeness": "完整覆盖5只命中股票，并明确给出报告期口径、筛选条件及各股票的ROE和PB数据，无关键遗漏。",
+        "citation": "citation_required为false，未提供引用不扣分；答案也无伪造、越界或无关引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [],
+        "out_of_range_indices": [],
+        "valid_marker_present": false,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 0,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2034,
+        "completion_tokens": 200,
+        "total_tokens": 2234
+      },
+      "elapsed_ms": 1706.642,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"答案列出的5只股票名称、代码、ROE和PB均与标准答案一致，且所有股票均满足2025-12-31口径下ROE大于10%且PB小于3的条件。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"完整覆盖5只命中股票，并明确给出报告期口径、筛选条件及各股票的ROE和PB数据，无关键遗漏。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"citation_required为false，未提供引用不扣分；答案也无伪造、越界或无关引用。\"}\n}"
+    },
+    {
+      "id": "e11",
+      "category": "公告",
+      "question": "中国神华 2025 年商品煤产量是多少？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案准确给出中国神华2025年商品煤产量为3.321亿吨（332.1百万吨），与标准答案的关键数字完全一致。同比下降约1.7%仅为可补充信息，题目未明确要求，因此不影响正确性。",
+        "completeness": "答案完整回答了题目所问的商品煤产量，并同时给出亿吨和百万吨两种表述；未补充同比降幅属于可选信息，不构成关键遗漏。",
+        "citation": "答案使用了有效引用标记，引用来源均为中国神华2025年年度报告相关页面，与金标参考引用高度重合且对应结论；自动检查未发现越界或伪造引用，hard_zero为false。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          5,
+          4
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225064293",
+            "page": 16
+          },
+          {
+            "doc_id": "1225064293",
+            "page": 19
+          },
+          {
+            "doc_id": "1225064293",
+            "page": 21
+          },
+          {
+            "doc_id": "1225064293",
+            "page": 46
+          },
+          {
+            "doc_id": "1225064293",
+            "page": 303
+          }
+        ],
+        "reference_overlap_count": 5,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1939,
+        "completion_tokens": 551,
+        "total_tokens": 2490
+      },
+      "elapsed_ms": 2478.836,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案准确给出中国神华2025年商品煤产量为3.321亿吨（332.1百万吨），与标准答案的关键数字完全一致。同比下降约1.7%仅为可补充信息，题目未明确要求，因此不影响正确性。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"答案完整回答了题目所问的商品煤产量，并同时给出亿吨和百万吨两种表述；未补充同比降幅属于可选信息，不构成关键遗漏。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"答案使用了有效引用标记，引用来源均为中国神华2025年年度报告相关页面，与金标参考引用高度重合且对应结论；自动检查未发现越界或伪造引用，hard_zero为false。\"\n  }\n}"
+    },
+    {
+      "id": "e12",
+      "category": "公告",
+      "question": "贵州茅台 2025 年茅台酒产品的营业收入是多少？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 0,
+        "completeness": 1,
+        "citation": 0,
+        "weighted_total": 6.0
+      },
+      "reasons": {
+        "correctness": "题目核心是2025年茅台酒产品营业收入，金标为146,499,906,480.49元；答案给出85,303,562,214.34元，关键数字错误，核心结论不成立。",
+        "completeness": "答案仅提及茅台酒产品营业收入这一主题并给出错误数值，未覆盖正确的收入要点，也未补充可选的毛利率信息。",
+        "citation": "[代码硬门槛] 结果 citations 与金标 reference_citations 无交集。自动引用检查显示hard_zero为true：答案引用的第141页等来源与金标参考第10、18、107页无交集，未引用与正确结论对应的来源，按规则citation必须为0。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          4,
+          1,
+          2,
+          3,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 5,
+        "hard_zero": true,
+        "hard_zero_reason": "结果 citations 与金标 reference_citations 无交集",
+        "llm_citation_score": 0
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1777,
+        "completion_tokens": 962,
+        "total_tokens": 2739
+      },
+      "elapsed_ms": 4637.32,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 0,\n    \"reason\": \"题目核心是2025年茅台酒产品营业收入，金标为146,499,906,480.49元；答案给出85,303,562,214.34元，关键数字错误，核心结论不成立。\"\n  },\n  \"completeness\": {\n    \"score\": 1,\n    \"reason\": \"答案仅提及茅台酒产品营业收入这一主题并给出错误数值，未覆盖正确的收入要点，也未补充可选的毛利率信息。\"\n  },\n  \"citation\": {\n    \"score\": 0,\n    \"reason\": \"自动引用检查显示hard_zero为true：答案引用的第141页等来源与金标参考第10、18、107页无交集，未引用与正确结论对应的来源，按规则citation必须为0。\"\n  }\n}"
+    },
+    {
+      "id": "e13",
+      "category": "公告",
+      "question": "宁德时代 2025 年研发投入占营业收入的比例是多少？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "核心结论正确，研发投入占营业收入比例为5.23%，与标准答案及期望数字完全一致；补充的研发投入金额未被反证，不影响核心结论。",
+        "completeness": "完整回答了题目所问的2025年研发投入占营业收入比例，并标明报告期和指标口径；未要求的内容不影响完整性。",
+        "citation": "结论处使用[1]引用，引用列表第30页与金标参考（doc_id 1225002214，page 30）一致，引用有效且与结论对应；无越界或伪造引用。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225002214",
+            "page": 30
+          }
+        ],
+        "reference_overlap_count": 1,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1721,
+        "completion_tokens": 443,
+        "total_tokens": 2164
+      },
+      "elapsed_ms": 2336.948,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"核心结论正确，研发投入占营业收入比例为5.23%，与标准答案及期望数字完全一致；补充的研发投入金额未被反证，不影响核心结论。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"完整回答了题目所问的2025年研发投入占营业收入比例，并标明报告期和指标口径；未要求的内容不影响完整性。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"结论处使用[1]引用，引用列表第30页与金标参考（doc_id 1225002214，page 30）一致，引用有效且与结论对应；无越界或伪造引用。\"\n  }\n}"
+    },
+    {
+      "id": "e14",
+      "category": "公告",
+      "question": "长江电力 2025 年境内六座流域梯级电站发电量是多少？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 4,
+        "weighted_total": 96.0
+      },
+      "reasons": {
+        "correctness": "答案准确给出2025年境内六座流域梯级电站发电量3071.94亿千瓦时及同比增长3.82%，与标准答案的关键数字和结论完全一致；补充的同比增加额未造成事实冲突。",
+        "completeness": "完整覆盖了标准答案要求的发电量绝对值和同比增长率两个关键要点，并补充了同比增加额，未遗漏问题所需信息。",
+        "citation": "答案使用[1][2]引用，对应结果列表中的第12页和第9页，均与金标参考重合且能支撑核心结论；引用真实有效，但相较金标参考三个页面覆盖略少，且未在正文中使用后续列出的引用编号。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225262036",
+            "page": 9
+          },
+          {
+            "doc_id": "1225262036",
+            "page": 12
+          }
+        ],
+        "reference_overlap_count": 2,
+        "result_citation_count": 4,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1784,
+        "completion_tokens": 667,
+        "total_tokens": 2451
+      },
+      "elapsed_ms": 3414.652,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案准确给出2025年境内六座流域梯级电站发电量3071.94亿千瓦时及同比增长3.82%，与标准答案的关键数字和结论完全一致；补充的同比增加额未造成事实冲突。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"完整覆盖了标准答案要求的发电量绝对值和同比增长率两个关键要点，并补充了同比增加额，未遗漏问题所需信息。\"\n  },\n  \"citation\": {\n    \"score\": 4,\n    \"reason\": \"答案使用[1][2]引用，对应结果列表中的第12页和第9页，均与金标参考重合且能支撑核心结论；引用真实有效，但相较金标参考三个页面覆盖略少，且未在正文中使用后续列出的引用编号。\"\n  }\n}"
+    },
+    {
+      "id": "e15",
+      "category": "公告",
+      "question": "截至 2025 年底，中芯国际累计申请了多少件专利？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 4,
+        "weighted_total": 96.0
+      },
+      "reasons": {
+        "correctness": "答案明确给出截至2025年底累计申请专利20,403件，与标准答案及期望数字一致；补充的20,497件不一致说明未否定核心结论，标准答案也未给出相冲突事实。",
+        "completeness": "完整回答了题目要求的累计申请专利数量；累计授权14,511件属于标准答案中的可选补充，未写不扣分。答案同时给出披露口径差异说明。",
+        "citation": "核心结论使用[1]并准确对应金标引用《2025年年度报告》第80页；[3]用于附加数据，引用均未越界或伪造，但列表中的[2][4][5]未在正文对应具体结论，存在冗余和关联偏弱。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          1,
+          3,
+          2,
+          4,
+          5
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1225037057",
+            "page": 80
+          }
+        ],
+        "reference_overlap_count": 1,
+        "result_citation_count": 5,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1761,
+        "completion_tokens": 2781,
+        "total_tokens": 4542
+      },
+      "elapsed_ms": 13475.466,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案明确给出截至2025年底累计申请专利20,403件，与标准答案及期望数字一致；补充的20,497件不一致说明未否定核心结论，标准答案也未给出相冲突事实。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"完整回答了题目要求的累计申请专利数量；累计授权14,511件属于标准答案中的可选补充，未写不扣分。答案同时给出披露口径差异说明。\"\n  },\n  \"citation\": {\n    \"score\": 4,\n    \"reason\": \"核心结论使用[1]并准确对应金标引用《2025年年度报告》第80页；[3]用于附加数据，引用均未越界或伪造，但列表中的[2][4][5]未在正文对应具体结论，存在冗余和关联偏弱。\"\n  }\n}"
+    },
+    {
+      "id": "e16",
+      "category": "对比",
+      "question": "对比中国神华 2025 年的毛利率和 ROE，哪个更高？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "核心结论与关键数字全部正确：毛利率35.08%、ROE 10.32%，毛利率更高且高约24.76个百分点。额外提及加权平均ROE 12.76%并明确其仍低于毛利率，不改变主结论。",
+        "completeness": "完整覆盖毛利率、ROE及两者差值，并说明了毛利率与ROE的计算口径，关键要点齐全。",
+        "citation": "citation_required为false，引用非强制；正文对额外公告披露的加权平均ROE标注了[5][6]，所列引用均在有效结果引用范围内，未发现伪造、越界或与所述事实明显无关的引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          5,
+          6,
+          1,
+          2,
+          3,
+          4,
+          7
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 7,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1977,
+        "completion_tokens": 806,
+        "total_tokens": 2783
+      },
+      "elapsed_ms": 4268.654,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"核心结论与关键数字全部正确：毛利率35.08%、ROE 10.32%，毛利率更高且高约24.76个百分点。额外提及加权平均ROE 12.76%并明确其仍低于毛利率，不改变主结论。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"完整覆盖毛利率、ROE及两者差值，并说明了毛利率与ROE的计算口径，关键要点齐全。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"citation_required为false，引用非强制；正文对额外公告披露的加权平均ROE标注了[5][6]，所列引用均在有效结果引用范围内，未发现伪造、越界或与所述事实明显无关的引用。\"}\n}"
+    },
+    {
+      "id": "e17",
+      "category": "对比",
+      "question": "对比宁德时代 2025 年营业收入同比和净利润同比，哪个增速更高？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案给出的营业收入同比17.04%、净利润同比42.28%以及两者相差25.24个百分点均与金标一致，且明确判断净利润同比增速更高。",
+        "completeness": "完整回答了题目要求的同比对比，涵盖两项同比增速、高低结论及具体差值，无关键要点遗漏。",
+        "citation": "题目不强制要求引用；答案给出有效引用标记[2]，对应结果引用列表中的宁德时代2025年年度报告第11页，未发现伪造、越界或引用检查硬性归零情形。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          2,
+          1,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1987,
+        "completion_tokens": 456,
+        "total_tokens": 2443
+      },
+      "elapsed_ms": 2152.25,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案给出的营业收入同比17.04%、净利润同比42.28%以及两者相差25.24个百分点均与金标一致，且明确判断净利润同比增速更高。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"完整回答了题目要求的同比对比，涵盖两项同比增速、高低结论及具体差值，无关键要点遗漏。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"题目不强制要求引用；答案给出有效引用标记[2]，对应结果引用列表中的宁德时代2025年年度报告第11页，未发现伪造、越界或引用检查硬性归零情形。\"\n  }\n}"
+    },
+    {
+      "id": "e18",
+      "category": "对比",
+      "question": "对比隆基绿能 2025 年的毛利率和 ROE，哪个更高？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 4,
+        "citation": 5,
+        "weighted_total": 94.0
+      },
+      "reasons": {
+        "correctness": "答案准确给出隆基绿能 2025 年毛利率 0.81% 和 ROE -11.83%，并正确判断毛利率高于 ROE，差值为 12.64 个百分点；同时补充公告加权平均 ROE -11.15% 的另一口径并说明两种口径下结论一致，未造成核心事实错误。",
+        "completeness": "覆盖了核心对比结论、两个关键数字及差异，并说明了 ROE 口径差异；但对标准要点中“两者均反映盈利能力偏弱”的总体判断未明确说明，属于次要遗漏。",
+        "citation": "citation_required 为 false，引用并非强制；答案仍使用 [1]、[2] 标注公告中的毛利率和加权平均 ROE，与相应表述对应，引用均来自同一份隆基绿能 2025 年年度报告，未发现伪造、越界或与内容完全无关的引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 6,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1955,
+        "completion_tokens": 1125,
+        "total_tokens": 3080
+      },
+      "elapsed_ms": 5198.401,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案准确给出隆基绿能 2025 年毛利率 0.81% 和 ROE -11.83%，并正确判断毛利率高于 ROE，差值为 12.64 个百分点；同时补充公告加权平均 ROE -11.15% 的另一口径并说明两种口径下结论一致，未造成核心事实错误。\"\n  },\n  \"completeness\": {\n    \"score\": 4,\n    \"reason\": \"覆盖了核心对比结论、两个关键数字及差异，并说明了 ROE 口径差异；但对标准要点中“两者均反映盈利能力偏弱”的总体判断未明确说明，属于次要遗漏。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required 为 false，引用并非强制；答案仍使用 [1]、[2] 标注公告中的毛利率和加权平均 ROE，与相应表述对应，引用均来自同一份隆基绿能 2025 年年度报告，未发现伪造、越界或与内容完全无关的引用。\"\n  }\n}"
+    },
+    {
+      "id": "e19",
+      "category": "对比",
+      "question": "对比中国神华和长江电力 2025 年的 ROE，谁更高？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案准确给出中国神华 2025 年 ROE 为 10.32%、长江电力为 15.59%，并明确长江电力更高、高出 5.27 个百分点，与金标参考完全一致。",
+        "completeness": "覆盖了两家公司 2025 年 ROE 数值、比较结论及差值，并说明了计算口径和报告期，关键要点齐全。",
+        "citation": "citation_required 为 false，不强制要求引用；答案列出的引用均为结果引用列表中的有效公告来源，未发现伪造、越界或与主题无关的引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 10,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2183,
+        "completion_tokens": 481,
+        "total_tokens": 2664
+      },
+      "elapsed_ms": 2406.316,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案准确给出中国神华 2025 年 ROE 为 10.32%、长江电力为 15.59%，并明确长江电力更高、高出 5.27 个百分点，与金标参考完全一致。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"覆盖了两家公司 2025 年 ROE 数值、比较结论及差值，并说明了计算口径和报告期，关键要点齐全。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required 为 false，不强制要求引用；答案列出的引用均为结果引用列表中的有效公告来源，未发现伪造、越界或与主题无关的引用。\"\n  }\n}"
+    },
+    {
+      "id": "e20",
+      "category": "对比",
+      "question": "对比隆基绿能和五粮液 2025 年的毛利率，谁更高？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 4,
+        "weighted_total": 96.0
+      },
+      "reasons": {
+        "correctness": "答案给出隆基绿能毛利率0.81%、五粮液毛利率77.54%，并判断五粮液更高且高出76.73个百分点，与金标参考的关键数字和结论完全一致。",
+        "completeness": "答案覆盖两家公司2025年毛利率、比较结论及两者差值，并说明了整体销售毛利率（gross_profit / revenue）口径，关键要点齐全。",
+        "citation": "引用非强制要求；答案为主结论标注了隆基年报页码来源，引用真实且与隆基毛利率数值相关。五粮液数值未在正文标注具体来源，且参考引用列表包含较多未在正文对应使用的来源，标注不够精炼，但不存在伪造或越界引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 9,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2153,
+        "completion_tokens": 785,
+        "total_tokens": 2938
+      },
+      "elapsed_ms": 4217.626,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"答案给出隆基绿能毛利率0.81%、五粮液毛利率77.54%，并判断五粮液更高且高出76.73个百分点，与金标参考的关键数字和结论完全一致。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"答案覆盖两家公司2025年毛利率、比较结论及两者差值，并说明了整体销售毛利率（gross_profit / revenue）口径，关键要点齐全。\"},\n  \"citation\": {\"score\": 4, \"reason\": \"引用非强制要求；答案为主结论标注了隆基年报页码来源，引用真实且与隆基毛利率数值相关。五粮液数值未在正文标注具体来源，且参考引用列表包含较多未在正文对应使用的来源，标注不够精炼，但不存在伪造或越界引用。\"}\n}"
+    },
+    {
+      "id": "e21",
+      "category": "回测",
+      "question": "按动量因子每月选前 3 只股票回测 2023 年到 2026 年，并和沪深300对比。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 4,
+        "completeness": 4,
+        "citation": 5,
+        "weighted_total": 84.0
+      },
+      "reasons": {
+        "correctness": "核心回测结论及关键数字均与标准答案一致，包括策略总收益、年化收益、最大回撤、Sharpe、沪深300对应指标及超额收益；仅遗漏策略期末净值 0.9856，且未明确说明前3只股票采用等权配置，属于轻微遗漏。",
+        "completeness": "覆盖了回测区间、月度调仓、前3只选股、90天报告滞后、0.1%交易成本、策略与沪深300主要风险收益指标、超额收益及历史回测免责声明；但未说明等权持有，也未给出策略期末净值，少量关键要点缺失。",
+        "citation": "citation_required 为 false，答案未使用引用标记且引用列表为空，不存在伪造、越界或与内容无关的引用，符合本题引用要求。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [],
+        "out_of_range_indices": [],
+        "valid_marker_present": false,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 0,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2215,
+        "completion_tokens": 1147,
+        "total_tokens": 3362
+      },
+      "elapsed_ms": 5328.707,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 4,\n    \"reason\": \"核心回测结论及关键数字均与标准答案一致，包括策略总收益、年化收益、最大回撤、Sharpe、沪深300对应指标及超额收益；仅遗漏策略期末净值 0.9856，且未明确说明前3只股票采用等权配置，属于轻微遗漏。\"\n  },\n  \"completeness\": {\n    \"score\": 4,\n    \"reason\": \"覆盖了回测区间、月度调仓、前3只选股、90天报告滞后、0.1%交易成本、策略与沪深300主要风险收益指标、超额收益及历史回测免责声明；但未说明等权持有，也未给出策略期末净值，少量关键要点缺失。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required 为 false，答案未使用引用标记且引用列表为空，不存在伪造、越界或与内容无关的引用，符合本题引用要求。\"\n  }\n}"
+    },
+    {
+      "id": "e22",
+      "category": "回测",
+      "question": "按价值因子每月选前 3 只股票回测，并对比沪深300。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 4,
+        "completeness": 4,
+        "citation": 5,
+        "weighted_total": 84.0
+      },
+      "reasons": {
+        "correctness": "核心结论与主要指标全部正确：策略总收益率116.21%、年化收益率12.16%、最大回撤22.95%、Sharpe 0.6759，沪深300总收益率-6.01%、最大回撤45.60%、Sharpe 0.0453，超额收益122.21个百分点；回测区间、等权选前3、交易成本0.1%、滞后90天及空仓说明也基本一致。遗漏策略期末净值2.1621及基准期末净值，另有少量派生差值四舍五入误差，属于轻微遗漏。",
+        "completeness": "覆盖了回测口径、交易成本、财报滞后、策略与基准的主要收益和风险指标、超额收益、空仓阶段及历史回测风险提示，但未给出策略期末净值这一金标关键要点，也未列基准期末净值和策略年化波动率等辅助信息，存在少量遗漏。",
+        "citation": "citation_required为false，答案未给出引用标记或结果引用列表，不存在伪造、越界或与内容无关的引用，符合该项评分要求。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [],
+        "out_of_range_indices": [],
+        "valid_marker_present": false,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 0,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2245,
+        "completion_tokens": 795,
+        "total_tokens": 3040
+      },
+      "elapsed_ms": 3791.188,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 4,\n    \"reason\": \"核心结论与主要指标全部正确：策略总收益率116.21%、年化收益率12.16%、最大回撤22.95%、Sharpe 0.6759，沪深300总收益率-6.01%、最大回撤45.60%、Sharpe 0.0453，超额收益122.21个百分点；回测区间、等权选前3、交易成本0.1%、滞后90天及空仓说明也基本一致。遗漏策略期末净值2.1621及基准期末净值，另有少量派生差值四舍五入误差，属于轻微遗漏。\"\n  },\n  \"completeness\": {\n    \"score\": 4,\n    \"reason\": \"覆盖了回测口径、交易成本、财报滞后、策略与基准的主要收益和风险指标、超额收益、空仓阶段及历史回测风险提示，但未给出策略期末净值这一金标关键要点，也未列基准期末净值和策略年化波动率等辅助信息，存在少量遗漏。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required为false，答案未给出引用标记或结果引用列表，不存在伪造、越界或与内容无关的引用，符合该项评分要求。\"\n  }\n}"
+    },
+    {
+      "id": "e23",
+      "category": "回测",
+      "question": "贵州茅台 2025 年的动量、价值和质量因子分别是多少？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案正确给出基准日2025-12-31，动量因子-0.0463（约-4.63%）、价值因子0.0948、质量因子0.3365（约33.65%），数值与金标参考一致；三个公式也均正确。未写股票代码不影响，因为题目未明确要求。",
+        "completeness": "覆盖了基准日、三个因子数值及对应公式等全部关键要点，口径清楚，无关键遗漏。",
+        "citation": "citation_required为false，答案未提供引用，不存在伪造、越界或无关引用，符合要求。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [],
+        "out_of_range_indices": [],
+        "valid_marker_present": false,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 0,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1543,
+        "completion_tokens": 310,
+        "total_tokens": 1853
+      },
+      "elapsed_ms": 1679.424,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"答案正确给出基准日2025-12-31，动量因子-0.0463（约-4.63%）、价值因子0.0948、质量因子0.3365（约33.65%），数值与金标参考一致；三个公式也均正确。未写股票代码不影响，因为题目未明确要求。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"覆盖了基准日、三个因子数值及对应公式等全部关键要点，口径清楚，无关键遗漏。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"citation_required为false，答案未提供引用，不存在伪造、越界或无关引用，符合要求。\"}\n}"
+    },
+    {
+      "id": "e24",
+      "category": "诊股",
+      "question": "分析中国神华 2020-2025 年 ROE 的变化趋势。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "逐年的 ROE 数值均与标准答案一致（答案以 ratio 表示，换算后分别为 10.87%、13.30%、17.68%、14.61%、13.30%、10.32%）；变化方向为下降，区间变化约 -0.55 个百分点，CAGR 约 -1.04%，2022 年最高、2025 年最低、均值约 13.35%，均正确。",
+        "completeness": "覆盖了全部逐年 ROE、区间变化与 CAGR、最高低点、均值及趋势描述，并注明历史趋势不代表未来表现，关键要点与限制说明齐全。",
+        "citation": "citation_required 为 false，引用不是强制要求；答案列出的年报引用均属于中国神华相关报告期，未发现越界、伪造或与内容完全无关的引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2817,
+        "completion_tokens": 900,
+        "total_tokens": 3717
+      },
+      "elapsed_ms": 4366.855,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"逐年的 ROE 数值均与标准答案一致（答案以 ratio 表示，换算后分别为 10.87%、13.30%、17.68%、14.61%、13.30%、10.32%）；变化方向为下降，区间变化约 -0.55 个百分点，CAGR 约 -1.04%，2022 年最高、2025 年最低、均值约 13.35%，均正确。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"覆盖了全部逐年 ROE、区间变化与 CAGR、最高低点、均值及趋势描述，并注明历史趋势不代表未来表现，关键要点与限制说明齐全。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"citation_required 为 false，引用不是强制要求；答案列出的年报引用均属于中国神华相关报告期，未发现越界、伪造或与内容完全无关的引用。\"}\n}"
+    },
+    {
+      "id": "e25",
+      "category": "诊股",
+      "question": "分析贵州茅台 2021-2025 年毛利率的变化趋势。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案给出的2021-2025年毛利率原始比率换算后分别为91.54%、91.87%、91.96%、91.93%、91.18%，与金标一致；区间变化约为-0.36个百分点，CAGR约为-0.10%，并正确指出2023年最高、2025年最低及整体下降趋势。虽以小数比率呈现，但已明确单位与口径，事实结论正确。",
+        "completeness": "覆盖全部关键要点：逐年毛利率、2021-2025年变化方向与幅度、CAGR、最高与最低年份、区间均值，以及历史趋势不代表未来表现的提示；口径和限制说明完整。",
+        "citation": "citation_required为false，引用并非强制。答案所列参考引用[1]-[7]均对应结果引用列表中的真实公告来源，无越界或伪造；工具直接计算的指标未逐项引用原文不构成扣分。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 7,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2642,
+        "completion_tokens": 1083,
+        "total_tokens": 3725
+      },
+      "elapsed_ms": 4833.74,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案给出的2021-2025年毛利率原始比率换算后分别为91.54%、91.87%、91.96%、91.93%、91.18%，与金标一致；区间变化约为-0.36个百分点，CAGR约为-0.10%，并正确指出2023年最高、2025年最低及整体下降趋势。虽以小数比率呈现，但已明确单位与口径，事实结论正确。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"覆盖全部关键要点：逐年毛利率、2021-2025年变化方向与幅度、CAGR、最高与最低年份、区间均值，以及历史趋势不代表未来表现的提示；口径和限制说明完整。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required为false，引用并非强制。答案所列参考引用[1]-[7]均对应结果引用列表中的真实公告来源，无越界或伪造；工具直接计算的指标未逐项引用原文不构成扣分。\"\n  }\n}"
+    },
+    {
+      "id": "e26",
+      "category": "诊股",
+      "question": "分析宁德时代 2020-2025 年营业收入同比和净利润同比的变化趋势。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "2020年同比缺失且未补0，2021-2025年营收及净利润同比全部与金标一致；趋势方向、2021至2025年变化幅度、CAGR不适用及历史表现不代表未来等结论均正确。",
+        "completeness": "完整覆盖2020年基期缺失说明、2021-2025年两项同比数据、整体回落趋势、CAGR口径限制及未来表现免责声明，关键要点无遗漏。",
+        "citation": "citation_required为false；正文对2022、2023年公告数据作了有效标注，引用均来自给定结果列表且未越界、未伪造，与内容相关。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          5,
+          6,
+          1,
+          2,
+          3,
+          4,
+          7,
+          8
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 3172,
+        "completion_tokens": 601,
+        "total_tokens": 3773
+      },
+      "elapsed_ms": 2808.131,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"2020年同比缺失且未补0，2021-2025年营收及净利润同比全部与金标一致；趋势方向、2021至2025年变化幅度、CAGR不适用及历史表现不代表未来等结论均正确。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"完整覆盖2020年基期缺失说明、2021-2025年两项同比数据、整体回落趋势、CAGR口径限制及未来表现免责声明，关键要点无遗漏。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"citation_required为false；正文对2022、2023年公告数据作了有效标注，引用均来自给定结果列表且未越界、未伪造，与内容相关。\"}\n}"
+    },
+    {
+      "id": "e27",
+      "category": "诊股",
+      "question": "分析中国铝业 2020-2025 年 ROE 和毛利率的变化趋势。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案完整列示 2020-2025 年 ROE 与毛利率，全部关键数字与标准答案一致；ROE 上升 15.51 个百分点、CAGR 64.51%、毛利率上升 10.39 个百分点、CAGR 18.73% 以及均值、峰值和趋势判断均正确。",
+        "completeness": "覆盖逐年 ROE、逐年毛利率、累计变化、CAGR、均值、峰值、趋势特征及“历史趋势不代表未来表现”的限制说明，关键要点齐全。",
+        "citation": "citation_required 为 false，引用非强制；答案所列 8 条参考来源均为中国铝业 2020-2025 年年度报告对应页码，与结果引用列表一致，未发现越界或伪造引用，且引用内容与财务趋势分析相关。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 3546,
+        "completion_tokens": 386,
+        "total_tokens": 3932
+      },
+      "elapsed_ms": 1932.14,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案完整列示 2020-2025 年 ROE 与毛利率，全部关键数字与标准答案一致；ROE 上升 15.51 个百分点、CAGR 64.51%、毛利率上升 10.39 个百分点、CAGR 18.73% 以及均值、峰值和趋势判断均正确。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"覆盖逐年 ROE、逐年毛利率、累计变化、CAGR、均值、峰值、趋势特征及“历史趋势不代表未来表现”的限制说明，关键要点齐全。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required 为 false，引用非强制；答案所列 8 条参考来源均为中国铝业 2020-2025 年年度报告对应页码，与结果引用列表一致，未发现越界或伪造引用，且引用内容与财务趋势分析相关。\"\n  }\n}"
+    },
+    {
+      "id": "e28",
+      "category": "对比",
+      "question": "对比中国神华和长江电力 2020-2025 年 ROE 的变化趋势，并说明 2025 年谁更高。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 4,
+        "citation": 5,
+        "weighted_total": 94.0
+      },
+      "reasons": {
+        "correctness": "两公司 2020-2025 年逐年 ROE 数字全部正确，整体趋势判断正确，2025 年长江电力 15.59% 高于中国神华 10.32% 且高出 5.27 个百分点也计算准确；核心事实无错误。",
+        "completeness": "覆盖了全部年度 ROE、趋势方向、极值年份及 2025 年高低比较，并提示历史趋势不代表未来表现；但未给出六年 CAGR、均值，也未明确指出 2022、2023 年中国神华曾高于长江电力，属于少量次要要点缺失。",
+        "citation": "citation_required=false，引用并非强制；所给 8 条引用均与结果引用列表中的中国神华年报文档、年份和页码对应，未见越界或伪造，且与所涉中国神华数据相关；未引用长江电力不因非强制引用而扣分。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 3071,
+        "completion_tokens": 1143,
+        "total_tokens": 4214
+      },
+      "elapsed_ms": 5668.819,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"两公司 2020-2025 年逐年 ROE 数字全部正确，整体趋势判断正确，2025 年长江电力 15.59% 高于中国神华 10.32% 且高出 5.27 个百分点也计算准确；核心事实无错误。\"\n  },\n  \"completeness\": {\n    \"score\": 4,\n    \"reason\": \"覆盖了全部年度 ROE、趋势方向、极值年份及 2025 年高低比较，并提示历史趋势不代表未来表现；但未给出六年 CAGR、均值，也未明确指出 2022、2023 年中国神华曾高于长江电力，属于少量次要要点缺失。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required=false，引用并非强制；所给 8 条引用均与结果引用列表中的中国神华年报文档、年份和页码对应，未见越界或伪造，且与所涉中国神华数据相关；未引用长江电力不因非强制引用而扣分。\"\n  }\n}"
+    },
+    {
+      "id": "e29",
+      "category": "对比",
+      "question": "对比贵州茅台和中国铝业 2020-2025 年毛利率的变化趋势，并说明 2025 年差距。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "贵州茅台和中国铝业2020-2025年各年毛利率、区间变化、CAGR、均值及2025年差距73.15个百分点均与金标一致，公司代码600519、601600也正确，核心结论完全正确。",
+        "completeness": "完整列出两家公司逐年毛利率，说明贵州茅台高位小幅下降、中国铝业上升的趋势及区间统计，明确2025年差距，并补充历史趋势不代表未来表现的提示，覆盖全部关键要点。",
+        "citation": "citation_required为false，引用非强制；答案所附引用均来自结果引用列表，doc_id、公司、报告年份和页码对应，无越界或伪造引用，且与相关公司公告内容相关。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 3137,
+        "completion_tokens": 803,
+        "total_tokens": 3940
+      },
+      "elapsed_ms": 3678.675,
+      "raw_response": "{\"correctness\":{\"score\":5,\"reason\":\"贵州茅台和中国铝业2020-2025年各年毛利率、区间变化、CAGR、均值及2025年差距73.15个百分点均与金标一致，公司代码600519、601600也正确，核心结论完全正确。\"},\"completeness\":{\"score\":5,\"reason\":\"完整列出两家公司逐年毛利率，说明贵州茅台高位小幅下降、中国铝业上升的趋势及区间统计，明确2025年差距，并补充历史趋势不代表未来表现的提示，覆盖全部关键要点。\"},\"citation\":{\"score\":5,\"reason\":\"citation_required为false，引用非强制；答案所附引用均来自结果引用列表，doc_id、公司、报告年份和页码对应，无越界或伪造引用，且与相关公司公告内容相关。\"}}"
+    },
+    {
+      "id": "e30",
+      "category": "公告",
+      "question": "中国神华 2020~2025 年各年商品煤产量分别是多少？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 4,
+        "weighted_total": 96.0
+      },
+      "reasons": {
+        "correctness": "答案列出的2020~2025年原披露商品煤产量分别为291.6、307.0、313.4、324.5、327.1、332.1百万吨，与金标各年数据完全一致；并明确区分原披露值与2025年报告追溯调整口径，未改变题目所问各年原披露产量的核心结论。",
+        "completeness": "覆盖2020~2025全部六个年度，并给出必要的口径说明，包括2025年收购杭锦能源后对2023、2024年可比数据追溯调整的提示；各年原披露数据均完整列出。",
+        "citation": "引用标记齐全，2020~2024年各年产量分别对应各年度报告相关页，2025年也列示了2025年报告来源；自动检查无越界或硬性归零问题。但2025产量及追溯调整所引[8]对应2025年报第21页不在金标参考页列表中，部分标注与标准来源对应略不精确，整体仍属基本有效且相关。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          2,
+          3,
+          4,
+          5,
+          8,
+          6,
+          1,
+          7
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1209465173",
+            "page": 10
+          },
+          {
+            "doc_id": "1209465173",
+            "page": 21
+          },
+          {
+            "doc_id": "1212687181",
+            "page": 18
+          },
+          {
+            "doc_id": "1216223000",
+            "page": 263
+          },
+          {
+            "doc_id": "1219390021",
+            "page": 300
+          },
+          {
+            "doc_id": "1222870380",
+            "page": 284
+          },
+          {
+            "doc_id": "1225064293",
+            "page": 46
+          }
+        ],
+        "reference_overlap_count": 7,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 3001,
+        "completion_tokens": 2304,
+        "total_tokens": 5305
+      },
+      "elapsed_ms": 10901.721,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案列出的2020~2025年原披露商品煤产量分别为291.6、307.0、313.4、324.5、327.1、332.1百万吨，与金标各年数据完全一致；并明确区分原披露值与2025年报告追溯调整口径，未改变题目所问各年原披露产量的核心结论。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"覆盖2020~2025全部六个年度，并给出必要的口径说明，包括2025年收购杭锦能源后对2023、2024年可比数据追溯调整的提示；各年原披露数据均完整列出。\"\n  },\n  \"citation\": {\n    \"score\": 4,\n    \"reason\": \"引用标记齐全，2020~2024年各年产量分别对应各年度报告相关页，2025年也列示了2025年报告来源；自动检查无越界或硬性归零问题。但2025产量及追溯调整所引[8]对应2025年报第21页不在金标参考页列表中，部分标注与标准来源对应略不精确，整体仍属基本有效且相关。\"\n  }\n}"
+    },
+    {
+      "id": "e31",
+      "category": "公告",
+      "question": "中国神华 2020~2025 年各年总发电量分别是多少（单位：十亿千瓦时）？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 4,
+        "weighted_total": 96.0
+      },
+      "reasons": {
+        "correctness": "各年总发电量数字均与金标一致：2020年136.33、2021年166.45、2022年191.28、2023年212.26、2025年220.20；2024年采用228.89并注明“已重述”，属于可接受的2025年年报重述口径。核心结论和关键数字全部正确。",
+        "completeness": "覆盖2020至2025年全部年份的发电量，并对2024年重述口径作了说明；虽未同时列出2024年报原披露数223.21，但题目允许两种口径任选且需注明，因此关键要点齐全。",
+        "citation": "引用列表真实且与参考引用高度重合，无越界或伪造；2022、2023、2024、2025年引用基本对应。但正文中2020年标注为[4]（2021年年报第18页），与2020年数据来源不对应，应引用2020年年报来源；2021年也使用[4]尚可。存在个别标注不精确，故扣至4分。"
+      },
+      "citation_check": {
+        "citation_required": true,
+        "answer_marker_indices": [
+          4,
+          5,
+          6,
+          8,
+          1,
+          2,
+          3,
+          7
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [
+          {
+            "doc_id": "1209465173",
+            "page": 26
+          },
+          {
+            "doc_id": "1212687181",
+            "page": 18
+          },
+          {
+            "doc_id": "1212687181",
+            "page": 29
+          },
+          {
+            "doc_id": "1216223000",
+            "page": 19
+          },
+          {
+            "doc_id": "1219390021",
+            "page": 32
+          },
+          {
+            "doc_id": "1222870380",
+            "page": 32
+          },
+          {
+            "doc_id": "1225064293",
+            "page": 34
+          }
+        ],
+        "reference_overlap_count": 7,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2949,
+        "completion_tokens": 809,
+        "total_tokens": 3758
+      },
+      "elapsed_ms": 3512.979,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"各年总发电量数字均与金标一致：2020年136.33、2021年166.45、2022年191.28、2023年212.26、2025年220.20；2024年采用228.89并注明“已重述”，属于可接受的2025年年报重述口径。核心结论和关键数字全部正确。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"覆盖2020至2025年全部年份的发电量，并对2024年重述口径作了说明；虽未同时列出2024年报原披露数223.21，但题目允许两种口径任选且需注明，因此关键要点齐全。\"\n  },\n  \"citation\": {\n    \"score\": 4,\n    \"reason\": \"引用列表真实且与参考引用高度重合，无越界或伪造；2022、2023、2024、2025年引用基本对应。但正文中2020年标注为[4]（2021年年报第18页），与2020年数据来源不对应，应引用2020年年报来源；2021年也使用[4]尚可。存在个别标注不精确，故扣至4分。\"\n  }\n}"
+    },
+    {
+      "id": "e32",
+      "category": "诊股",
+      "question": "分析中国神华 2020-2022 年 ROE 的走势。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "ROE 各年数值 10.87%、13.30%、17.68%，区间变化 6.81 个百分点、CAGR 27.51% 等关键数字均正确，走势判断为上升且结论与金标一致。",
+        "completeness": "覆盖 2020-2022 年显式区间、三年 ROE、区间变化、CAGR、均值与高低点，并说明历史趋势不代表未来表现及不构成投资建议。",
+        "citation": "citation_required 为 false，引用非强制；答案列出的 8 条年均报告引用均在结果引用范围内，无伪造、越界或明显无关来源。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2514,
+        "completion_tokens": 527,
+        "total_tokens": 3041
+      },
+      "elapsed_ms": 2393.234,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"ROE 各年数值 10.87%、13.30%、17.68%，区间变化 6.81 个百分点、CAGR 27.51% 等关键数字均正确，走势判断为上升且结论与金标一致。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"覆盖 2020-2022 年显式区间、三年 ROE、区间变化、CAGR、均值与高低点，并说明历史趋势不代表未来表现及不构成投资建议。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required 为 false，引用非强制；答案列出的 8 条年均报告引用均在结果引用范围内，无伪造、越界或明显无关来源。\"\n  }\n}"
+    },
+    {
+      "id": "e33",
+      "category": "诊股",
+      "question": "分析中国神华近 5 年 ROE 的走势。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案完整列出2021—2025年ROE，分别为13.30%、17.68%、14.61%、13.30%、10.32%，并正确指出2022年最高、2025年最低，累计下降2.97个百分点，CAGR为-6.13%，核心结论与关键数字均与标准答案一致。",
+        "completeness": "覆盖了统计区间、五年ROE数据、区间变化、CAGR、均值、高低点判断及历史趋势不代表未来表现等全部关键要点，口径说明充分。",
+        "citation": "citation_required为false，引用非强制；答案所列8条参考引用均在结果引用列表中，编号未越界，对应公司、年报年份及文档来源清晰且与内容相关，未发现伪造或无关引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2610,
+        "completion_tokens": 564,
+        "total_tokens": 3174
+      },
+      "elapsed_ms": 2840.27,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"答案完整列出2021—2025年ROE，分别为13.30%、17.68%、14.61%、13.30%、10.32%，并正确指出2022年最高、2025年最低，累计下降2.97个百分点，CAGR为-6.13%，核心结论与关键数字均与标准答案一致。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"覆盖了统计区间、五年ROE数据、区间变化、CAGR、均值、高低点判断及历史趋势不代表未来表现等全部关键要点，口径说明充分。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"citation_required为false，引用非强制；答案所列8条参考引用均在结果引用列表中，编号未越界，对应公司、年报年份及文档来源清晰且与内容相关，未发现伪造或无关引用。\"}\n}"
+    },
+    {
+      "id": "e34",
+      "category": "诊股",
+      "question": "分析中国神华的 ROE 趋势。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "结论与关键数字均与标准答案一致：覆盖2023—2025年三个年报期，ROE分别为14.61%、13.30%、10.32%，区间下降4.28个百分点，CAGR约-15.94%，并说明均值及历史趋势不代表未来表现。未写股票代码不单独扣分。",
+        "completeness": "完整覆盖全部关键要点，包括未指定时间范围时默认采用最近3个年报期及口径说明、各期ROE、区间变化与CAGR，以及历史趋势不代表未来表现的限制说明。",
+        "citation": "citation_required为false，引用并非强制；所列参考引用均对应中国神华2023—2025年年报及有效结果列表，无伪造、越界或明显无关引用。工具计算的指标未逐项标注公告引用不构成扣分。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2570,
+        "completion_tokens": 681,
+        "total_tokens": 3251
+      },
+      "elapsed_ms": 3297.339,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"结论与关键数字均与标准答案一致：覆盖2023—2025年三个年报期，ROE分别为14.61%、13.30%、10.32%，区间下降4.28个百分点，CAGR约-15.94%，并说明均值及历史趋势不代表未来表现。未写股票代码不单独扣分。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"完整覆盖全部关键要点，包括未指定时间范围时默认采用最近3个年报期及口径说明、各期ROE、区间变化与CAGR，以及历史趋势不代表未来表现的限制说明。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required为false，引用并非强制；所列参考引用均对应中国神华2023—2025年年报及有效结果列表，无伪造、越界或明显无关引用。工具计算的指标未逐项标注公告引用不构成扣分。\"\n  }\n}"
+    },
+    {
+      "id": "e35",
+      "category": "诊股",
+      "question": "分析中国神华上市以来历年的 ROE 趋势。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 4,
+        "completeness": 4,
+        "citation": 4,
+        "weighted_total": 80.0
+      },
+      "reasons": {
+        "correctness": "2020—2025 年逐年 ROE、区间高点与低点、CAGR 和均值均与金标一致，核心结论正确；但未明确写出 2020—2025 年 ROE 区间变化 -0.55 个百分点，仅有首尾数值，属轻微遗漏。",
+        "completeness": "覆盖了可得年度范围 2020—2025、逐年 ROE、CAGR、均值、最高/最低年份及历史趋势不代表未来表现等大部分关键要点；缺少对区间变化 -0.55 个百分点的明确说明。",
+        "citation": "citation_required 为 false，不强制引用；答案列出的引用均来自有效结果列表，无越界或伪造，年度报告来源与数据年度总体相关。但正文仅在数据范围限制处标注 [1]，与具体年度数据及结论的对应性略不精确。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2697,
+        "completion_tokens": 1765,
+        "total_tokens": 4462
+      },
+      "elapsed_ms": 8552.553,
+      "raw_response": "{\n  \"correctness\": {\"score\": 4, \"reason\": \"2020—2025 年逐年 ROE、区间高点与低点、CAGR 和均值均与金标一致，核心结论正确；但未明确写出 2020—2025 年 ROE 区间变化 -0.55 个百分点，仅有首尾数值，属轻微遗漏。\"},\n  \"completeness\": {\"score\": 4, \"reason\": \"覆盖了可得年度范围 2020—2025、逐年 ROE、CAGR、均值、最高/最低年份及历史趋势不代表未来表现等大部分关键要点；缺少对区间变化 -0.55 个百分点的明确说明。\"},\n  \"citation\": {\"score\": 4, \"reason\": \"citation_required 为 false，不强制引用；答案列出的引用均来自有效结果列表，无越界或伪造，年度报告来源与数据年度总体相关。但正文仅在数据范围限制处标注 [1]，与具体年度数据及结论的对应性略不精确。\"}\n}"
+    },
+    {
+      "id": "e36",
+      "category": "选股",
+      "question": "找出 2025 年 ROE 大于 16% 的股票",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案列出的 8 只股票、公司名称、股票代码及 ROE 数值均与金标参考一致，并明确采用 2025-12-31 口径，核心结论和关键数字全部正确。",
+        "completeness": "答案完整覆盖了全部 8 只命中股票，明确说明筛选口径为 2025-12-31、ROE 大于 16%，并列出相应 ROE，关键要点齐全。",
+        "citation": "citation_required 为 false，引用不是强制要求；答案未给出引用标记或引用列表，也不存在伪造、越界或无关引用，符合要求。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [],
+        "out_of_range_indices": [],
+        "valid_marker_present": false,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 0,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 1962,
+        "completion_tokens": 247,
+        "total_tokens": 2209
+      },
+      "elapsed_ms": 1209.843,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"答案列出的 8 只股票、公司名称、股票代码及 ROE 数值均与金标参考一致，并明确采用 2025-12-31 口径，核心结论和关键数字全部正确。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"答案完整覆盖了全部 8 只命中股票，明确说明筛选口径为 2025-12-31、ROE 大于 16%，并列出相应 ROE，关键要点齐全。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"citation_required 为 false，引用不是强制要求；答案未给出引用标记或引用列表，也不存在伪造、越界或无关引用，符合要求。\"}\n}"
+    },
+    {
+      "id": "e37",
+      "category": "选股",
+      "question": "找出 2025 年毛利率大于 15% 且 ROE 大于 10% 的股票",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案列出的 11 只股票、股票代码、2025-12-31 口径及毛利率和 ROE 数值均与标准答案完全一致，筛选结论正确。",
+        "completeness": "完整覆盖全部命中公司及对应的毛利率、ROE 关键数据，并明确说明筛选口径为 2025-12-31，口径与限制说明基本齐全。",
+        "citation": "本题 citation_required 为 false，引用非强制要求；答案未提供引用，也未出现伪造、越界或无关引用。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [],
+        "out_of_range_indices": [],
+        "valid_marker_present": false,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 0,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2886,
+        "completion_tokens": 207,
+        "total_tokens": 3093
+      },
+      "elapsed_ms": 1039.987,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"答案列出的 11 只股票、股票代码、2025-12-31 口径及毛利率和 ROE 数值均与标准答案完全一致，筛选结论正确。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"完整覆盖全部命中公司及对应的毛利率、ROE 关键数据，并明确说明筛选口径为 2025-12-31，口径与限制说明基本齐全。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"本题 citation_required 为 false，引用非强制要求；答案未提供引用，也未出现伪造、越界或无关引用。\"}\n}"
+    },
+    {
+      "id": "e38",
+      "category": "选股",
+      "question": "找出 2025 年 ROE 大于 8% 且 PE 小于 20 的股票",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "答案列出的 9 只股票及代码与金标完全一致，全部命中美的集团、格力电器、海康威视、万华化学、伊利股份、长江电力、中国神华、中国铝业、中国石油；各公司 ROE 与 PE 数值均与期望数字一致（保留两位小数后完全相符），核心结论正确。",
+        "completeness": "答案完整覆盖全部 9 只符合条件的股票，并逐项给出公司代码、名称、ROE 和 PE，满足 ROE 大于 8% 且 PE 小于 20 的筛选条件；虽未明确写出报告期具体日期，但已明确为 2025 年口径，不影响关键要点覆盖。",
+        "citation": "citation_required 为 false，引用不是强制要求；答案未提供引用列表或引用标记，不存在伪造、越界或无关引用，自动引用检查亦未触发 hard_zero。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [],
+        "out_of_range_indices": [],
+        "valid_marker_present": false,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 0,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2621,
+        "completion_tokens": 473,
+        "total_tokens": 3094
+      },
+      "elapsed_ms": 2067.658,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案列出的 9 只股票及代码与金标完全一致，全部命中美的集团、格力电器、海康威视、万华化学、伊利股份、长江电力、中国神华、中国铝业、中国石油；各公司 ROE 与 PE 数值均与期望数字一致（保留两位小数后完全相符），核心结论正确。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"答案完整覆盖全部 9 只符合条件的股票，并逐项给出公司代码、名称、ROE 和 PE，满足 ROE 大于 8% 且 PE 小于 20 的筛选条件；虽未明确写出报告期具体日期，但已明确为 2025 年口径，不影响关键要点覆盖。\"\n  },\n  \"citation\": {\n    \"score\": 5,\n    \"reason\": \"citation_required 为 false，引用不是强制要求；答案未提供引用列表或引用标记，不存在伪造、越界或无关引用，自动引用检查亦未触发 hard_zero。\"\n  }\n}"
+    },
+    {
+      "id": "e39",
+      "category": "诊股",
+      "question": "分析中国神华 2025 年的 ROE 和毛利率。",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 5,
+        "weighted_total": 100.0
+      },
+      "reasons": {
+        "correctness": "正确继承中国神华这一公司上下文，2020-2025年各年ROE、区间变动-0.55个百分点、CAGR约-1.04%、均值13.35%及历史趋势不代表未来表现的说明均与金标一致，关键数字和结论无错误。",
+        "completeness": "覆盖逐年ROE、区间最高/最低、平均ROE、区间变化、CAGR及必要风险提示，金标要求的关键要点齐全。",
+        "citation": "citation_required为false，且未强制要求引用；答案所列[1]-[8]均与结果引用列表一致，对应各年度中国神华年度报告，未发现伪造、越界或完全无关引用，hard_zero为false。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 8,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 5
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2668,
+        "completion_tokens": 1056,
+        "total_tokens": 3724
+      },
+      "elapsed_ms": 5004.801,
+      "raw_response": "{\n  \"correctness\": {\"score\": 5, \"reason\": \"正确继承中国神华这一公司上下文，2020-2025年各年ROE、区间变动-0.55个百分点、CAGR约-1.04%、均值13.35%及历史趋势不代表未来表现的说明均与金标一致，关键数字和结论无错误。\"},\n  \"completeness\": {\"score\": 5, \"reason\": \"覆盖逐年ROE、区间最高/最低、平均ROE、区间变化、CAGR及必要风险提示，金标要求的关键要点齐全。\"},\n  \"citation\": {\"score\": 5, \"reason\": \"citation_required为false，且未强制要求引用；答案所列[1]-[8]均与结果引用列表一致，对应各年度中国神华年度报告，未发现伪造、越界或完全无关引用，hard_zero为false。\"}\n}"
+    },
+    {
+      "id": "e40",
+      "category": "对比",
+      "question": "对比中国神华和长江电力 2025 年的 ROE，谁更高？",
+      "judge_status": "ok",
+      "error": null,
+      "scores": {
+        "correctness": 5,
+        "completeness": 5,
+        "citation": 4,
+        "weighted_total": 96.0
+      },
+      "reasons": {
+        "correctness": "答案正确继承第二轮两家公司上下文，给出中国神华2025年毛利率35.08%、长江电力61.67%，并指出长江电力更高且高26.59个百分点，结论与关键数字均与标准答案一致。",
+        "completeness": "完整覆盖两家公司2025年毛利率、较高者及差值，并补充了毛利率口径、报告期和计算所用毛利润与营业收入，关键要点齐全。",
+        "citation": "citation_required为false，引用并非强制；所列10条引用均来自结果引用列表，属于两家公司2025年年报，未越界或伪造。但正文未将引用编号与具体结论逐一对应，引用覆盖和标注精确性一般。"
+      },
+      "citation_check": {
+        "citation_required": false,
+        "answer_marker_indices": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "out_of_range_indices": [],
+        "valid_marker_present": true,
+        "reference_overlap": [],
+        "reference_overlap_count": 0,
+        "result_citation_count": 10,
+        "hard_zero": false,
+        "hard_zero_reason": "",
+        "llm_citation_score": 4
+      },
+      "model": "deepseek-flash",
+      "usage": {
+        "prompt_tokens": 2348,
+        "completion_tokens": 703,
+        "total_tokens": 3051
+      },
+      "elapsed_ms": 3577.023,
+      "raw_response": "{\n  \"correctness\": {\n    \"score\": 5,\n    \"reason\": \"答案正确继承第二轮两家公司上下文，给出中国神华2025年毛利率35.08%、长江电力61.67%，并指出长江电力更高且高26.59个百分点，结论与关键数字均与标准答案一致。\"\n  },\n  \"completeness\": {\n    \"score\": 5,\n    \"reason\": \"完整覆盖两家公司2025年毛利率、较高者及差值，并补充了毛利率口径、报告期和计算所用毛利润与营业收入，关键要点齐全。\"\n  },\n  \"citation\": {\n    \"score\": 4,\n    \"reason\": \"citation_required为false，引用并非强制；所列10条引用均来自结果引用列表，属于两家公司2025年年报，未越界或伪造。但正文未将引用编号与具体结论逐一对应，引用覆盖和标注精确性一般。\"\n  }\n}"
+    }
+  ]
+}
