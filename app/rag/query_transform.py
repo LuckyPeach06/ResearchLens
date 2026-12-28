@@ -3,8 +3,10 @@
 本模块位于 RAG 检索链路的最前端，负责在真正调用 ``search_disclosures``
 之前，把用户问题整理成更适合年报/公告检索的查询语句。设计目标如下：
 
-1. **最小改动**：清晰问题（已包含公司全称、年份和单一标准主题）原样返回，
-   不改变现有检索行为；只有检测到模糊、指代、简称或复合问题时才改写。
+1. **最小改动**：清晰问题（已包含公司全称、年份和单一标准主题）默认原样
+   返回；针对“营业收入是多少”“主要业务是什么”这类通用自然问法，只追加
+   年报答案页口径提示词（如主要会计数据、合并利润表、报告期内公司从事的
+   主要业务），不改变用户原问题；模糊、指代、简称或复合问题按规则补全。
 2. **避免改写漂移**：规则改写只追加已识别的公司全称、年份和披露常见术语，
    不编造数字、公司或年份；可选的 LLM 改写必须通过白名单校验（输出中出现
    的股票代码、年份、数字与公司名只能来自原问题或已解析上下文），校验
@@ -181,6 +183,32 @@ class _FuzzyRule:
     terms: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class _AnswerHintRule:
+    """通用自然问法到年报答案页口径提示的规则。
+
+    这类规则与口语词扩展不同：用户问题的表述本身已经清晰，不包含模糊词；
+    但同一份年报中会有多个页面包含“营业收入”“主要业务”等字样，reranker
+    可能把母公司报表、分部表、附注或子公司业务说明排在前面。规则只在检索
+    内部追加年报常见披露口径提示，帮助召回和重排命中直接回答问题的页面，
+    不修改用户输入，也不改变评测题文本。
+
+    属性
+    ----
+    name:
+        规则名，写入 ``QueryRewrite.applied_rules``。
+    pattern:
+        匹配通用自然问法的正则；只匹配答案口径宽泛的典型问法，不匹配
+        “研发投入占营业收入的比例”这类已经限定的问题。
+    terms:
+        命中后追加的披露口径提示词；已存在于查询中的术语不会重复追加。
+    """
+
+    name: str
+    pattern: re.Pattern[str]
+    terms: tuple[str, ...]
+
+
 # 口语词扩展表。顺序即追加顺序；术语只取年报/公告中的常见披露表述，
 # 保持表小而稳定，不引入推断或数字。
 _FUZZY_RULES: tuple[_FuzzyRule, ...] = (
@@ -259,6 +287,28 @@ _FUZZY_RULES: tuple[_FuzzyRule, ...] = (
         name="fuzzy_cost",
         pattern=re.compile(r"成本高吗|成本怎么样|成本多少|花钱多吗"),
         terms=("营业成本", "毛利率"),
+    ),
+)
+
+
+# 答案页口径提示规则：面向“营业收入是多少”“主要业务是什么”这类正常用户
+# 问法，不改变问题文本，只为检索内部补充年报汇总口径/主要业务章节的提示词。
+# 正则只匹配宽泛问法：
+# - “研发投入占营业收入的比例是多少”中间有“的比例”，不会误触发；
+# - “中国神华2025年营收多少”使用“营收”，保持原有 no-op 行为；
+# - “营业收入分别是多少”等带“分别”的比较问法也不在范围内。
+_ANSWER_HINT_RULES: tuple[_AnswerHintRule, ...] = (
+    _AnswerHintRule(
+        name="answer_hint_financial_summary",
+        # 排除“茅台酒产品的营业收入是多少”这类“……的营业收入”产品/分部限定问法，
+        # 避免把产品收入问题错误引向合并利润表页面。
+        pattern=re.compile(r"(?<!的)营业收入\s*(?:是|为)?\s*多少"),
+        terms=("主要会计数据", "合并利润表"),
+    ),
+    _AnswerHintRule(
+        name="answer_hint_business_scope",
+        pattern=re.compile(r"(?:主要业务|主营业务)\s*(?:是|为)?\s*什么"),
+        terms=("报告期内公司从事的主要业务", "主营业务"),
     ),
 )
 
@@ -373,6 +423,8 @@ class _Detection:
         问题是否包含相对时间词。
     fuzzy_rules:
         命中的口语词扩展规则元组。
+    answer_hint_rules:
+        命中的答案页口径提示规则元组。
     topics:
         按首次出现位置排序的主题命中元组。
     subject_names:
@@ -394,6 +446,7 @@ class _Detection:
     pronoun: bool
     relative_time: bool
     fuzzy_rules: tuple[_FuzzyRule, ...]
+    answer_hint_rules: tuple[_AnswerHintRule, ...]
     topics: tuple[_TopicHit, ...]
     subject_names: tuple[str, ...]
     year: int | None
@@ -687,6 +740,9 @@ def _analyze(
     fuzzy_rules = tuple(
         rule for rule in _FUZZY_RULES if rule.pattern.search(question)
     )
+    answer_hint_rules = tuple(
+        rule for rule in _ANSWER_HINT_RULES if rule.pattern.search(question)
+    )
     topics = _find_topic_hits(question)
 
     valid_year = (
@@ -708,6 +764,7 @@ def _analyze(
         or pronoun
         or relative_time
         or fuzzy_rules
+        or answer_hint_rules
         or multi_aspect
     )
 
@@ -726,6 +783,7 @@ def _analyze(
     if relative_time:
         rules.append("relative_time")
     rules.extend(rule.name for rule in fuzzy_rules)
+    rules.extend(rule.name for rule in answer_hint_rules)
     if multi_aspect:
         rules.append("multi_aspect")
     if append_year:
@@ -739,12 +797,38 @@ def _analyze(
         pronoun=pronoun,
         relative_time=relative_time,
         fuzzy_rules=fuzzy_rules,
+        answer_hint_rules=answer_hint_rules,
         topics=topics,
         subject_names=subject_names,
         year=valid_year,
         append_year=append_year,
         multi_aspect=multi_aspect,
         rules=tuple(rules),
+    )
+
+
+def _is_answer_hint_only(detection: _Detection) -> bool:
+    """判断本次检测是否只命中答案页口径提示规则。
+
+    参数
+    ----
+    detection:
+        规则检测结果。
+
+    返回
+    ----
+    bool
+        当触发的规则全部属于 ``answer_hint_rules`` 时返回 True。这类问题
+        本身是清晰问法，只是需要追加检索口径提示，不需要进入 LLM 改写。
+
+    说明
+    ----
+    如果同时命中模糊问法、相对时间、上下文公司等规则，仍按原逻辑允许
+    LLM 改写，保持现有行为不变。
+    """
+    hint_names = {rule.name for rule in detection.answer_hint_rules}
+    return bool(detection.rules) and all(
+        name in hint_names for name in detection.rules
     )
 
 
@@ -850,9 +934,10 @@ def _rule_rewrite(normalized: str, detection: _Detection) -> QueryRewrite:
         else:
             body = f"{names_text} {body}"
 
-    # 2. 口语词扩展：只追加问题中尚未出现的标准披露术语，保持原有语序。
+    # 2. 口语词扩展与答案页口径提示：只追加问题中尚未出现的标准披露术语，
+    #    保持原有语序；答案页提示不改变用户问题本身。
     added_terms: list[str] = []
-    for rule in detection.fuzzy_rules:
+    for rule in (*detection.fuzzy_rules, *detection.answer_hint_rules):
         for term in rule.terms:
             if term in body or term in added_terms:
                 continue
@@ -1404,6 +1489,8 @@ def rewrite_query(
     ----
     - 先做规则检测，未命中任何规则时直接返回 no-op，不访问缓存也不调用
       LLM，保证清晰问题的行为与改造前完全一致；
+    - 仅命中答案页口径提示规则（``answer_hint_rules``）的清晰问法直接走
+      规则改写，不调用 LLM；同时命中模糊/指代/上下文规则时保持原 LLM 逻辑；
     - 命中规则后先查缓存；缓存命中时返回 ``cache_hit=True`` 且 ``usage``
       为空，不重复计费；
     - LLM 改写成功结果按 ``use_llm=True`` 的 key 缓存；LLM 失败回退规则
@@ -1436,7 +1523,7 @@ def rewrite_query(
         return replace(cached, cache_hit=True, usage={})
 
     llm_error: str | None = None
-    if use_llm:
+    if use_llm and not _is_answer_hint_only(detection):
         try:
             llm_result = _llm_rewrite(
                 normalized,

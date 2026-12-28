@@ -29,6 +29,7 @@ from app.agent.nodes.params import (
 )
 from app.agent.nodes.planner import plan as plan_node
 from app.agent.state import ResearchState
+from app.data.pool import STOCK_ALIASES, STOCK_POOL
 from app.tools.metrics import SUPPORTED_METRICS
 
 
@@ -145,6 +146,64 @@ def test_parse_name_and_code_of_same_company_is_deduplicated():
 
     assert result["code"] == "601088"
     assert result["codes"] == ["601088"]
+
+
+def test_parse_company_short_aliases():
+    """公司常用简称可解析为股票池代码，同时不改变全称与代码的解析结果。"""
+    cases = [
+        ("神华去年卖了多少煤？", ["601088"], "601088"),
+        ("长电去年发了多少电？", ["600900"], "600900"),
+        ("茅台是干什么的？", ["600519"], "600519"),
+        ("茅台酒去年卖了多少？", ["600519"], "600519"),
+        ("京东方主要业务是什么？", ["000725"], "000725"),
+        ("中石化2020年营业收入是多少？", ["600028"], "600028"),
+        ("中石油2024年营业收入是多少？", ["601857"], "601857"),
+        ("中铝2021年营业收入是多少？", ["601600"], "601600"),
+    ]
+    for question, expected_codes, expected_code in cases:
+        result = parse_params(
+            {
+                "question": question,
+                "intent": "fact",
+                "plan": _fact_plan(),
+            }
+        )
+        assert result["codes"] == expected_codes, question
+        assert result["code"] == expected_code, question
+
+
+def test_parse_multiple_company_aliases_in_order():
+    """多个公司简称按出现顺序解析，并去重同一公司的重复简称。"""
+    result = parse_params(
+        {
+            "question": "对比神华和长电2025年的营业收入",
+            "intent": "compare",
+            "plan": _fact_plan(),
+        }
+    )
+    assert result["codes"] == ["601088", "600900"]
+    assert "code" not in result
+
+    same_company = parse_params(
+        {
+            "question": "贵州茅台和茅台酒2025年的营业收入对比",
+            "intent": "compare",
+            "plan": _fact_plan(),
+        }
+    )
+    assert same_company["codes"] == ["600519"]
+    assert same_company["code"] == "600519"
+
+
+def test_stock_aliases_are_controlled_and_valid():
+    """简称必须是股票池中的合法代码、至少两字且不与公司全称重复。"""
+    pool_codes = {item["code"] for item in STOCK_POOL}
+    pool_names = {item["name"] for item in STOCK_POOL}
+    assert STOCK_ALIASES
+    for alias, code in STOCK_ALIASES.items():
+        assert code in pool_codes, alias
+        assert len(alias) >= 2, alias
+        assert alias not in pool_names, alias
 
 
 def test_parse_multiple_companies_expands_plan_steps_per_code():

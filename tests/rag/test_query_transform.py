@@ -109,6 +109,112 @@ def test_clear_query_question_is_noop_and_skips_cache():
     assert cache.stats() == {"hits": 0, "misses": 0, "size": 0}
 
 
+def test_answer_hint_financial_summary_rewrites_without_changing_question():
+    """通用营业收入问法追加口径提示，但原问题和子查询结构不变。"""
+    question = "中国铝业2021年营业收入是多少？"
+    result = rewrite_query(
+        question,
+        code="601600",
+        year=2021,
+        cache=_fresh_cache(),
+    )
+
+    assert result.original == question
+    assert result.rewritten.startswith(question)
+    assert "主要会计数据" in result.rewritten
+    assert "合并利润表" in result.rewritten
+    assert result.applied_rules == ("answer_hint_financial_summary",)
+    assert result.sub_queries == ()
+
+
+def test_answer_hint_financial_summary_skips_product_qualified_question():
+    """产品/分部限定问法（如“产品的营业收入”）不触发通用财务口径提示。"""
+    question = "贵州茅台 2025 年茅台酒产品的营业收入是多少？"
+    result = rewrite_query(
+        question,
+        code="600519",
+        year=2025,
+        cache=_fresh_cache(),
+    )
+
+    assert result.rewritten == question
+    assert result.applied_rules == ()
+    assert "主要会计数据" not in result.rewritten
+    assert "合并利润表" not in result.rewritten
+
+
+def test_answer_hint_multi_year_query_does_not_append_year():
+    """多年度问题（year=None）只追加口径提示，不误补年份。"""
+    result = rewrite_query(
+        "长江电力上市以来营业收入是多少？",
+        code="600900",
+        year=None,
+        cache=_fresh_cache(),
+    )
+
+    assert "主要会计数据" in result.rewritten
+    assert "合并利润表" in result.rewritten
+    assert result.applied_rules == ("answer_hint_financial_summary",)
+    assert "2025年" not in result.rewritten
+
+
+def test_answer_hint_business_scope_appends_section_terms():
+    """通用主要业务问法补充年报主要业务章节口径，并按上下文补年份。"""
+    result = rewrite_query(
+        "京东方A主要业务是什么？",
+        code="000725",
+        year=2025,
+        cache=_fresh_cache(),
+    )
+
+    assert "报告期内公司从事的主要业务" in result.rewritten
+    assert "主营业务" in result.rewritten
+    assert result.applied_rules == (
+        "answer_hint_business_scope",
+        "context_year",
+    )
+    assert "2025年" in result.rewritten
+
+
+def test_answer_hints_do_not_trigger_for_specific_questions():
+    """已限定口径或使用其他表述的问题不误触发答案页提示。"""
+    assert detect_rewrite_rules(
+        "宁德时代 2025 年研发投入占营业收入的比例是多少？",
+        code="300750",
+        year=2025,
+    ) == ()
+    assert detect_rewrite_rules(
+        "中国神华 2025 年营收多少？",
+        code="601088",
+        year=2025,
+    ) == ()
+    assert detect_rewrite_rules(
+        "中国神华2025年度现金分红预案中每10股派发现金股利多少元？",
+        code="601088",
+        year=2025,
+    ) == ()
+
+
+def test_answer_hint_only_does_not_call_llm_even_when_enabled():
+    """仅命中答案页提示规则的清晰问题不调用 LLM，直接走规则改写。"""
+    def should_not_call(prompt: str) -> LLMResponse:
+        raise AssertionError("仅命中答案页提示规则时不应调用 LLM")
+
+    result = rewrite_query(
+        "中国铝业2021年营业收入是多少？",
+        code="601600",
+        year=2021,
+        use_llm=True,
+        cache=_fresh_cache(),
+        llm_invoke=should_not_call,
+    )
+
+    assert result.used_llm is False
+    assert "主要会计数据" in result.rewritten
+    assert "合并利润表" in result.rewritten
+    assert result.applied_rules == ("answer_hint_financial_summary",)
+
+
 def test_comparison_and_nested_metric_questions_are_not_split():
     """公司对比与“研发投入占营收”这类嵌套表达不误拆子查询。"""
     assert detect_rewrite_rules(

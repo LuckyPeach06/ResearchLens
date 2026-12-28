@@ -15,7 +15,7 @@
    问题会把 ``get_financials`` / ``calc_metrics`` / ``calc_metrics_series``
    按公司展开为多个 act 步骤，每个步骤带各自的公司 ``code``。
 
-当前阶段采用确定性规则解析，不调用 LLM；无法识别的字段保持缺失，
+当前实现采用确定性规则解析，不调用 LLM；无法识别的字段保持缺失，
 由后续工具参数校验失败后在 act 节点记录并降级。
 """
 
@@ -31,7 +31,7 @@ import duckdb
 
 from app.agent.state import PlanStep, ResearchState, TimeScope
 from app.data.db import open_existing_db
-from app.data.pool import STOCK_POOL
+from app.data.pool import STOCK_ALIASES, STOCK_POOL
 from app.tools.metrics import SUPPORTED_METRICS
 
 
@@ -149,12 +149,33 @@ _SUFFIX_OPERATOR_MAP: dict[str, str] = {
     "以内": "<=",
 }
 
-# 股票池公司名称，按名称长度降序匹配，避免短名称抢占长名称。
-_STOCK_POOL_BY_NAME_LENGTH = sorted(
-    STOCK_POOL,
-    key=lambda item: len(item["name"]),
-    reverse=True,
-)
+def _build_company_mentions() -> list[tuple[str, str]]:
+    """构造公司名称/简称到股票代码的匹配列表。
+
+    返回
+    ----
+    list[tuple[str, str]]
+        ``(匹配词, 股票代码)`` 列表，包含股票池公司全称与受控简称，并按
+        匹配词长度降序排列。
+
+    说明
+    ----
+    - 长名称优先匹配，避免“贵州茅台”被“茅台”等短简称提前切分；
+    - 简称来自 ``STOCK_ALIASES``，只做精确子串匹配，不做拼音或模糊匹配；
+    - 解析时配合已占用字符区间判断，短简称不会与完整名称或股票代码重复命中。
+    """
+    mentions: list[tuple[str, str]] = [
+        (item["name"], item["code"]) for item in STOCK_POOL
+    ]
+    mentions.extend(
+        (alias, code) for alias, code in STOCK_ALIASES.items()
+    )
+    mentions.sort(key=lambda pair: len(pair[0]), reverse=True)
+    return mentions
+
+
+# 股票池公司名称与常用简称，按匹配词长度降序匹配，避免短名称抢占长名称。
+_COMPANY_MENTIONS_BY_LENGTH = _build_company_mentions()
 
 # 6 位股票代码。
 _STOCK_CODE_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
@@ -300,13 +321,14 @@ def _find_company_codes(question: str) -> list[str]:
     ----
     list[str]
         按在问题中首次出现位置排序、去重后的股票代码列表。支持直接出现
-        的 6 位数字代码，以及股票池公司全称。
+        的 6 位数字代码、股票池公司全称以及受控常用简称。
 
     说明
     ----
-    - 公司名称按长度降序匹配，避免短名称抢占长名称的位置；
-    - 已经匹配为代码或更长公司名称的字符区间不会被短名称重复匹配；
-    - 不在股票池中的公司简称当前不做别名扩展。
+    - 匹配优先级为：6 位股票代码 > 公司全称 > 常用简称；
+    - 公司全称与简称按匹配词长度降序匹配，避免短名称抢占长名称的位置；
+    - 已经匹配为代码或更长名称/简称的字符区间不会被更短的简称重复匹配；
+    - 简称仅来自股票池维护的受控别名表，不做拼音、错别字或模糊匹配。
     """
     hits: list[tuple[int, str]] = []
     occupied: list[tuple[int, int]] = []
@@ -316,14 +338,13 @@ def _find_company_codes(question: str) -> list[str]:
         hits.append((match.start(), match.group(1)))
         occupied.append((match.start(), match.end()))
 
-    # 2. 再匹配股票池公司全称；按名称长度降序，跳过已占用区间。
-    for item in _STOCK_POOL_BY_NAME_LENGTH:
-        name = item["name"]
-        for match in re.finditer(re.escape(name), question):
+    # 2. 再匹配股票池公司全称与常用简称；按匹配词长度降序，跳过已占用区间。
+    for mention, code in _COMPANY_MENTIONS_BY_LENGTH:
+        for match in re.finditer(re.escape(mention), question):
             span = (match.start(), match.end())
             if any(span[0] < end and start < span[1] for start, end in occupied):
                 continue
-            hits.append((span[0], item["code"]))
+            hits.append((span[0], code))
             occupied.append(span)
 
     # 3. 按首次出现位置排序并按代码去重。

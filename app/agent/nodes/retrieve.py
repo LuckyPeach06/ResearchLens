@@ -62,9 +62,11 @@ MAX_MERGED_DOCS = DEFAULT_MAX_MERGED_DOCS
 # 正常投研问题实测分数在 0.16 以上，乱码类问题低于 0.05。
 MIN_RERANK_SCORE = 0.10
 
-# 多年度检索参数：每年召回 Top2（足够覆盖趋势问题），最终最多保留 8 条，
-# 多公司 × 多年份总调用次数硬上限 12 次，避免上下文与费用膨胀。
-MULTI_YEAR_TOP_K = 2
+# 多年度检索参数：每年召回 Top3（比单年 Top5 窄，但比原来的 Top2 多留
+# 一条备选，避免正确页排第 3 时完全进不了候选池），最终最多保留 8 条，
+# 多公司 × 多年份总调用次数硬上限 12 次，避免上下文与费用膨胀；
+# 每年保底 1 条后的剩余名额按 rerank 分数从高到低全局选择。
+MULTI_YEAR_TOP_K = 3
 MAX_MULTI_YEAR_DOCS = 8
 MAX_MULTI_YEAR_CALLS = 12
 
@@ -432,6 +434,96 @@ def _attach_rewrite_metadata(
     return payload
 
 
+def _doc_rerank_score(doc: dict[str, Any]) -> float:
+    """读取检索片段的 rerank 分数，用于多年度剩余名额排序。
+
+    参数
+    ----
+    doc:
+        ``search_disclosures`` 返回的单条片段字典。
+
+    返回
+    ----
+    float
+        ``score`` 字段为数值时返回浮点值；缺失、布尔值或非数值时返回
+        0.0，保证排序过程不会因脏数据抛异常。
+    """
+    if not isinstance(doc, dict):
+        return 0.0
+    score = doc.get("score")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return 0.0
+    return float(score)
+
+
+def _select_multi_year_docs(
+    year_buckets: dict[int, list[dict[str, Any]]],
+    years: list[int],
+    max_docs: int = MAX_MULTI_YEAR_DOCS,
+) -> list[dict[str, Any]]:
+    """从按年份分组的候选中选择最终多年度文档。
+
+    参数
+    ----
+    year_buckets:
+        年份到该年候选列表的映射；每年内部已按 rerank 顺序排列并完成
+        去重、低分过滤。
+    years:
+        按升序排列的年份列表；输出与保底选择都按该顺序处理。
+    max_docs:
+        最终最多保留的文档数，默认 ``MAX_MULTI_YEAR_DOCS``。
+
+    返回
+    ----
+    list[dict[str, Any]]
+        按年份升序、同一年内按原始候选顺序排列的选中文档列表；总数不超过
+        ``max_docs``，每个有候选的年份至少保留 1 条（候选年份数不超过
+        ``max_docs`` 时）。
+
+    说明
+    ----
+    - 第一轮先为每个非空年份保留第 1 条，保证年份覆盖；
+    - 第二轮收集所有年份第 2 条及之后的候选，按 rerank 分数降序选择，
+      同分时按年份升序、原顺序升序稳定排序，填满剩余名额；
+    - 不再按年份顺序优先把剩余名额分给最早年份，避免较晚年份的正确
+      备选页被固定挤掉；
+    - 不修改传入的 ``year_buckets`` 与各候选列表。
+    """
+    selected_by_year: dict[int, list[tuple[int, dict[str, Any]]]] = {
+        year: [] for year in years
+    }
+    selected_count = 0
+
+    # 第一轮：每个非空年份先保底 1 条，保证趋势覆盖每个年份。
+    for year in years:
+        docs = year_buckets.get(year) or []
+        if docs and selected_count < max_docs:
+            selected_by_year[year].append((0, docs[0]))
+            selected_count += 1
+
+    # 第二轮：把各年份多出来的候选汇总后按 rerank 分数全局排序。
+    extras: list[tuple[float, int, int, dict[str, Any]]] = []
+    for year in years:
+        docs = year_buckets.get(year) or []
+        for index, doc in enumerate(docs[1:], start=1):
+            extras.append((_doc_rerank_score(doc), year, index, doc))
+    extras.sort(key=lambda item: (-item[0], item[1], item[2]))
+
+    remaining = max_docs - selected_count
+    for _, year, index, doc in extras:
+        if remaining <= 0:
+            break
+        selected_by_year[year].append((index, doc))
+        remaining -= 1
+
+    # 输出按年份升序，每年内部按原始候选顺序排列，保持结果稳定可复现。
+    selected: list[dict[str, Any]] = []
+    for year in years:
+        for _, doc in sorted(selected_by_year[year], key=lambda pair: pair[0]):
+            selected.append(doc)
+    return selected
+
+
 def _retrieve_multi_year(
     *,
     query: str,
@@ -467,6 +559,8 @@ def _retrieve_multi_year(
     - 每年每个公司调用一次 ``search_disclosures``，``top_k`` 为
       ``MULTI_YEAR_TOP_K``；调用前先过滤低分片段，再截断到每年
       ``MULTI_YEAR_TOP_K`` 条；
+    - 每年先保底保留第 1 条，剩余名额从各年份第 2 条及之后的候选中按
+      rerank 分数从高到低全局选择；
     - 多公司 × 多年份总调用数最多 ``MAX_MULTI_YEAR_CALLS`` 次，超过后
       停止调用并写截断提示；
     - 不执行查询改写子查询，避免调用数膨胀；主查询异常向上传递；
@@ -530,36 +624,11 @@ def _retrieve_multi_year(
         if year in attempted_years and not deduped_by_year[year]
     ]
 
-    # 4. 先保证每个非空年份保留 1 条，再用剩余名额按年份升序补第 2 条，
+    # 4. 每年先保底 1 条，剩余名额按 rerank 分数从高到低全局选择；
     #    最后按年份升序展开并做全局去重。
-    first_by_year: dict[int, dict[str, Any]] = {}
-    extras_by_year: dict[int, list[dict[str, Any]]] = {
-        year: [] for year in years
-    }
-    selected_count = 0
-    for year in years:
-        docs = deduped_by_year[year]
-        if docs and selected_count < MAX_MULTI_YEAR_DOCS:
-            first_by_year[year] = docs[0]
-            selected_count += 1
-
-    remaining = MAX_MULTI_YEAR_DOCS - selected_count
-    for year in years:
-        if remaining <= 0:
-            break
-        docs = deduped_by_year[year]
-        for doc in docs[1:]:
-            if remaining <= 0:
-                break
-            extras_by_year[year].append(doc)
-            remaining -= 1
-
-    ordered: list[dict[str, Any]] = []
-    for year in years:
-        if year in first_by_year:
-            ordered.append(first_by_year[year])
-        ordered.extend(extras_by_year[year])
-    selected = _merge_multi_code_results(ordered)
+    selected = _merge_multi_code_results(
+        _select_multi_year_docs(deduped_by_year, years)
+    )
 
     # 5. 提示：空年份提示；调用次数被截断时追加截断提示；全部为空时
     #    首条使用统一的 EMPTY_RESULTS_NOTICE。
@@ -616,7 +685,8 @@ def retrieve(state: ResearchState) -> dict[str, Any]:
       一致；
     - ``time_scope.years`` 含多个有效整数年份时进入多年度检索：按年升序
       调用，每年 ``MULTI_YEAR_TOP_K`` 条，过滤后保证每个非空年份至少
-      保留 1 条，总数最多 ``MAX_MULTI_YEAR_DOCS`` 条；只使用主查询，
+      保留 1 条，剩余名额按 rerank 分数全局选择，总数最多
+      ``MAX_MULTI_YEAR_DOCS`` 条；只使用主查询，
       不展开子查询；多公司 × 多年份最多 ``MAX_MULTI_YEAR_CALLS`` 次；
     - 多公司单年（``codes`` 去重后长度 > 1）时按公司顺序循环调用
       ``search_disclosures``，每家公司透传相同主查询 / year / top_k 和

@@ -451,12 +451,12 @@ def test_demo_chat_three_turn_follow_up_keeps_context_and_citations(
         assert "校验：通过" in outputs[index - 1]
 
     # 检索参数：每轮都使用延续后的 code=601088、year=2025。
-    # 第一轮问题已包含公司全称、年份和单一主题，查询原样不变；
+    # 第一轮通用营业收入问法保留原问题并追加答案页口径提示；
     # 第二轮为指代追问，补全公司名与年份；第三轮为并列双主题追问，
     # 额外拆出“毛利率”和“净资产收益率”两条子查询。
     assert len(retrieval_calls) == 5
     assert [call["query"] for call in retrieval_calls] == [
-        questions[0],
+        f"{questions[0]} 主要会计数据 合并利润表",
         "中国神华 2025年 那它的净利润是多少？",
         "中国神华 2025年 它的毛利率和 ROE 是多少？",
         "中国神华 2025年 毛利率",

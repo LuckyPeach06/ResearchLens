@@ -33,6 +33,7 @@ from app.agent.nodes.retrieve import (
     MULTI_YEAR_TOP_K,
     MULTI_YEAR_TRUNCATED_NOTICE,
     SUB_QUERY_TOP_K,
+    _select_multi_year_docs,
     retrieve,
 )
 from app.agent.state import ResearchState
@@ -813,7 +814,7 @@ def test_prepare_turn_resets_query_rewrite_state():
 def test_retrieve_multi_years_calls_each_year_in_order_and_keeps_report_year(
     monkeypatch,
 ):
-    """多年度按年份升序逐年调用，每年 Top2，结果保序且保留 report_year。"""
+    """多年度按年份升序逐年调用，每年 Top3，结果保序且保留 report_year。"""
     clear_query_cache()
     captured: list[dict[str, Any]] = []
 
@@ -994,6 +995,116 @@ def test_retrieve_multi_years_caps_at_max_docs_and_keeps_every_year(monkeypatch)
     assert doc_years == sorted(doc_years)
     assert len(result["citations"]) <= MAX_MULTI_YEAR_DOCS
     assert "notices" not in result
+
+
+def test_select_multi_year_docs_picks_highest_score_extras_across_years():
+    """每年保底一条后，剩余名额按 rerank 分数全局选择而非优先最早年份。"""
+    year_buckets = {
+        2020: [
+            _make_doc("2020-a", 1, report_year=2020, score=0.90),
+            _make_doc("2020-b", 2, report_year=2020, score=0.20),
+        ],
+        2021: [
+            _make_doc("2021-a", 1, report_year=2021, score=0.80),
+        ],
+        2023: [
+            _make_doc("2023-a", 1, report_year=2023, score=0.70),
+            _make_doc("2023-b", 2, report_year=2023, score=0.95),
+            _make_doc("2023-c", 3, report_year=2023, score=0.60),
+        ],
+    }
+
+    selected = _select_multi_year_docs(
+        year_buckets,
+        [2020, 2021, 2023],
+        max_docs=4,
+    )
+
+    # 2020/2021/2023 各保底第 1 条后，唯一剩余名额给全局最高分的 2023-b。
+    assert [doc["doc_id"] for doc in selected] == [
+        "2020-a",
+        "2021-a",
+        "2023-a",
+        "2023-b",
+    ]
+
+
+def test_select_multi_year_docs_tie_score_falls_back_to_year_order():
+    """剩余候选同分时按年份升序、原顺序稳定选择。"""
+    year_buckets = {
+        2020: [
+            _make_doc("2020-a", 1, report_year=2020, score=0.50),
+            _make_doc("2020-b", 2, report_year=2020, score=0.50),
+        ],
+        2021: [
+            _make_doc("2021-a", 1, report_year=2021, score=0.50),
+            _make_doc("2021-b", 2, report_year=2021, score=0.50),
+        ],
+        2023: [
+            _make_doc("2023-a", 1, report_year=2023, score=0.50),
+            _make_doc("2023-b", 2, report_year=2023, score=0.50),
+        ],
+    }
+
+    selected = _select_multi_year_docs(
+        year_buckets,
+        [2020, 2021, 2023],
+        max_docs=4,
+    )
+
+    assert [doc["doc_id"] for doc in selected] == [
+        "2020-a",
+        "2020-b",
+        "2021-a",
+        "2023-a",
+    ]
+
+
+def test_retrieve_multi_years_uses_top3_and_keeps_late_year_extra(monkeypatch):
+    """多年度每年取 Top3，较晚年份的高分备选页能进入最终 8 条结果。"""
+    clear_query_cache()
+    captured: list[dict[str, Any]] = []
+
+    def fake_search(**kwargs: Any) -> list[dict[str, Any]]:
+        captured.append(kwargs)
+        year = kwargs["year"]
+        if year == 2023:
+            scores = (0.60, 0.50, 0.99)
+        else:
+            base = {2020: 0.90, 2021: 0.80, 2022: 0.70}[year]
+            scores = (base, 0.10, 0.10)
+        return [
+            _make_doc(
+                f"doc-{year}-{index}",
+                index,
+                report_year=year,
+                chunk_index=index,
+                text=f"{year} 片段{index}",
+                score=score,
+            )
+            for index, score in enumerate(scores, start=1)
+        ]
+
+    monkeypatch.setattr(retrieve_module, "search_disclosures", fake_search)
+
+    result = retrieve(
+        {
+            "question": "中国神华最近几年营业收入是多少？",
+            "code": "601088",
+            "time_scope": {"years": [2020, 2021, 2022, 2023]},
+        }
+    )
+
+    assert MULTI_YEAR_TOP_K == 3
+    assert all(call["top_k"] == 3 for call in captured)
+    assert len(result["docs"]) == MAX_MULTI_YEAR_DOCS == 8
+    doc_ids = [doc["doc_id"] for doc in result["docs"]]
+    # 2023 年第 2、3 条高分备选页都进入最终结果。
+    assert "doc-2023-2" in doc_ids
+    assert "doc-2023-3" in doc_ids
+    doc_years = [doc["report_year"] for doc in result["docs"]]
+    assert doc_years == sorted(doc_years)
+    assert set(doc_years) == {2020, 2021, 2022, 2023}
 
 
 def test_retrieve_multi_years_dedupes_identical_docs(monkeypatch):
