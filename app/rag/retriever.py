@@ -66,6 +66,7 @@ def dense_retrieve(
     #    Qdrant 需要 code 的 keyword 索引和 report_year 的 integer 索引；
     #    两者同时传入时为 AND 关系，都未传时 query_filter=None。
     must_conditions: list[models.FieldCondition] = []
+    # code/year 过滤下推到 Qdrant，返回的 top_k 是过滤范围内的前 N 条。
     if code is not None:
         must_conditions.append(
             models.FieldCondition(
@@ -104,6 +105,7 @@ def dense_retrieve(
 
     # 5. 把 Qdrant point 映射成检索模块统一的结果结构。
     #    payload 缺字段时返回 None，保持与 BM25 / hybrid 输出字段一致。
+    # 字段结构与 BM25/hybrid 对齐，便于上层融合、重排和引用校验复用。
     results = []
     for item in response.points:
         payload = item.payload or {}

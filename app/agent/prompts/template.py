@@ -52,6 +52,7 @@ def _extract_variables(template: str) -> tuple[str, ...]:
             continue
 
         # 只允许简单的标识符变量名，拒绝属性访问、下标、位置参数和空占位符。
+        # 同时拒绝格式说明符与转换符，避免模板执行额外格式化逻辑。
         if not field_name.isidentifier():
             raise ValueError(
                 "Prompt 模板只支持 {变量名} 形式的占位符，"
@@ -142,6 +143,7 @@ class PromptTemplate:
             存在缺失变量或多余变量时抛出，错误信息包含模板名称、版本和
             具体变量名，便于定位调用方与模板的契约不一致。
         """
+        # 双向校验变量契约：缺少占位符取值或传入多余变量都直接报错。
         missing = [name for name in self.variables if name not in values]
         extra = sorted(set(values) - set(self.variables))
         if missing or extra:

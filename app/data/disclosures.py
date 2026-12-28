@@ -258,6 +258,7 @@ def download_pdf(
                     f"上限 {MAX_PDF_BYTES} 字节"
                 )
 
+            # 流式写入 .part 并累计字节数，超过上限立即中止，避免占满磁盘。
             total_bytes = 0
             with temp_path.open("wb") as file:
                 for chunk in response.iter_bytes(chunk_size=CHUNK_SIZE):
@@ -268,6 +269,7 @@ def download_pdf(
                         )
                     file.write(chunk)
 
+        # 校验通过后才原子替换正式文件，损坏/半截 PDF 不会覆盖已有合法文件。
         page_count = validate_pdf(temp_path)
         temp_path.replace(destination)
 

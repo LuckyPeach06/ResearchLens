@@ -44,6 +44,7 @@ def _build_embedding_endpoint() -> str:
     if not base_url:
         raise RuntimeError("未配置 embed_base_url，无法调用 Embedding 接口")
 
+    # 兼容配置里已写完整 /embeddings 路径的情况，避免重复拼接。
     if base_url.endswith("/embeddings"):
         return base_url
     return f"{base_url}/embeddings"
@@ -92,6 +93,7 @@ def _parse_embedding_response(
             raise RuntimeError(f"Embedding 返回的 index 不合法：{index!r}")
         indexed_items.append((index, item))
 
+    # 服务端可能乱序返回 data，必须按 index 还原为输入顺序并校验无缺号。
     indexed_items.sort(key=lambda pair: pair[0])
     indexes = [index for index, _ in indexed_items]
     if indexes != list(range(expected_count)):
@@ -101,6 +103,7 @@ def _parse_embedding_response(
 
     vectors: list[list[float]] = []
     for _, item in indexed_items:
+        # 维度必须与 Qdrant 集合配置一致，否则写入后无法检索。
         embedding = item.get("embedding")
         if not isinstance(embedding, list):
             raise RuntimeError("Embedding 返回的 embedding 不是列表")
@@ -220,6 +223,7 @@ def embed_texts(
     # create_http_client 根据 NETWORK_PREFER_IPV4 决定是否强制走 IPv4。
     prefer_ipv4 = prefer_ipv4_enabled(settings)
     with create_http_client(timeout=EMBED_TIMEOUT, prefer_ipv4=prefer_ipv4) as client:
+        # 按 batch_size 分批请求并保持原始顺序拼接，避免超过服务端单次限制。
         for start in range(0, len(texts), batch_size):
             batch = texts[start:start + batch_size]
             batch_vectors = _request_embeddings(

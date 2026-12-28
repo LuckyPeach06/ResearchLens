@@ -7,16 +7,20 @@
 2. ``/ui/static/*``：通过 Starlette ``StaticFiles`` 提供页面所需的 CSS、JS、
    logo 与 favicon 静态文件，全部为本地资源，不依赖外部 CDN。
 
-页面本身是一个纯文本聊天工作台，通过现有接口完成交互：
+页面本身是聊天式投研工作台，通过现有接口完成交互：
 
+- ``GET /auth/me``、``POST /auth/login|register|logout``：登录/注册与当前用户；
 - ``GET /sessions`` / ``GET /sessions/{id}`` / ``DELETE /sessions/{id}``：会话列表、
   历史消息与删除；
-- ``POST /chat``：SSE 流式问答（``start / progress / answer / done / error``）；
+- ``POST /chat``：SSE 流式问答（``start / progress / reset / delta / answer / done / error``），
+  最终正文使用安全 Markdown 渲染；
+- ``GET /reports/{doc_id}/pages/{page}``、``.../image``、``.../file``、``.../download``：
+  参考文献原文悬浮弹窗、原页图片/文本切换与 PDF 预览/下载；
 - ``GET /health``：侧栏底部服务状态展示。
 
 边界
 ----
-- 页面不包含登录鉴权、附件上传、语音、模型切换等能力；
+- 页面不包含附件上传、语音、模型切换等能力；
 - 静态目录只读，不做文件写入；路由不经过请求守卫中间件（守卫只拦截
   ``POST /chat``）。
 """

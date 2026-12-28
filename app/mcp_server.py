@@ -2,7 +2,7 @@
 
 定位
 ----
-本模块是项目的**可选扩展点**，不属于主链路依赖：
+本模块是项目的**可选适配层**，不属于主链路依赖：
 
 - 项目正常启动、LangGraph 编排和脚本运行仍然直接调用
   ``app/tools/*.py`` 中的进程内函数，不启动 MCP Server；
@@ -78,6 +78,7 @@ def _call_tool(func: Callable[..., dict[str, Any]], *args, **kwargs) -> dict[str
     try:
         return func(*args, **kwargs)
     except (ValueError, RuntimeError) as exc:
+        # 只转换可预期的参数/运行时错误；其他异常交给 SDK 记录堆栈不泄露内部细节。
         raise ToolError(str(exc)) from exc
 
 

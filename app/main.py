@@ -30,7 +30,7 @@
    - 命令行：``uvicorn app.main:app --host 127.0.0.1 --port 8000``；
    - 模块方式：``python -m app.main``，监听 ``APP_HOST`` / ``APP_PORT``。
 
-部署/启动脚本属于后续服务化任务。
+启动方式见 scripts/run.sh、uvicorn 或 python -m app.main。
 """
 
 from __future__ import annotations

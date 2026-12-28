@@ -725,9 +725,11 @@ def router(state: ResearchState) -> dict[str, Any]:
 
     rule_intent = _by_rule(question)
     if rule_intent is not None:
+        # 规则命中时零 LLM 调用，合规红线/寒暄/非投研优先于投研意图。
         return {"intent": rule_intent}
 
     context = _extract_router_context(state)
+    # 规则未覆盖的问题才调用 LLM 兜底分类；上下文只提供最近问题与摘要。
     try:
         response = _classify_by_llm(question, context=context)
     except Exception as exc:
@@ -736,6 +738,7 @@ def router(state: ResearchState) -> dict[str, Any]:
         logger.warning("LLM 意图分类失败，回退默认意图 %s：%s", DEFAULT_INTENT, exc)
         return {"intent": DEFAULT_INTENT}
 
+    # LLM 返回不在枚举内的标签时统一回退 analyze，避免未知意图阻塞路由。
     intent = _parse_intent_label(response.content) or DEFAULT_INTENT
 
     # 续聊保护：已有历史时，LLM 可能把“那 2023 年呢？”这类省略追问误判为

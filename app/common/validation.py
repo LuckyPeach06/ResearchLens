@@ -48,6 +48,7 @@ def validate_stock_code(value: object, field_name: str = "code") -> str:
     ValueError
         value 不是字符串，或去除空白后不是 6 位 ASCII 数字时抛出。
     """
+    # 代码必须是纯字符串，且规范化后只允许 6 位 ASCII 数字。
     if not isinstance(value, str):
         raise ValueError(errors.stock_code_error(field_name))
 
@@ -78,6 +79,7 @@ def validate_non_empty_str(value: object, field_name: str) -> str:
     ValueError
         value 不是字符串，或去除首尾空白后为空时抛出。
     """
+    # 只判断非空，不返回 strip 结果，保留查询文本/用户输入中的原始空白。
     if not isinstance(value, str) or not value.strip():
         raise ValueError(errors.empty_string_error(field_name))
     return value
@@ -110,6 +112,7 @@ def validate_positive_int(
     ValueError
         value 不是非 bool 的 int、value <= 0，或超过 max_value 时抛出。
     """
+    # bool 是 int 子类，必须单独拒绝 True/False，避免被当成 1/0。
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(errors.positive_int_error(field_name))
 
@@ -185,6 +188,7 @@ def parse_date(
         )
 
     text = value.strip()
+    # 先按允许的格式选择解析器，再交给 strptime 校验日历合法性（如 2 月 30 日）。
     if _DATE_DASH_PATTERN.fullmatch(text):
         date_format = "%Y-%m-%d"
     elif allow_compact and _DATE_COMPACT_PATTERN.fullmatch(text):

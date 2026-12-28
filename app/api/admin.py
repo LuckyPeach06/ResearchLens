@@ -59,6 +59,7 @@ def get_current_admin(
     user: UserResponse = Depends(get_current_user),
 ) -> UserResponse:
     """FastAPI 依赖：要求当前登录用户是管理员，否则返回 403。"""
+    # 所有 /admin 路由共用此依赖，未登录先由 get_current_user 返回 401。
     if not user.is_admin:
         raise GuardError(403, "forbidden", "需要管理员权限")
     return user
@@ -85,6 +86,7 @@ def add_user(
 ) -> UserResponse:
     """新增用户；用户名重复返回 409，格式不合法返回 422。"""
     db_path = get_app_db_path(request)
+    # 先按统一规则校验用户名/密码格式，再写库；错误分别映射到 422/409。
     try:
         username = validate_username(payload.username)
         password = validate_password(payload.password)
@@ -105,6 +107,7 @@ def edit_user(
     _admin: UserResponse = Depends(get_current_admin),
 ) -> UserResponse:
     """修改用户名或重置密码；用户不存在返回 404。"""
+    # PATCH 语义要求至少改一个字段，空请求直接拒绝。
     if payload.username is None and payload.password is None:
         raise GuardError(422, "invalid_input", "至少提供 username 或 password")
     db_path = get_app_db_path(request)
@@ -142,6 +145,7 @@ def remove_user(
     admin: UserResponse = Depends(get_current_admin),
 ) -> dict[str, str]:
     """删除用户及其令牌、会话；不能删除当前登录的自己。"""
+    # 禁止删除自己，避免管理员误操作后失去唯一管理员账号。
     if user_id == admin.user_id:
         raise GuardError(400, "cannot_delete_self", "不能删除当前登录账号")
     if not delete_user(get_app_db_path(request), user_id):

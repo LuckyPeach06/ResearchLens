@@ -710,6 +710,7 @@ async def _stream_chat_events(
 
     def enqueue(item: str | None) -> None:
         """线程安全地向队列放入 SSE 文本或结束哨兵。"""
+        # 客户端断连/超时后停止入队；None 作为结束哨兵仍允许写入。
         if item is not None and stop_event.is_set():
             return
         try:
@@ -797,6 +798,7 @@ async def _stream_chat_events(
                 if isinstance(existing_messages, (list, tuple)) and existing_messages:
                     # 当前进程 checkpointer 已有状态，无需重复注入历史消息。
                     return payload
+                # 进程重启后 checkpointer 为空：从 SQLite state_json 恢复历史消息与滚动摘要。
                 restored = deserialize_graph_state(persisted)
                 payload.update(restored)
                 return payload
@@ -820,6 +822,7 @@ async def _stream_chat_events(
                 停止后不会再向队列写入，因此这里无需重复判断。
                 """
                 nonlocal delta_seq
+                # 每次重新生成草稿（含 verify 重试）都重置序号，前端据此清空旧草稿。
                 if event.kind == STREAM_EVENT_RESET:
                     delta_seq = 0
                     enqueue(
@@ -860,6 +863,7 @@ async def _stream_chat_events(
                                 continue
                             # 收到任意节点 chunk 后即视为已开始输出，后续失败不再重试。
                             progress_emitted = True
+                            # 每个节点 update 转成 progress 事件；摘要隐藏内部大对象。
                             for node_name, update in chunk.items():
                                 if stop_event.is_set():
                                     break
@@ -914,6 +918,7 @@ async def _stream_chat_events(
                         persist_state(snapshot_state())
                         return
 
+                    # 只有尚未输出任何进度时才允许重试，避免重复展示已发出的事件。
                     if policy.should_retry(
                         failed_attempt=attempt,
                         emitted_output=progress_emitted,

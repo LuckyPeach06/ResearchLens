@@ -319,6 +319,7 @@ def summarize_latency(
         if not runs:
             return _empty_summary()
 
+        # 端到端耗时取 trace_run.duration_ms；节点耗时来自同一批 trace_id 的 span。
         end_to_end = _summarize_durations(
             [run.get("duration_ms") for run in runs]
         )
@@ -341,6 +342,7 @@ def summarize_latency(
                 span.get("duration_ms")
             )
 
+        # 按节点聚合耗时并优先展示 P95 最慢的节点，便于快速定位性能瓶颈。
         by_node: list[dict[str, Any]] = []
         for node_name, durations in durations_by_node.items():
             stats = _summarize_durations(durations)

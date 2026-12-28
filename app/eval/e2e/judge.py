@@ -656,6 +656,7 @@ def judge_case(
     if not isinstance(result_record, dict):
         raise ValueError("result_record 必须是字典")
 
+    # 先做确定性引用检查，再决定是否调用 LLM；执行失败/空答案直接跳过评分。
     citation_check = build_citation_check(gold_case, result_record)
     base = _build_base_record(gold_case, result_record, citation_check)
 
@@ -672,6 +673,7 @@ def judge_case(
     prompt = _render_judge_prompt(gold_case, result_record, citation_check)
     caller = llm_caller if llm_caller is not None else invoke_llm
 
+    # Judge 调用异常不中断整批评测，记录为 judge_status=error。
     started = time.perf_counter()
     try:
         response = caller(prompt)
@@ -719,6 +721,7 @@ def judge_case(
         for dimension in DIMENSIONS
     }
 
+    # 引用硬门槛由代码强制生效，不依赖 LLM 是否给出引用低分。
     citation_check["llm_citation_score"] = scores["citation"]
     if citation_check["hard_zero"]:
         scores["citation"] = 0
@@ -807,6 +810,7 @@ def judge_all(
             results_by_id[item["id"]] = item
 
     records: list[dict[str, Any]] = []
+    # 按金标顺序评分；结果文件缺失的金标题记为 skipped，不静默丢弃。
     for gold_case in gold_cases:
         if not isinstance(gold_case, dict):
             continue

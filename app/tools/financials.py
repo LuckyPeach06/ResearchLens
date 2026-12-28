@@ -187,6 +187,7 @@ def get_financials(
             name_rows = conn.execute(_STOCK_NAME_SQL, [normalized_code]).fetchall()
             company_name = name_rows[0][0] if name_rows else None
 
+            # 财务数据按报告期降序取最近 periods 期；参数化占位符避免 SQL 拼接。
             rows = conn.execute(
                 _FINANCIAL_QUERY_SQL,
                 [normalized_code, periods],
@@ -198,6 +199,7 @@ def get_financials(
             errors.database_query_failed_error(normalized_code, None, exc)
         ) from exc
 
+    # 逐行转换为前端/工具层可直接 JSON 序列化的原生类型字典。
     return {
         "code": normalized_code,
         "company_name": company_name,

@@ -114,6 +114,7 @@ def build_chunk_header(chunk: dict) -> str:
         "chunk['report_year']",
     )
 
+    # Header 顺序固定为【公司名 股票代码 年份 章节标题】，供 BM25/向量召回识别元数据。
     header_parts = [company_name, code, f"{report_year}年"]
     section = chunk["section"]
     section_text = "" if section is None else str(section).strip()
@@ -155,6 +156,7 @@ def build_index_text(chunk: dict) -> str:
     if not isinstance(text, str):
         raise ValueError("chunk['text'] 必须是字符串")
 
+    # 只影响检索索引文本；原始 text 保持原样，用于展示、引用和回查。
     header = build_chunk_header(chunk)
     return f"{header}\n{text}"
 
@@ -219,6 +221,7 @@ def write_chunks_jsonl(chunks: list[dict], path: str | Path) -> Path:
     temp_path = target_path.with_name(target_path.name + ".tmp")
 
     try:
+        # 先写同目录临时文件，成功后再原子替换，避免中断留下半截 JSONL。
         with temp_path.open("w", encoding="utf-8", newline="\n") as handle:
             for chunk in chunks:
                 line = json.dumps(chunk, ensure_ascii=False)

@@ -150,6 +150,7 @@ def prepare_turn(state: ResearchState) -> dict[str, Any]:
     )
     raw_summary = state.get("memory_summary")
     existing_summary = raw_summary if isinstance(raw_summary, str) else ""
+    # 先对上一轮历史做 token 预算压缩，再追加本轮问题，保证当前问题不参与摘要。
     compression = compress_history(
         previous_messages,
         summary=existing_summary,
@@ -167,8 +168,10 @@ def prepare_turn(state: ResearchState) -> dict[str, Any]:
 
     question = state.get("question")
     if isinstance(question, str) and question:
+        # 只在问题非空时追加 HumanMessage，重试不会再次经过本节点导致重复记录。
         message_updates.append(HumanMessage(content=question))
 
+    # 本轮临时字段必须通过 Overwrite 覆盖 append_list reducer，避免旧证据串轮。
     update: dict[str, Any] = {
         "docs": Overwrite([]),
         "citations": Overwrite([]),
@@ -212,9 +215,11 @@ def prepare_retry(state: ResearchState) -> dict[str, Any]:
     重复或过期的证据/工具结果；路由函数本身不能修改状态，所以计数
     和清理都放在本节点完成。
     """
+    # 路由函数只读状态，重试计数与旧产物清理统一在本节点完成。
     retry_count = state.get("retry_count", 0) + 1
     target = state.get("retry_target") or "retrieve"
     if target not in ("retrieve", "act"):
+        # 非法/缺失目标统一回退到 retrieve，保证重试路径始终有合法后继。
         target = "retrieve"
 
     update: dict[str, Any] = {
@@ -222,9 +227,11 @@ def prepare_retry(state: ResearchState) -> dict[str, Any]:
         "retry_target": target,
     }
     if target == "retrieve":
+        # 回到检索前清空 docs/citations，防止 append_list 累积上一次的证据。
         update["docs"] = Overwrite([])
         update["citations"] = Overwrite([])
     else:
+        # 回到工具前清空 tool_results，避免旧工具结果与新参数结果混在一起。
         update["tool_results"] = Overwrite([])
     return update
 
@@ -249,6 +256,7 @@ def route_after_prepare_turn(state: ResearchState) -> str:
     """
     reply = state.get("memory_command_reply")
     if isinstance(reply, str) and reply.strip():
+        # 显式“记住/忘记/清空记忆”指令已经产生回复，直接走固定回复分支。
         return "direct_reply"
     return "router"
 
@@ -271,6 +279,7 @@ def route_after_router(state: ResearchState) -> str:
         - ``"plan"``：投研意图（``fact / compare / analyze / screen /
           backtest`` 或缺失值），进入原有投研流程。
     """
+    # 寒暄/非投研/合规红线走固定回复；其余投研意图进入计划节点。
     return (
         "direct_reply"
         if state.get("intent") in DIRECT_REPLY_INTENTS
@@ -304,7 +313,9 @@ def route_after_parse_params(state: ResearchState) -> str:
     """
     plan = state.get("plan")
     if not isinstance(plan, (list, tuple)) or not plan:
+        # 计划缺失时保持旧行为，默认执行检索。
         return "retrieve"
+    # 只有计划明确包含 retrieve 步骤时才进入检索；回测/因子计划直接去 act。
     has_retrieve = any(
         isinstance(step, dict) and step.get("step") == "retrieve"
         for step in plan
@@ -331,8 +342,10 @@ def route_after_verify(state: ResearchState) -> str:
         - ``"retry"``：校验失败且还有重试次数，进入 ``prepare_retry``。
     """
     if state.get("verify_passed"):
+        # 数字与引用校验通过，正常结束。
         return "pass"
     if state.get("retry_count", 0) >= MAX_RETRIES:
+        # 重试次数耗尽仍失败，终止链路并保留当前答案与校验错误。
         return "give_up"
     return "retry"
 
@@ -401,6 +414,7 @@ def build_graph(
       ``verify`` / ``prepare_retry``），重试路径会产生重复节点 span；
       工具守卫记录的 tool span 通过父 span ID 挂到当前节点下。
     """
+    # 未显式传入 checkpointer 时使用进程内短期记忆；重启后状态由外部持久化恢复。
     saver = checkpointer if checkpointer is not None else InMemorySaver()
     graph = StateGraph(ResearchState)
 
@@ -424,6 +438,7 @@ def build_graph(
         else:
             graph.add_node(node_name, node_function)
 
+    # 主链路：每轮先整理历史与临时字段，再按入口条件分流到固定回复或投研流程。
     graph.add_edge(START, "prepare_turn")
     graph.add_conditional_edges(
         "prepare_turn",
@@ -472,6 +487,7 @@ def build_graph(
             "act": "act",
         },
     )
+    # 编译时绑定 checkpointer；开启 Trace 时用代理拦截 invoke 并写节点 span。
     compiled = graph.compile(checkpointer=saver)
     if trace_enabled:
         return TracedGraph(compiled, trace_db_path=trace_db_path)

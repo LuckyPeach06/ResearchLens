@@ -167,6 +167,7 @@ def _select_parent_window(
     if not isinstance(children, list) or not children:
         return []
 
+    # 先定位命中 child 在已排序子块中的位置，作为窗口扩展锚点。
     hit_position: int | None = None
     for position, child in enumerate(children):
         if child.get("chunk_index") == hit_chunk_index:
@@ -177,6 +178,7 @@ def _select_parent_window(
 
     start = hit_position
     end = hit_position
+    # 交替向右、向左扩展；加入下一块会超字符或超页数时停止该方向扩展。
     while True:
         expanded = False
 
@@ -266,6 +268,7 @@ def backfill_results(
                 )
 
         if selected_children:
+            # 命中 child 所在章节的局部窗口：保存拼接文本、覆盖页与子块索引。
             enriched["parent_text"] = "\n".join(
                 str(child.get("text") or "") for child in selected_children
             )

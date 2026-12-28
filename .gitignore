@@ -21,7 +21,7 @@ venv/
 *.zip
 /ResearchLens-企业文档/
 
-# W1 参考实现（本地学习用，不提交）
+# 参考实现（本地学习用，不提交）
 /reference/
 
 # Python 缓存

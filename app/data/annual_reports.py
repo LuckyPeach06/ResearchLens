@@ -150,6 +150,7 @@ def _annual_report_preference_key(record: dict) -> int:
         年度报告正文（如“紫金矿业集团股份有限公司2021年年度报告”优先于
         “紫金矿业H股市场公告-2021年年度报告”）。
     """
+    # 惩罚分越小越优先：优先 A 股正式年度报告全文，降低 H 股/公告/非正式标题权重。
     title = str(record.get("公告标题") or "").strip()
     score = 0
     if any(keyword in title for keyword in ("H股", "港股")):
@@ -192,6 +193,7 @@ def _select_annual_report(
     # 用数字边界避免把公告编号中的四位数字误当年份。
     title_pattern = re.compile(rf"(?<!\d){year}\s*年?\s*(?:年度报告|年报)")
 
+    # 先保留标题含目标年份年报的候选，再排除摘要/说明会/独立意见等噪音。
     matches: list[dict] = []
     for record in records:
         title = str(record.get("公告标题") or "")

@@ -286,6 +286,7 @@ TABLES = ("financial_report", "index_daily", "price_daily", "stock")
 def connect(db_path: str | Path | None = None) -> duckdb.DuckDBPyConnection:
     """连接 DuckDB；默认使用 data/research_lens.duckdb"""
     path = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
+    # 写库/初始化时才自动创建目录；只读查询走 resolve_db_path 不创建空库。
     path.parent.mkdir(parents=True, exist_ok=True)
     return duckdb.connect(str(path))
 
@@ -316,6 +317,7 @@ def resolve_db_path(db_path: str | Path | None = None) -> Path:
     """
     path = Path(db_path) if db_path is not None else DEFAULT_DB_PATH
     if not path.is_file():
+        # 只读工具不允许隐式创建空库，文件缺失直接转成业务异常。
         raise RuntimeError(errors.database_not_found_error(path))
     return path
 
@@ -353,6 +355,7 @@ def open_existing_db(
     try:
         yield conn
     finally:
+        # 查询异常也必须关闭连接，避免 DuckDB 文件句柄泄漏。
         conn.close()
 
 def _execute_ddl_script(conn: duckdb.DuckDBPyConnection, script: str) -> None:
@@ -371,6 +374,7 @@ def _execute_ddl_script(conn: duckdb.DuckDBPyConnection, script: str) -> None:
     下一次 register/execute 会报 ResourceInUseException。
     因此这里按分号拆分，逐条 execute。
     """
+    # 按分号拆分并逐条执行，避免多语句一次执行留下未消费结果集。
     for statement in script.split(";"):
         if statement.strip():
             conn.execute(statement)
@@ -430,6 +434,7 @@ def reset_schema(conn: duckdb.DuckDBPyConnection) -> None:
     logs.data_load_log / logs.trace_run / logs.trace_span / logs.llm_usage
     不在 TABLES 中，历史加载日志、Trace 与用量记录会保留。
     """
+    # 只清理业务表，logs 下的加载日志、Trace 与用量记录继续保留。
     for table in TABLES:
         conn.execute(f"DROP TABLE IF EXISTS {table}")
     init_schema(conn)

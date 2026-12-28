@@ -550,6 +550,7 @@ def _calc_factors_with_conn(
     report_lag_days: int,
 ) -> dict[str, Any]:
     """使用已打开的连接计算单只股票在基准日的指定因子。"""
+    # 先读公司、最近交易日价格与动量窗口价格；财报按披露滞后天数截断。
     company_name, industry = _load_company(conn, code)
     price_row = _load_latest_price(conn, code, as_of_date)
     momentum_prices = _load_momentum_prices(conn, code, as_of_date)
@@ -564,6 +565,7 @@ def _calc_factors_with_conn(
     if current is not None:
         ttm = _build_ttm_net_profit(conn, code, current)
 
+    # 按因子名分发计算；缺失数据的因子由各自计算函数返回 value=None + reason。
     results: dict[str, Any] = {}
     for name in factor_names:
         if name == "momentum":
@@ -647,6 +649,7 @@ def calc_factors(
     RuntimeError
         数据库文件不存在、price_daily 无行情无法确定 as_of，或查询失败。
     """
+    # 参数校验通过后才连接数据库；as_of 缺失时从最新交易日推断。
     normalized_code = validate_stock_code(code)
     parsed_as_of = _parse_as_of(as_of)
     factor_names = _validate_factors(factors)

@@ -32,6 +32,7 @@ def new_batch_id() -> str:
         把同一次批量运行的多条日志串起来；
         时间部分便于人工阅读，随机串避免同一秒内重复。
     """
+    # 时间戳便于人工定位批次，随机后缀避免同一秒内多次运行撞 ID。
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     return f"{timestamp}_{uuid4().hex[:8]}"
 
@@ -104,6 +105,7 @@ def insert_data_load_log(
         - 只执行 INSERT，不查询，避免留下未消费结果；
         - 本函数不捕获异常，日志失败是否影响主流程由调用方决定。
     """
+    # 参数化 INSERT 追加日志；调用方保证连接已初始化 logs schema。
     conn.execute(
         """
         INSERT INTO logs.data_load_log (

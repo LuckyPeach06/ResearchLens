@@ -519,8 +519,10 @@ def _run_multi_turn_case(
     try:
         graph = factory()
     except Exception as exc:
+        # 建图失败时仍返回完整错误记录，保证批量评测不被单题中断。
         return _failure_record(_format_exception(exc))
 
+    # 所有轮次复用同一图实例和 thread_id，让追问继承会话上下文。
     for turn_index, turn_question in enumerate(turns, start=1):
         turn_started = time.perf_counter()
         try:
@@ -823,6 +825,7 @@ def run_eval(
         raise ValueError("gold_set 必须是列表")
 
     results: list[dict[str, Any]] = []
+    # 顺序执行每道题并保留执行顺序；单题失败由 run_case 转为 error 记录，不中断整批。
     for case in gold_set:
         if not isinstance(case, dict):
             continue
@@ -1043,6 +1046,7 @@ def main(
     else:
         output_path = get_next_results_path()
 
+    # 结果文件只记录可读的金标集路径，避免把本机绝对路径写入评测产物。
     gold_set_label = (
         DEFAULT_GOLD_SET_LABEL
         if gold_set_path == GOLD_SET_PATH
@@ -1059,6 +1063,7 @@ def main(
         gold_set_path=gold_set_label,
         progress=_report_progress,
     )
+    # 评测结果写完后再输出汇总；返回码只反映执行错误，不因 verify 未通过而失败。
     saved_path = write_results(eval_result, output_path)
 
     summary = eval_result["summary"]

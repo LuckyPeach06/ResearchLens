@@ -144,6 +144,7 @@ def _set_auth_cookie(
 ) -> None:
     """把登录令牌写入 HttpOnly SameSite=Lax Cookie。"""
     max_age = max(1, int(ttl_seconds))
+    # 本地 HTTP 不强制 secure；HTTPS 部署时浏览器只通过加密连接回传 Cookie。
     secure = request.url.scheme == "https"
     response.set_cookie(
         key=COOKIE_NAME,
@@ -166,6 +167,7 @@ def get_current_user(request: Request) -> UserResponse:
         处理器转换为 JSON 错误响应。
     """
     token = request.cookies.get(COOKIE_NAME)
+    # 只查哈希与有效期，令牌无效/过期统一按未登录处理，不泄露具体原因。
     user = get_user_by_token(get_app_db_path(request), token) if token else None
     if user is None:
         raise GuardError(401, "unauthorized", "请先登录")
@@ -195,6 +197,7 @@ def register(
 
     current_settings = _get_auth_settings(request)
     ttl_seconds = float(getattr(current_settings, "auth_token_ttl_seconds", 604800.0))
+    # 注册成功后直接签发登录令牌并写 Cookie，用户无需再登录一次。
     token = create_auth_token(db_path, user["user_id"], ttl_seconds)
     _set_auth_cookie(request, response, token, ttl_seconds)
     return UserResponse(**user)
@@ -209,6 +212,7 @@ def login(
     """使用用户名与密码登录；失败统一返回 401，不区分用户是否存在。"""
     db_path = get_app_db_path(request)
     user = authenticate(db_path, payload.username, payload.password)
+    # 不区分“用户不存在”和“密码错误”，避免账号枚举。
     if user is None:
         raise GuardError(401, "invalid_credentials", "用户名或密码错误")
 
@@ -224,6 +228,7 @@ def logout(request: Request, response: Response) -> dict[str, str]:
     """退出登录：删除数据库令牌并清除 Cookie（未登录时也安全返回）。"""
     token = request.cookies.get(COOKIE_NAME)
     if token:
+        # 先删除数据库令牌使旧 Cookie 立即失效，再让浏览器清除 Cookie。
         delete_auth_token(get_app_db_path(request), token)
     response.delete_cookie(COOKIE_NAME, path="/")
     return {"status": "ok"}
@@ -250,6 +255,7 @@ def install_auth(application: Any, config: Settings) -> Path:
     Path
         解析后的 SQLite 状态库路径（同时挂到 ``application.state.app_db_path``）。
     """
+    # 启动时创建/校验 SQLite 表结构，把路径挂到 app.state 供依赖读取。
     db_path = resolve_app_db_path(config.app_db_path)
     init_app_schema(db_path)
     application.state.app_db_path = db_path

@@ -174,6 +174,7 @@ def _load_page_chunks(
                 item_page = _to_int(item.get("page"))
                 if item_page is None or item_page <= 0:
                     continue
+                # 收集全部可用页码用于上一页/下一页导航，仅保留目标页 chunk。
                 pages.add(item_page)
                 if not meta:
                     meta = item
@@ -206,6 +207,7 @@ def _resolve_pdf(doc_id: str) -> tuple[Path, dict[str, Any]]:
         if configured.is_file():
             candidate = configured
     if candidate is None:
+        # sidecar 未写 file_path 时，按 doc_id 扫描本地目录寻找同名 JSON/PDF 对。
         for json_path in sorted(REPORTS_PDF_DIR.glob("*.json")):
             try:
                 data = json.loads(json_path.read_text(encoding="utf-8"))
@@ -251,6 +253,7 @@ def get_source_page(
         if chunk.section and chunk.section not in sections:
             sections.append(chunk.section)
 
+    # 上一页/下一页取已有页码中的相邻页，避免跳到没有抽取文本的空白页。
     prev_candidates = [item for item in pages if item < page]
     next_candidates = [item for item in pages if item > page]
     prev_page = max(prev_candidates) if prev_candidates else None

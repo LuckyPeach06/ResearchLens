@@ -50,6 +50,7 @@ def build_point_id(doc_id: str, chunk_index: int) -> str:
         raise ValueError("doc_id 不能为空")
     chunk_index = validate_non_negative_int(chunk_index, "chunk_index")
 
+    # 使用 UUID5 确定性 ID，重跑索引时 upsert 覆盖同一 point 而非重复追加。
     name = f"research-lens:{doc_id_text}:{chunk_index}"
     return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
 
@@ -103,6 +104,7 @@ def _validate_chunk_for_index(chunk: object, index: int) -> None:
             f"第 {index} 个 chunk 的 Chunk Header 元数据不合法：{exc}"
         ) from exc
 
+    # index_text 首行必须与元数据 Header 完全一致，避免索引与引用元数据脱节。
     actual_header = index_text.splitlines()[0].strip()
     if actual_header != expected_header:
         raise ValueError(
@@ -186,6 +188,7 @@ def index_chunks(
                 f"{len(vectors)} != {len(batch)}"
             )
 
+        # 每条 chunk 对应一个确定 point：向量来自 index_text，payload 保留引用字段。
         points = [
             models.PointStruct(
                 id=build_point_id(

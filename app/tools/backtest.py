@@ -685,6 +685,7 @@ def _simulate_backtest(
 
     for day_index, current_date in enumerate(calendar):
         if day_index == 0:
+            # 首个交易日按初始资金 1.0 建仓，换手率 1.0、扣一次建仓成本。
             selected = selections.get(current_date, [])
             target_weights = _weights_from_selected(selected)
             turnover = _compute_turnover({}, target_weights)
@@ -697,6 +698,7 @@ def _simulate_backtest(
                 )
             )
             if not target_weights:
+                # 无有效因子候选时保持空仓，并记录告警供报告展示。
                 warnings.append(
                     f"{current_date.isoformat()} 无有效 {factor} 因子候选，当期空仓"
                 )
@@ -713,6 +715,7 @@ def _simulate_backtest(
         day_returns = daily_returns.loc[current_date]
         portfolio_return = 0.0
         for code, weight in weights.items():
+            # 持仓权重按上一交易日收盘后的权重加权计算当日组合收益。
             portfolio_return += weight * float(day_returns.get(code, 0.0))
 
         nav *= 1.0 + portfolio_return
@@ -732,6 +735,7 @@ def _simulate_backtest(
                 weights = {}
 
         if current_date in rebalance_set:
+            # 调仓日收盘后先按漂移权重计算换手率和成本，再切换到目标持仓。
             selected = selections.get(current_date, [])
             target_weights = _weights_from_selected(selected)
             turnover = _compute_turnover(weights, target_weights)
@@ -845,6 +849,7 @@ def run_factor_backtest(
         数据库文件不存在、缺表、查询失败、因子计算失败，或基准指数在
         回测区间缺少可用行情。
     """
+    # 先集中校验全部参数，非法输入不打开数据库、不执行任何查询。
     factor_name = _validate_factor(factor)
     target_count = validate_positive_int(top_n, "top_n")
     cost_rate = _validate_transaction_cost(transaction_cost)

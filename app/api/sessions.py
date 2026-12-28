@@ -425,6 +425,7 @@ def get_session(
     if record is None:
         raise GuardError(404, "session_not_found", "会话不存在或已过期")
 
+    # 优先从 SQLite 持久化状态还原历史；空快照时回退读取进程内 checkpointer。
     saved_state = store.load_state(session_id)
     messages = extract_messages_from_saved_state(saved_state)
     if not messages:
@@ -489,6 +490,7 @@ def install_sessions(application: Any, config: Settings) -> SessionStore:
 
     def remove_thread_state(session_id: str) -> None:
         """会话被移除时清理对应 checkpointer thread 状态。"""
+        # 删除/过期/LRU 淘汰都会回调这里，保证 SQLite 与 checkpointer 生命周期一致。
         if graph is not None:
             delete_thread_state(graph, session_id)
 

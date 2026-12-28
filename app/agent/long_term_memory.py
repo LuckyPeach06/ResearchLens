@@ -194,8 +194,10 @@ def classify_preference_key(content: str) -> str:
     """
     text = _normalize_text(content)
     if not text:
+        # 空内容也生成稳定 note key，避免调用方拿到空 key 无法写入数据库。
         return NOTE_KEY_PREFIX + hashlib.sha1(b"").hexdigest()[:8]
 
+    # 固定优先级匹配，避免“以后回答先给结论”被误判成时间口径偏好。
     if any(keyword in text for keyword in _OUTPUT_FORMAT_KEYWORDS):
         return "output_format"
     if any(keyword in text for keyword in _RISK_KEYWORDS):
@@ -211,6 +213,7 @@ def classify_preference_key(content: str) -> str:
     if "关注" in text or any(keyword in text for keyword in _METRIC_KEYWORDS):
         return "focus_metrics"
 
+    # 未命中固定类别的笔记用内容哈希作为 key：同内容幂等覆盖、不同内容并存。
     digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
     return f"{NOTE_KEY_PREFIX}{digest}"
 

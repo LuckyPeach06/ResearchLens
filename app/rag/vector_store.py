@@ -127,6 +127,7 @@ def _ensure_payload_indexes(
         才创建，已有索引不重复创建。
     """
     payload_schema = getattr(info, "payload_schema", None) or {}
+    # 只补缺失的 payload index；已有索引不重复创建，保证初始化幂等。
     for field_name, field_schema in REQUIRED_PAYLOAD_INDEXES:
         if field_name in payload_schema:
             continue
@@ -201,6 +202,7 @@ def ensure_collection(recreate: bool = False) -> str:
         )
         return collection_name
 
+    # 集合不存在时按统一维度和 Cosine 距离创建，并立即回读校验配置。
     vectors_config = models.VectorParams(
         size=VECTOR_SIZE,
         distance=DISTANCE,

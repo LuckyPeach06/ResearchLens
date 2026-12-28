@@ -50,6 +50,7 @@ def verify(state: ResearchState) -> dict[str, Any]:
     - ``answer`` 缺失或没有财务数字时数字回查通过；
     - 校验错误会传给路由函数 ``route_after_verify`` 决定重试或终止。
     """
+    # 两类校验都只读状态且互相独立，分别收集错误后统一汇总。
     number_errors = _check_numbers(state)
     citation_errors = _check_citations(state)
     errors = [*number_errors, *citation_errors]
@@ -64,6 +65,7 @@ def verify(state: ResearchState) -> dict[str, Any]:
             "retry_target": retry_target,
         }
 
+    # 全部通过时清空重试目标和错误列表，避免残留上一轮状态。
     return {
         "verify_passed": True,
         "verify_errors": [],

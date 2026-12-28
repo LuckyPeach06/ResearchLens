@@ -89,6 +89,7 @@ class AnswerStream:
 
     def _dispatch(self, event: AnswerStreamEvent) -> None:
         """安全分发事件：回调异常只记 warning，不向外抛出。"""
+        # 流式展示是旁路能力，任何回调异常都不能中断主回答生成与校验。
         try:
             self._on_event(event)
         except Exception as exc:  # noqa: BLE001 - 流式展示是旁路能力
@@ -104,6 +105,7 @@ class AnswerStream:
 
     def emit(self, text: str) -> None:
         """发送一段正文增量；空字符串与非字符串输入直接忽略。"""
+        # 过滤空增量，避免向 SSE 发送无意义的 delta 事件。
         if not isinstance(text, str) or not text:
             return
         self._dispatch(
@@ -155,6 +157,7 @@ def capture_answer_stream(
       恢复。
     """
     stream = AnswerStream(on_event)
+    # 使用 token 恢复上下文，支持嵌套捕获和多后台线程隔离。
     token = _current_answer_stream.set(stream)
     try:
         yield stream

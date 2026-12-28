@@ -745,6 +745,7 @@ def serialize_graph_state(state: Mapping[str, Any]) -> dict[str, Any]:
     raw_messages = state.get("messages")
     messages: list[dict[str, Any]] = []
     if isinstance(raw_messages, (list, tuple)):
+        # 只持久化用户/助手消息；工具消息等临时内容不写入会话历史。
         for message in raw_messages:
             item = _serialize_message(message)
             if item is not None:
@@ -806,6 +807,7 @@ def deserialize_graph_state(data: Mapping[str, Any] | None) -> dict[str, Any]:
                 content = str(content)
             message_id = item.get("id")
             kwargs: dict[str, Any] = {"content": content}
+            # 保留原消息 id，恢复后 add_messages/RemoveMessage 才能定位旧消息。
             if isinstance(message_id, str) and message_id:
                 kwargs["id"] = message_id
             role = item.get("role")
@@ -1207,6 +1209,7 @@ class SqliteSessionStore:
         now = self._now()
         removed: list[str] = []
         with open_app_db(self._db_path) as conn:
+            # 显式指定 session_id 时先检查是否已被未过期会话占用。
             if target_id is not None:
                 existing = conn.execute(
                     "SELECT updated_at FROM sessions WHERE session_id = ?",
@@ -1214,6 +1217,7 @@ class SqliteSessionStore:
                 ).fetchone()
                 if existing is not None and not self._is_expired_row(existing, now):
                     raise ValueError(f"会话已存在: {target_id}")
+            # 创建前先清理过期会话，并按每用户容量上限淘汰最久未活跃会话。
             removed.extend(self._purge_expired_conn(conn, now))
             if target_id is None:
                 target_id = self._generate_unique_session_id(conn)
@@ -1258,6 +1262,7 @@ class SqliteSessionStore:
                 (validated,),
             ).fetchone()
             if row is not None:
+                # 所有续聊都必须校验归属，防止通过 thread_id 读取/写入他人会话。
                 if str(row["user_id"]) != user_id:
                     raise SessionOwnershipError("会话属于其他用户")
                 updated = replace(

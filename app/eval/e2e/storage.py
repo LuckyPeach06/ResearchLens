@@ -186,10 +186,12 @@ def write_versioned_json(
         if result_path.exists():
             raise FileExistsError(f"{label}已存在，拒绝覆盖：{result_path}")
 
+    # 先完成 JSON 序列化，再创建目录与文件，避免序列化失败留下空文件。
     serialized = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     result_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
+        # 使用独占创建模式 x，即使并发运行也不会覆盖历史版本。
         with result_path.open("x", encoding="utf-8") as handle:
             handle.write(serialized)
     except FileExistsError as exc:

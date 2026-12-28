@@ -73,6 +73,7 @@ def _format_citations(citations: list[dict[str, Any]] | None) -> str:
         return ""
 
     lines: list[str] = []
+    # 引用编号固定使用列表下标 + 1，与 Prompt 中 [n] 和 verify 校验保持一致。
     for index, item in enumerate(citations, start=1):
         citation = item if isinstance(item, dict) else {}
 
@@ -119,6 +120,7 @@ def _summarize_backtest_result(result: Any) -> Any:
     if not isinstance(result, dict):
         return result
 
+    # 只保留最近一次调仓的精简持仓，逐日净值和历史调仓明细留给 state 供校验。
     rebalances = result.get("rebalances")
     rebalance_count = len(rebalances) if isinstance(rebalances, list) else 0
     latest_rebalance: dict[str, Any] | None = None
@@ -146,6 +148,7 @@ def _summarize_backtest_result(result: Any) -> Any:
                 "nav": last.get("nav"),
             }
 
+    # 基准信息只保留 Prompt 需要的指数标识、净值和核心指标。
     raw_benchmark = result.get("benchmark")
     benchmark_summary: dict[str, Any] | None = None
     if isinstance(raw_benchmark, dict):
@@ -278,6 +281,7 @@ def _format_tool_results(tool_results: list[dict[str, Any]] | None) -> str:
     for item in tool_results:
         if not isinstance(item, dict):
             continue
+        # 只把成功且有返回值的工具结果交给 LLM，失败记录留给 notices/校验。
         if item.get("status") != "ok":
             continue
         result = item.get("result")
@@ -285,6 +289,7 @@ def _format_tool_results(tool_results: list[dict[str, Any]] | None) -> str:
             continue
 
         tool_name = item.get("tool") or "unknown_tool"
+        # 回测/因子大结果先裁剪再 JSON 化，避免 Prompt 被逐日明细撑爆。
         try:
             if tool_name == "run_factor_backtest" and isinstance(result, dict):
                 payload_result = _summarize_backtest_result(result)
@@ -296,6 +301,7 @@ def _format_tool_results(tool_results: list[dict[str, Any]] | None) -> str:
                 payload_result = result
             payload = json.dumps(payload_result, ensure_ascii=False)
         except (TypeError, ValueError):
+            # 兜底降级为字符串，保证 Prompt 构造不会因为单个结果失败。
             payload = str(result)
         lines.append(f"{tool_name}：{payload}")
     return "\n".join(lines) if lines else "无"
@@ -335,6 +341,7 @@ def _build_docs_context(
     valid_citations = (
         citations if isinstance(citations, (list, tuple)) else []
     )
+    # 先建立 (doc_id, page) -> 引用编号映射，保证同一页多个 chunk 复用同一编号。
     citation_map: dict[tuple[Any, Any], int] = {}
     for index, citation in enumerate(valid_citations, start=1):
         if isinstance(citation, dict):
@@ -346,6 +353,7 @@ def _build_docs_context(
         if not isinstance(doc, dict):
             continue
         number = citation_map.get((doc.get("doc_id"), doc.get("page")))
+        # 不在引用列表里的片段不展示，避免 Prompt 出现无法追溯的 [n] 编号。
         if number is None:
             continue
 
@@ -450,6 +458,7 @@ def _build_memory_context(state: ResearchState) -> str:
     summary = state.get("memory_summary")
     raw_messages = state.get("messages")
     messages = raw_messages if isinstance(raw_messages, (list, tuple)) else []
+    # 只取本轮问题之前的消息，跳过当前问题与其重试草稿。
     history_messages = previous_turn_messages(messages)
     return format_memory_context(summary, history_messages)
 
@@ -559,10 +568,12 @@ def _render_answer(
     """
     body = llm_content.strip() if isinstance(llm_content, str) else ""
     if not body:
+        # LLM 返回空正文时使用固定占位文案，避免最终答案只剩元信息。
         body = EMPTY_ANSWER_PLACEHOLDER
 
     parts: list[str] = [body]
 
+    # 口径说明、提示、参考引用和免责声明均由代码拼装，不依赖模型遵守格式。
     if isinstance(assumption, str) and assumption.strip():
         parts.append(f"**口径说明**：{assumption.strip()}")
 
@@ -614,6 +625,7 @@ def _replace_draft_messages(
     messages = raw_messages if isinstance(raw_messages, (list, tuple)) else []
 
     removals: list[RemoveMessage] = []
+    # 从末尾回扫到本轮 HumanMessage 为止，只清理本轮重试产生的 AI 草稿。
     for message in reversed(messages):
         if isinstance(message, HumanMessage):
             break
@@ -673,6 +685,7 @@ def compose(state: ResearchState) -> dict[str, Any]:
     # 上一次生成但尚未校验通过的草稿文本。
     answer_stream = get_current_answer_stream()
     if answer_stream is not None:
+        # 先通知前端清空旧草稿，再逐块转发模型正文；最终答案仍以 answer 为准。
         answer_stream.reset()
         response = stream_llm(prompt, on_delta=answer_stream.emit)
     else:
@@ -681,6 +694,7 @@ def compose(state: ResearchState) -> dict[str, Any]:
     citations = state.get("citations")
     assumption = _extract_assumption(state)
     notices = state.get("notices")
+    # 代码拼装最终 answer，保证引用元数据、口径和免责声明不被模型改写。
     answer = _render_answer(
         response.content,
         citations=citations,
@@ -690,6 +704,7 @@ def compose(state: ResearchState) -> dict[str, Any]:
 
     update: dict[str, Any] = {
         "answer": answer,
+        # 同一轮重试时移除旧草稿，保证消息历史每轮只有一条最终 AIMessage。
         "messages": _replace_draft_messages(state, answer),
     }
     if response.usage:

@@ -85,12 +85,14 @@ class PromptRegistry:
 
         versions = self._templates.get(template.name)
         if versions is not None and template.version in versions:
+            # 同一名称与版本号只允许注册一次，防止覆盖历史模板。
             raise ValueError(
                 "Prompt 模板重复注册："
                 f"name={template.name}, version={template.version}"
             )
 
         if versions is None:
+            # 首次出现的名称建立版本表；后续版本复用同一张表。
             versions = {}
             self._templates[template.name] = versions
         versions[template.version] = template
@@ -116,6 +118,7 @@ class PromptRegistry:
         """
         versions = self._require_versions(name)
         if not isinstance(version, str) or version not in versions:
+            # 版本不存在时给出可用版本，方便命令行/测试定位。
             available = ", ".join(versions) or "无"
             raise ValueError(
                 f"Prompt 模板版本不存在：name={name}, version={version}，"
@@ -144,6 +147,7 @@ class PromptRegistry:
             名称不存在，或指定版本不存在时抛出；错误信息包含可用版本。
         """
         versions = self._require_versions(name)
+        # 未指定版本时走当前默认版本；默认值只能通过 set_default 显式修改。
         resolved_version = (
             self._defaults[name] if version is None else version
         )
@@ -272,6 +276,7 @@ class PromptRegistry:
         """
         from_template = self.get(name, from_version)
         to_template = self.get(name, to_version)
+        # 只比较模板原文，不渲染变量，便于查看 Prompt 版本改了什么。
         diff_lines = unified_diff(
             from_template.template.splitlines(),
             to_template.template.splitlines(),

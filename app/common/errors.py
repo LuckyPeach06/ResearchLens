@@ -122,6 +122,7 @@ def database_query_failed_error(
     exc:
         底层异常，错误信息中保留异常类型和原因。
     """
+    # 只拼接实际存在的查询维度，避免无意义的 code=None/period=None。
     context_parts: list[str] = []
     if code is not None:
         context_parts.append(f"code={code}")

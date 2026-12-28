@@ -298,6 +298,7 @@ async def run_load_test(
         if item["retry_after"] not in (None, "")
     )
 
+    # 压测验收条件：无异常/无 5xx、请求数对账、限流数量符合预期且 429 带 Retry-After。
     checks = {
         "no_exceptions": len(exception_results) == 0,
         "no_server_errors": len(server_error_results) == 0,
@@ -470,6 +471,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     _print_report(result)
+    # 可选落盘结构化结果，便于人工比较不同并发参数下的延迟与状态码分布。
     if args.json_output:
         output_path = Path(args.json_output)
         output_path.parent.mkdir(parents=True, exist_ok=True)

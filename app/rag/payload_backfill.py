@@ -54,6 +54,7 @@ def plan_payload_updates(chunks: list[dict]) -> list[dict[str, Any]]:
     seen_point_ids: set[str] = set()
 
     for index, chunk in enumerate(chunks):
+        # 逐条校验必需字段，保证生成的 point id 与 payload 都可信。
         if not isinstance(chunk, dict):
             raise ValueError(f"第 {index} 个 chunk 必须是字典")
 
@@ -97,6 +98,7 @@ def plan_payload_updates(chunks: list[dict]) -> list[dict[str, Any]]:
             )
         seen_point_ids.add(point_id)
 
+        # 同一 (code, report_year) 合并为一次 set_payload，减少 Qdrant 调用次数。
         key = (code, report_year)
         group = grouped.get(key)
         if group is None:
@@ -165,6 +167,7 @@ def backfill_payloads(
     if client is None:
         raise ValueError("非 dry_run 回填必须提供 Qdrant client")
 
+    # 按分组只更新 payload，不重算向量、不改变集合点数。
     for group in groups:
         payload = {
             "company_name": group["company_name"],
@@ -229,6 +232,7 @@ def verify_payload_backfill(
             f"统计 Qdrant 集合点数失败：{collection_name}（{exc}）"
         ) from exc
 
+    # 逐组用 code + report_year 过滤计数，确认每个分组的 payload 都能被筛出。
     group_results: list[dict[str, Any]] = []
     for group in groups:
         count_filter = models.Filter(

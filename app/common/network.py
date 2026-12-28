@@ -80,6 +80,7 @@ def build_http_transport(
     """
     enabled = prefer_ipv4_enabled() if prefer_ipv4 is None else bool(prefer_ipv4)
     if not enabled:
+        # 关闭时返回 None，让 httpx 使用系统默认双栈传输层。
         return None
     return httpx.HTTPTransport(local_address=IPV4_LOCAL_ADDRESS)
 
@@ -120,6 +121,7 @@ def create_http_client(
         "headers": headers,
         "follow_redirects": follow_redirects,
     }
+    # 只在显式配置或调用方传入时覆盖 timeout/transport，其余保持 httpx 默认。
     if timeout is not None:
         kwargs["timeout"] = timeout
     if transport is not None:

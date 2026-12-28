@@ -549,6 +549,7 @@ def _category_breakdown(
     的记录上求平均；合格率分母为该类别全部题目；幻觉率只在有效答案
     （status=ok 且非空答案）上统计；无数据的类别返回 None/0。
     """
+    # 结果记录缺少 category 时回退到 Judge 记录分类，最后归入“未分类”。
     buckets: dict[str, list[dict[str, Any]]] = {}
     for record in result_records:
         if not isinstance(record, Mapping):
@@ -585,6 +586,7 @@ def _category_breakdown(
             if record.get("status") == "ok":
                 execution_success += 1
             answer = record.get("answer")
+            # 只有有效非空答案才纳入幻觉率分母；verify 未通过或存在错误计数一次。
             if (
                 record.get("status") == "ok"
                 and isinstance(answer, str)
@@ -614,6 +616,7 @@ def _category_breakdown(
             correctness = _score_value(scores, "correctness")
             completeness = _score_value(scores, "completeness")
             citation = _score_value(scores, "citation")
+            # 四项分数齐全才视为有效 Judge；加权和质量双门槛决定是否合格。
             valid = (
                 judge_record.get("judge_status") == "ok"
                 and weighted is not None
@@ -699,6 +702,7 @@ def compute_metrics(
     if not isinstance(raw_records, list):
         raise ValueError("judge_data 必须包含 records 列表")
 
+    # 先校验两端记录 id 唯一且一一对应，避免错配导致整体指标失真。
     result_records: list[dict[str, Any]] = []
     result_by_id: dict[str, dict[str, Any]] = {}
     for index, item in enumerate(raw_results, start=1):
@@ -732,6 +736,7 @@ def compute_metrics(
         )
 
     ordered_ids = [item["id"] for item in result_records]
+    # 四项核心指标分别独立计算：质量看 Judge、延迟看结果耗时、Token 看 usage、幻觉看 verify。
     quality, quality_aux, passed_ids, failed_ids = _metric_quality(
         ordered_ids, judge_by_id
     )

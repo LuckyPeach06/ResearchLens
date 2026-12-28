@@ -351,6 +351,7 @@ def insert_index_daily(
     if work.empty:
         return 0
 
+    # 通过临时视图注册 DataFrame，再按 (index_code, trade_date) 幂等 upsert。
     conn.register("index_daily_temp", work)
     try:
         conn.execute(
@@ -411,6 +412,7 @@ def compute_index_window(
     ValueError
         start_date 或 end_date 不合法，或 start_date 晚于 end_date。
     """
+    # 先校验起止日期；未传结束日期时以今天作为增量抓取截止日。
     start = parse_date(start_date, "start_date", allow_compact=True)
     end = (
         date.today()

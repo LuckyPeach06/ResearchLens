@@ -122,7 +122,7 @@ def rrf_fuse(
 
     _validate_rrf_options(k, dense_weight, bm25_weight, top_k)
 
-    # 记录每一路中 chunk 的第一次名次和原始分数。
+    # 记录每一路中 chunk 的第一次名次和原始分数；重复出现只取首次名次。
     dense_rank_map: dict[tuple[str, int], int] = {}
     dense_score_map: dict[tuple[str, int], object] = {}
     for rank, item in enumerate(dense_results, start=1):
@@ -156,6 +156,7 @@ def rrf_fuse(
         dense_rank = dense_rank_map.get(key)
         bm25_rank = bm25_rank_map.get(key)
 
+        # 某一路未召回该 chunk 时该路贡献为 0；只按名次融合，不混用两路原始分数。
         rrf_score = 0.0
         if dense_rank is not None:
             rrf_score += dense_weight / (k + dense_rank)
@@ -229,6 +230,7 @@ def hybrid_retrieve(
         year = validate_positive_int(year, "year")
     _validate_rrf_options(k, dense_weight, bm25_weight, top_k)
 
+    # 两路各自独立召回 candidate_k 条，再由 RRF 统一截断到 top_k。
     dense_results = dense_retrieve(
         query=query,
         top_k=candidate_k,

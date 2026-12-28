@@ -96,6 +96,7 @@ def _parse_rerank_response(
     if not isinstance(results, list):
         raise RuntimeError("Rerank 接口返回缺少 output.results 列表")
 
+    # 返回数量、下标范围和分数类型都必须严格匹配，防止错位/脏数据进入排序。
     if len(results) != expected_count:
         raise RuntimeError(
             f"Rerank 返回数量不匹配：期望 {expected_count}，实际 {len(results)}"
@@ -174,6 +175,7 @@ def _request_rerank(
         raise RuntimeError("未配置 rerank_model，无法调用 Rerank 接口")
 
     endpoint = _build_rerank_endpoint()
+    # 请求 top_n 不超过实际文档数，避免接口因参数越界报错。
     top_n = min(top_k, len(documents))
 
     request_payload = {
@@ -295,6 +297,7 @@ def rerank(
         top_k=top_k,
     )
 
+    # 响应 index 指向 valid_candidates 的位置（已跳过空文本候选），不会错位。
     reranked: list[dict] = []
     for index, rerank_score in rerank_results:
         original_rank, candidate, _ = valid_candidates[index]
@@ -340,6 +343,7 @@ def rerank_retrieve(
 
     # hybrid_retrieve 的 top_k 控制融合后的候选数量：
     # 这里需要拿到 candidate_k 条候选再交给 rerank 精排，而不是直接只要 top_k 条。
+    # 混合检索阶段取 candidate_k 条（大于最终 top_k），给 rerank 足够重排空间。
     candidates = hybrid_retrieve(
         query=query,
         top_k=candidate_k,

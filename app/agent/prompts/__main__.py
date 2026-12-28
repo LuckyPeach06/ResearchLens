@@ -48,6 +48,7 @@ def _handle_list(registry: PromptRegistry, args: argparse.Namespace) -> int:
         print("（无已注册模板）")
         return 0
 
+    # 按注册顺序输出每个模板的全部版本与当前默认版本，便于排查 Prompt 切换。
     for name in names:
         versions = ", ".join(registry.list_versions(name))
         default = registry.default_version(name)
@@ -76,6 +77,7 @@ def _handle_show(registry: PromptRegistry, args: argparse.Namespace) -> int:
         模板名称或版本不存在时由 ``registry.get`` 抛出，由 ``main``
         统一转换为退出码 1。
     """
+    # 省略 version 时 registry 自动使用该模板的默认版本。
     template = registry.get(args.name, args.version)
     print(template.template)
     return 0
@@ -181,6 +183,7 @@ def main(
     args = parser.parse_args(argv)
     active_registry = default_registry if registry is None else registry
 
+    # 业务校验错误（模板/版本不存在）转为退出码 1，argparse 参数错误仍由 argparse 处理。
     try:
         return args.handler(active_registry, args)
     except ValueError as exc:

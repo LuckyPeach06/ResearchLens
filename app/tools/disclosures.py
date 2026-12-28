@@ -136,6 +136,7 @@ def search_disclosures(
     - 该工具不修改 Qdrant、DuckDB 或本地数据文件。
     """
     # 1. 先完成全部参数校验，非法输入不触发外部服务调用。
+    #    code/year 会交给 rerank_retrieve 下推到 Qdrant/BM25 召回阶段。
     normalized_query = validate_non_empty_str(query, "query")
     normalized_code = validate_stock_code(code) if code is not None else None
     normalized_year = (
@@ -158,4 +159,5 @@ def search_disclosures(
         code=normalized_code,
         year=normalized_year,
     )
+    # 统一清洗为对外稳定字段，隐藏 index_text/dense_rank 等内部实现细节。
     return [_format_result(item) for item in results]

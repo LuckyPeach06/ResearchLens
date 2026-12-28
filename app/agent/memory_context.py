@@ -60,6 +60,7 @@ def estimate_tokens(text: str) -> int:
     if not isinstance(text, str) or not text:
         return 0
 
+    # 中文等非 ASCII 字符按 1 token，英文按 4 字符约 1 token 估算，结果偏保守。
     non_ascii = sum(1 for char in text if ord(char) > 127)
     ascii_count = len(text) - non_ascii
     return non_ascii + math.ceil(ascii_count / 4)
@@ -160,6 +161,7 @@ def _fit_prefix(text: str, max_tokens: int) -> str:
     if max_tokens <= 0 or not text:
         return ""
 
+    # 逐字符累计预算，找到第一个超出预算的位置即返回其前缀，避免二分与重复估算。
     ascii_count = 0
     non_ascii_count = 0
     for index, char in enumerate(text):

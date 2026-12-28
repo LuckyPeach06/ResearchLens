@@ -80,6 +80,7 @@ def _ensure_resources_loaded() -> set[str]:
     if not _DICT_LOADED:
         if not FINANCE_DICT_PATH.is_file():
             raise FileNotFoundError(f"找不到金融词典文件：{FINANCE_DICT_PATH}")
+        # 自定义词典只向 jieba 加载一次，避免每次查询重复注册。
         jieba.load_userdict(str(FINANCE_DICT_PATH))
         _DICT_LOADED = True
 
@@ -124,6 +125,7 @@ def tokenize(text: str) -> list[str]:
     stopwords = _ensure_resources_loaded()
     tokens: list[str] = []
 
+    # 使用搜索引擎模式分词，并过滤空白、停用词和纯标点 token。
     for raw_token in jieba.lcut_for_search(text):
         token = raw_token.strip().lower()
         if not token:
@@ -218,6 +220,7 @@ class BM25Index:
         if not query_tokens:
             return []
 
+        # BM25 一次性计算全部 chunk 分数，后续在过滤范围内排序截断。
         scores = self.bm25.get_scores(query_tokens)
 
         # 只保留正分且满足 code/year 过滤条件的候选；
@@ -234,6 +237,7 @@ class BM25Index:
                 continue
             candidates.append((score, index))
 
+        # 分数降序；同分按原始 chunk 顺序稳定排列。
         candidates.sort(key=lambda item: (-item[0], item[1]))
 
         results: list[dict] = []
@@ -296,6 +300,7 @@ def build_bm25_index(
     ):
         raise ValueError("b 必须在 0 到 1 之间")
 
+    # 必须使用带 Chunk Header 的 index_text 建索引，让公司名/年份参与 BM25。
     tokenized_corpus: list[list[str]] = []
     for index, chunk in enumerate(chunks):
         if not isinstance(chunk, dict):
@@ -308,6 +313,7 @@ def build_bm25_index(
             raise ValueError(f"第 {index} 个 chunk 分词后为空")
         tokenized_corpus.append(tokens)
 
+    # 语料顺序与 chunks 一一对应，检索时才能用得分下标回查元数据。
     bm25 = BM25Okapi(tokenized_corpus, k1=float(k1), b=float(b))
     return BM25Index(
         chunks=list(chunks),
@@ -410,6 +416,7 @@ def load_bm25_index(
     if not jsonl_paths:
         raise FileNotFoundError(f"没有找到 chunk JSONL 文件：{CHUNKS_DIR}")
 
+    # 只在缓存未命中时构建；持锁期间其他线程等待，避免重复分词与重复建索引。
     with _BM25_CACHE_LOCK:
         cache_key = _build_bm25_cache_key(jsonl_paths, k1, b)
         if _BM25_CACHE_INDEX is not None and _BM25_CACHE_KEY == cache_key:

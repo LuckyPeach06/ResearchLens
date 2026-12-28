@@ -249,6 +249,7 @@ def calculate_cost(
         resolved_pricing.output_price_per_1m,
         "output_price_per_1m",
     )
+    # 单价按每百万 token 配置，计算后统一保留约定小数位。
     raw_cost = (
         prompt * input_price + completion * output_price
     ) / TOKENS_PER_MILLION
@@ -306,6 +307,7 @@ def _normalize_usage(usage: object) -> tuple[int, int, int]:
     prompt_tokens = _non_negative_int(usage.get("prompt_tokens"))
     completion_tokens = _non_negative_int(usage.get("completion_tokens"))
     total_tokens = _non_negative_int(usage.get("total_tokens"))
+    # 上游未返回 total_tokens 时用输入+输出兜底，保持与端到端 metrics 口径一致。
     if total_tokens == 0 and (prompt_tokens or completion_tokens):
         total_tokens = prompt_tokens + completion_tokens
     return prompt_tokens, completion_tokens, total_tokens

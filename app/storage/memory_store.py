@@ -320,6 +320,7 @@ class SqliteMemoryStore:
         """保存存储路径、时钟与条数/TTL 配置。"""
         if not callable(clock):
             raise ValueError("clock 必须是可调用对象")
+        # 未显式传参时从全局配置读取条数上限与 TTL，并按正整数规则校验。
         resolved_max_preferences = (
             max_preferences
             if max_preferences is not None
@@ -388,6 +389,7 @@ class SqliteMemoryStore:
         user_id: str | None = None,
     ) -> int:
         """在给定连接上删除已过期记忆，返回删除条数。"""
+        # 过期清理可按用户限定，也可全局清理；只删除 expires_at 已到期的记录。
         if user_id is None:
             cursor = conn.execute(
                 "DELETE FROM user_memories "
@@ -420,6 +422,7 @@ class SqliteMemoryStore:
             """,
             (user_id, kind),
         ).fetchall()
+        # 只保留最新 limit 条，超出的旧记录按 id 批量删除（参数化占位符）。
         excess_ids = [row["memory_id"] for row in rows[limit:]]
         if not excess_ids:
             return 0

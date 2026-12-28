@@ -85,6 +85,7 @@ def direct_reply(state: ResearchState) -> dict[str, Any]:
     """
     raw_memory_reply = state.get("memory_command_reply")
     if isinstance(raw_memory_reply, str) and raw_memory_reply.strip():
+        # 长期记忆指令已在 /chat 路由执行，这里只负责返回文案并清空标记。
         reply = raw_memory_reply.strip()
         return {
             "answer": reply,
@@ -93,6 +94,7 @@ def direct_reply(state: ResearchState) -> dict[str, Any]:
             "memory_command_reply": "",
         }
 
+    # 非投研/未知意图统一退回 out_of_scope 文案，避免暴露空白回复。
     intent = state.get("intent")
     template = DIRECT_REPLY_TEMPLATES.get(
         intent if isinstance(intent, str) else "",

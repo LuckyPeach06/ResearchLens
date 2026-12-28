@@ -151,6 +151,7 @@ def install_memory(application: Any, config: Settings) -> SqliteMemoryStore:
     SqliteMemoryStore
         已挂到 ``application.state.memory_store`` 的长期记忆存储实例。
     """
+    # 复用认证/会话的 SQLite 路径，启动时补齐表结构并把存储挂到 app.state。
     configured_path = getattr(application.state, "app_db_path", None)
     db_path = resolve_app_db_path(
         configured_path if configured_path else config.app_db_path
@@ -241,6 +242,7 @@ def upsert_preference(
 ) -> MemoryItemResponse:
     """新增或更新一条用户偏好；相同 key 以最新内容覆盖（纠错）。"""
     store = _require_memory_store(request)
+    # 未显式提供 key 时按内容自动归类；同 key 再次写入会覆盖旧偏好。
     key = (
         payload.key
         if payload.key is not None

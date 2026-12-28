@@ -13,8 +13,7 @@
 5. 所有 act 步骤执行完后，若有失败则汇总写入一条面向用户的
    ``notices`` 提示；完整错误信息只保留在 ``tool_results.error`` 中。
 
-当前 act 步骤之间按相互独立的工具调用处理；工具步骤之间存在数据依赖
-时的跳过与级联处理留给后续动态计划扩展。
+当前 act 步骤之间按相互独立的工具调用处理，不做步骤间数据依赖的级联跳过。
 """
 
 from __future__ import annotations
@@ -127,6 +126,7 @@ def _format_error(exc: Exception) -> str:
     """
     if isinstance(exc, ToolTimeoutError):
         return f"工具调用超时：{exc}"
+    # 异常消息为空时退回类名，保证 error 字段始终有可读内容。
     message = str(exc).strip()
     return message or exc.__class__.__name__
 
@@ -162,6 +162,7 @@ def _build_tool_result(
         duration_ms 八个字段的调用记录；``status`` 根据 ``error`` 是否为
         None 取 ``"ok"`` 或 ``"error"``。
     """
+    # 深拷贝参数，防止工具或后续节点修改影响已记录的调用明细。
     code = args.get("code")
     period = args.get("period")
     return {
@@ -201,6 +202,7 @@ def _execute_tool(tool: str, args: dict[str, Any]) -> ToolResult:
     """
     tool_func = ACT_TOOL_REGISTRY.get(tool)
     if tool_func is None:
+        # 未注册工具直接记录失败，不尝试导入或反射调用未知函数。
         error = UNKNOWN_TOOL_ERROR_TEMPLATE.format(tool=tool)
         return _build_tool_result(
             tool,
@@ -210,6 +212,7 @@ def _execute_tool(tool: str, args: dict[str, Any]) -> ToolResult:
             duration_ms=0.0,
         )
 
+    # 计时并统一捕获工具异常：参数错误、运行期错误、超时都转成 error 记录。
     started = perf_counter()
     try:
         result = tool_func(**args)
@@ -244,6 +247,7 @@ def _format_failed_tools(failed_tools: list[str]) -> str:
         以顿号连接的中文标签，例如“财务数据查询、指标计算”；未知工具
         使用原始工具名，重复标签只保留一次。
     """
+    # 失败工具可能重复（例如多公司展开后同名工具失败），标签先去重。
     labels: list[str] = []
     for tool in failed_tools:
         label = _tool_label(tool)
@@ -318,6 +322,7 @@ def act(state: ResearchState) -> dict[str, Any]:
         if not isinstance(tool, str) or not tool.strip():
             continue
         raw_args = step.get("args")
+        # 参数解析节点未填 args 时按空参数执行，由工具守卫校验并记录失败。
         args = raw_args if isinstance(raw_args, dict) else {}
         results.append(_execute_tool(tool, args))
 
@@ -327,6 +332,7 @@ def act(state: ResearchState) -> dict[str, Any]:
         item["tool"] for item in results if item["status"] == "error"
     ]
     if failed_tools:
+        # 只暴露汇总提示，不把堆栈或内部错误细节直接写进 notices。
         update["notices"] = [
             _build_failure_notice(failed_tools, len(results))
         ]

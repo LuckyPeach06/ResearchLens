@@ -85,6 +85,7 @@ def _split_turns(messages: Sequence[Any]) -> list[list[Any]]:
     """
     turns: list[list[Any]] = []
     current: list[Any] = []
+    # 以 HumanMessage 作为新一轮边界；非 Human 消息归入当前轮，保证不丢消息。
     for message in messages:
         if isinstance(message, HumanMessage):
             if current:
@@ -134,6 +135,7 @@ def summarize_messages_with_llm(
         existing_summary=normalized_summary,
         messages_text=normalized_messages,
     )
+    # 摘要调用失败会向外抛异常，由 compress_history 统一回退确定性摘要。
     response = invoke_llm(prompt)
     content = getattr(response, "content", "")
     if not isinstance(content, str):
@@ -192,6 +194,7 @@ def _fallback_summary(
         由已有摘要与旧对话文本拼接并截断到预算内的确定性结果，不调用
         LLM、不编造信息。
     """
+    # 兜底只拼接已有摘要与旧消息摘录，不调用 LLM、不编造新信息。
     parts: list[str] = []
     if existing_summary:
         parts.append(existing_summary)
@@ -229,6 +232,7 @@ def _select_recent_turns(
 
     kept: list[list[Any]] = []
     kept_tokens = 0
+    # 从最新一轮向前保留：最新一轮即使超预算也先保留，由后续格式化硬截断兜底。
     for turn in reversed(turns):
         if len(kept) >= recent_turns:
             break
@@ -312,6 +316,7 @@ def compress_history(
 
     # 预算内：不压缩、不调用摘要器，原样返回。
     if total_tokens <= max_tokens:
+        # 预算内零 LLM 调用，原样返回历史与摘要。
         return MemoryCompressionResult(
             summary=existing_summary,
             recent_messages=items,
@@ -322,6 +327,7 @@ def compress_history(
         )
 
     turns = _split_turns(items)
+    # 最近轮次可用预算 = 总预算扣除必须留给摘要的空间。
     recent_budget = max(0, max_tokens - max_summary_tokens)
     kept_turns = _select_recent_turns(
         turns,
@@ -329,6 +335,7 @@ def compress_history(
         recent_budget=recent_budget,
     )
     older_turn_count = len(turns) - len(kept_turns)
+    # 早于保留窗口的消息进入摘要；最近窗口保留原文。
     removed_messages = [
         message for turn in turns[:older_turn_count] for message in turn
     ]
@@ -356,6 +363,7 @@ def compress_history(
         )
 
         summarize_fn = summarizer or summarize_messages_with_llm
+        # 摘要器任何异常/空结果都回退确定性截断，主流程不因摘要失败而中断。
         try:
             raw_summary = summarize_fn(existing_for_prompt, messages_text)
             if not isinstance(raw_summary, str) or not raw_summary.strip():
@@ -369,6 +377,7 @@ def compress_history(
                 max_summary_tokens,
             )
         else:
+            # 即使摘要器成功返回，也再次按摘要 token 预算硬截断。
             new_summary = truncate_text(
                 raw_summary.strip(),
                 max_summary_tokens,

@@ -177,6 +177,7 @@ def scan_text(text: str, *, path: str = "") -> list[SecretFinding]:
     for kind, pattern in SECRET_PATTERNS:
         for match in pattern.finditer(text):
             line = text.count("\n", 0, match.start()) + 1
+            # 同一行同一类型只报告一次，避免多个正则命中同一条密钥产生重复告警。
             dedupe_key = (line, kind)
             if dedupe_key in seen:
                 continue
@@ -287,6 +288,7 @@ def scan_repository(root: Path | str = PROJECT_ROOT) -> list[SecretFinding]:
         raise FileNotFoundError(f"扫描目录不存在：{root_path}")
 
     findings: list[SecretFinding] = []
+    # 先扫描文本文件内容，再单独检查 .env 是否被 Git 跟踪（本地 .env 本身不扫描）。
     for path in iter_scan_files(root_path):
         text = _read_text(path)
         if text is None:

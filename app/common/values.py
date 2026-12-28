@@ -13,6 +13,7 @@ def to_float_or_none(value: object) -> float | None:
 
     不把 None 转成 0.0，避免缺失金额被误认为真实为零。
     """
+    # 数据库 NULL 保持 None，不补 0，避免缺失值被误读为真实数据。
     return float(value) if value is not None else None
 
 
@@ -31,6 +32,7 @@ def to_bool_or_false(value: object) -> bool:
     FALSE，旧数据或手工导入可能留下 NULL；从业务语义看 NULL 不应表示
     “报表缺失”，因此统一归一化为 False。
     """
+    # 缺失标记建表默认 FALSE，历史 NULL 按“未缺失”语义归一化为 False。
     return bool(value) if value is not None else False
 
 
