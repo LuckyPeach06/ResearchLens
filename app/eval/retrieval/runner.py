@@ -14,7 +14,9 @@
     - 结果里的 (doc_id, page) 出现在 expected 列表中就算命中；
     - 首次命中排名从 1 开始计数，前 top_k 条都没有命中记为未命中；
     - 所有指标都是对评测集中全部查询求平均；
-    - 主对比使用 code=None 测全库检索，评估跨公司干扰下的检索能力；
+    - 主对比使用 code=None、year=None 做全库开放检索压力测试，评估跨公司、
+      跨年份干扰下的检索排序能力；该口径不代表 Agent 实际运行口径，实际运行
+      会按解析出的公司代码与年份过滤；
     - 父子回填不改变 child 检索排序，因此额外提供“父块 pages 是否覆盖期望页”
       的上下文覆盖指标，用于观察回填带来的上下文收益与长度代价。
 """
@@ -37,6 +39,9 @@ EVAL_DIR = Path(__file__).resolve().parent
 GOLD_SET_PATH = EVAL_DIR / "retrieval_set.json"
 # 版本化报告统一放在 retrieval/reports/，与代码、评测集分层。
 REPORTS_DIR = EVAL_DIR / "reports"
+# 年报切块目录：报告中的语料规模（公司数、年份范围、年报数、chunk 数）
+# 从该目录实时统计，避免把“5 家公司”这类旧口径写死在报告生成逻辑里。
+DEFAULT_CHUNKS_DIR = Path(__file__).resolve().parents[3] / "data" / "chunks"
 
 # 版本化报告命名：retrieval_report_v1.md、retrieval_report_v2.md ...
 # 每次评测生成新版本文件，不覆盖历史报告。
@@ -50,6 +55,100 @@ METHODS = ("dense", "bm25", "hybrid", "rerank")
 # 混合检索与重排阶段各召回 20 条候选。
 DEFAULT_TOP_K = 5
 DEFAULT_CANDIDATE_K = 20
+
+
+def collect_corpus_stats(
+    chunks_dir: Path = DEFAULT_CHUNKS_DIR,
+) -> dict[str, int | None]:
+    """统计当前年报切块语料的规模。
+
+    参数：
+        chunks_dir: 年报切块 JSONL 所在目录，默认 ``data/chunks``。
+
+    返回：
+        dict，包含：
+        - company_count: 去重后的公司代码数量（按 chunk 的 ``code`` 字段）；
+        - report_count: 去重后的年报文档数量（按 ``doc_id`` 字段）；
+        - year_min / year_max: 最小/最大年报年份；目录为空或没有合法年份时为 None；
+        - chunk_count: JSONL 中的 chunk 总行数（非空行且能解析为 JSON 对象）。
+
+    说明：
+        - 只读取 JSONL 元数据字段，不加载 PDF、不访问 Qdrant/DuckDB；
+        - 单个文件或单行解析失败会被忽略，避免一份坏文件导致整个报告无法生成；
+        - 该函数用于评测报告展示语料口径，不参与检索排序。
+    """
+    codes: set[str] = set()
+    doc_ids: set[str] = set()
+    years: list[int] = []
+    chunk_count = 0
+    directory = Path(chunks_dir)
+    if not directory.is_dir():
+        return {
+            "company_count": 0,
+            "report_count": 0,
+            "year_min": None,
+            "year_max": None,
+            "chunk_count": 0,
+        }
+
+    for path in sorted(directory.glob("*.jsonl")):
+        try:
+            handle = path.open("r", encoding="utf-8")
+        except OSError:
+            continue
+        with handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                try:
+                    item = json.loads(line)
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                chunk_count += 1
+                code = item.get("code")
+                if isinstance(code, str) and code.strip():
+                    codes.add(code.strip())
+                doc_id = item.get("doc_id")
+                if doc_id is not None and str(doc_id).strip():
+                    doc_ids.add(str(doc_id).strip())
+                year = item.get("report_year")
+                if isinstance(year, int) and not isinstance(year, bool):
+                    years.append(year)
+
+    return {
+        "company_count": len(codes),
+        "report_count": len(doc_ids),
+        "year_min": min(years) if years else None,
+        "year_max": max(years) if years else None,
+        "chunk_count": chunk_count,
+    }
+
+
+def format_corpus_scope(corpus: dict[str, object]) -> str:
+    """把语料统计格式化为报告中的检索范围说明。
+
+    参数：
+        corpus: ``collect_corpus_stats`` 返回的统计字典。
+
+    返回：
+        中文说明字符串，例如“全库开放检索压力测试（覆盖 20 家公司、2020~2025 年、
+        120 份年报、41546 个 chunk；code=None、year=None）”。
+    """
+    company_count = corpus.get("company_count", 0)
+    report_count = corpus.get("report_count", 0)
+    chunk_count = corpus.get("chunk_count", 0)
+    year_min = corpus.get("year_min")
+    year_max = corpus.get("year_max")
+    if year_min is not None and year_max is not None:
+        year_scope = f"{year_min}~{year_max} 年"
+    else:
+        year_scope = "年份未知"
+    return (
+        f"全库开放检索压力测试（覆盖 {company_count} 家公司、{year_scope}、"
+        f"{report_count} 份年报、{chunk_count} 个 chunk；`code=None`、`year=None`）"
+    )
 
 
 def load_set(path: Path = GOLD_SET_PATH) -> list[dict]:
@@ -389,8 +488,9 @@ def evaluate_all(
             query = query_item.get("query", "")
             expected = query_item.get("expected") or []
 
-            # 主对比使用 code=None：在全部 5 家公司语料中检索，
-            # 检验模型是否能排除其他公司相似报表的干扰。
+            # 主对比使用 code=None、year=None：在全库语料中检索，
+            # 检验模型是否能排除跨公司、跨年份相似报表的干扰；这是检索
+            # 算法压力测试口径，不代表 Agent 实际按公司/年份过滤的运行口径。
             results = retrieve_with_method(
                 method_name=method,
                 query=query,
@@ -604,8 +704,14 @@ def write_report(eval_result: dict, path: Path | None = None) -> Path:
     lines.append(
         f"- 评测集：`app/eval/retrieval/retrieval_set.json`，共 {eval_result.get('query_count', 0)} 条查询；"
     )
+    corpus = eval_result.get("corpus")
+    if not isinstance(corpus, dict):
+        corpus = collect_corpus_stats()
+    lines.append(f"- 检索范围：{format_corpus_scope(corpus)}；")
     lines.append(
-        f"- 检索范围：`code=None`（全库检索，覆盖 5 家公司的年报 chunk）；"
+        "- 口径说明：本组结果用于横向比较 dense / BM25 / hybrid / rerank 在全库干扰下的"
+        "排序能力，属于检索算法压力测试，不代表 Agent 实际运行口径；实际运行会按解析出的"
+        "公司代码和年份过滤，并按多年度/多公司规则分别检索。"
     )
     lines.append(
         f"- 参数：`top_k={eval_result.get('top_k')}`，`candidate_k={eval_result.get('candidate_k')}`；"
@@ -897,6 +1003,7 @@ def main() -> None:
         candidate_k=DEFAULT_CANDIDATE_K,
         parent_map=parent_map,
     )
+    eval_result["corpus"] = collect_corpus_stats()
     report_path = write_report(eval_result)
 
     print(f"评测完成：{eval_result['query_count']} 条查询，报告已写入：{report_path}")

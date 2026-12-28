@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -19,10 +20,12 @@ from app.eval.retrieval.runner import (
     GOLD_SET_PATH,
     METHODS,
     REPORTS_DIR,
+    collect_corpus_stats,
     compute_metrics,
     evaluate_all,
     find_first_hit_rank,
     find_parent_coverage_rank,
+    format_corpus_scope,
     get_next_report_path,
     retrieve_with_method,
     write_report,
@@ -206,6 +209,13 @@ def make_fake_eval_result() -> dict:
             method: {"avg_parent_pages": 1.0, "avg_parent_chars": 100.0}
             for method in METHODS
         },
+        "corpus": {
+            "company_count": 20,
+            "report_count": 120,
+            "year_min": 2020,
+            "year_max": 2025,
+            "chunk_count": 41546,
+        },
     }
 
 
@@ -225,6 +235,11 @@ def test_write_report_creates_versioned_file_and_refuses_overwrite(
     assert "检索评测报告" in content
     assert "app/eval/retrieval/retrieval_set.json" in content
     assert "| rerank |" in content
+    assert "5 家公司" not in content
+    assert "20 家公司" in content
+    assert "120 份年报" in content
+    assert "41546 个 chunk" in content
+    assert "压力测试" in content
 
     with pytest.raises(FileExistsError):
         write_report(result, first_path)
@@ -232,6 +247,53 @@ def test_write_report_creates_versioned_file_and_refuses_overwrite(
     second_path = write_report(result)
     assert second_path == reports_dir / "retrieval_report_v2.md"
     assert second_path.exists()
+
+
+def test_collect_corpus_stats_and_format_scope(tmp_path: Path) -> None:
+    """语料统计按 chunk 元数据统计公司数、年报数、年份范围和 chunk 数。"""
+    chunks_dir = tmp_path / "chunks"
+    chunks_dir.mkdir()
+    rows = [
+        {"code": "601088", "doc_id": "doc-a", "report_year": 2025},
+        {"code": "601088", "doc_id": "doc-a", "report_year": 2025},
+        {"code": "600519", "doc_id": "doc-b", "report_year": 2023},
+        {"code": "600519", "doc_id": "doc-c", "report_year": 2024},
+    ]
+    (chunks_dir / "a.jsonl").write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+    # 空行和坏行应被忽略，不影响统计结果。
+    (chunks_dir / "bad.jsonl").write_text("\nnot-json\n", encoding="utf-8")
+
+    stats = collect_corpus_stats(chunks_dir)
+    assert stats == {
+        "company_count": 2,
+        "report_count": 3,
+        "year_min": 2023,
+        "year_max": 2025,
+        "chunk_count": 4,
+    }
+    scope = format_corpus_scope(stats)
+    assert "2 家公司" in scope
+    assert "2023~2025 年" in scope
+    assert "3 份年报" in scope
+    assert "4 个 chunk" in scope
+    assert "code=None" in scope
+    assert "year=None" in scope
+
+
+def test_collect_corpus_stats_handles_missing_directory(tmp_path: Path) -> None:
+    """语料目录不存在时返回全零统计，供报告兜底展示。"""
+    stats = collect_corpus_stats(tmp_path / "not-exists")
+    assert stats == {
+        "company_count": 0,
+        "report_count": 0,
+        "year_min": None,
+        "year_max": None,
+        "chunk_count": 0,
+    }
+    assert "年份未知" in format_corpus_scope(stats)
 
 
 def test_retrieve_with_method_rejects_unknown_method() -> None:
